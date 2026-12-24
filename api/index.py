@@ -793,10 +793,265 @@ def infer_general_doc_slot(f: Dict[str, Any]) -> str:
         if kw and kw not in ("기타", "매뉴얼"):
             return f"LIC::{kw}"
 
-    base_clean = re.sub(r'\([^)]*\)|20[12]\d[.\-/]?\d{0,2}[.\-/]?\d{0,2}|_rev\d+|_v\d+|\.pdf$|\.xlsx$', '', nm, flags=re.IGNORECASE)
+    if root_cat in ("수질검사", "물탱크청소"):
+        if kw in ("수질검사_먹는물", "수질검사_지하수", "수질검사_노로"):
+            return f"WATER::{kw}"
+        if kw == "저수조청소":
+            sub_t = "필증" if "필증" in nm else "결과보고서"
+            return f"WATER::저수조청소_{sub_t}"
+
+    if root_cat == "교육수료증":
+        if kw.startswith("법정위생교육_") or kw == "HACCP정기교육":
+            return f"EDU::{kw}"
+
+    if root_cat == "PL보험가입증명서" and kw == "책임보험":
+        return "INS::책임보험"
+
+    if root_cat == "모의회수" and kw == "모의회수":
+        return "RECALL::모의회수결과"
+
+    base_clean = re.sub(r'\([^)]*\)|(?:20)?[12]\d\s*년(?:\s*\d{1,2}\s*월)?|(?:20)?[12]\d[.\-/]\d{1,2}(?:[.\-/]\d{1,2})?|20[12]\d{5}|_rev\d+|_v\d+|\.pdf$|\.xlsx$', '', nm, flags=re.IGNORECASE)
     base_clean = re.sub(r'[_\-\s]+', '', base_clean).lower()
     keep_len = 45 if "qc공정도" in base_clean else 22
     return f"{root_cat}::{base_clean[:keep_len] or nm}"
+
+
+def inspect_effective_date_status(filename: str, folder_path: str, issue_date_str: str = "", fallback_time_str: str = "") -> Tuple[bool, str]:
+    """오늘(KST) 기준으로 제정·시행 예정일이 미래인 기준서/규정인지 판별 (가설건축물 존치만료일 제외)"""
+    fn_clean = str(filename or "").replace(" ", "")
+    if "가설건축물" in fn_clean or str(folder_path or "").startswith("가설건축물"):
+        return (False, "")
+    dt_t = parse_doc_date_tuple(filename, issue_date_str, fallback_time_str)
+    if dt_t[0] <= 1900:
+        return (False, "")
+    try:
+        doc_dt = datetime.date(dt_t[0], dt_t[1], dt_t[2])
+    except Exception:
+        return (False, "")
+    today_dt = now_kst().date()
+    if doc_dt > today_dt:
+        return (True, doc_dt.strftime("%Y-%m-%d"))
+    return (False, doc_dt.strftime("%Y-%m-%d"))
+
+
+def select_active_and_upcoming_docs(files: List[Dict[str, Any]], slot_fn: Callable[[Dict[str, Any]], str]) -> List[Dict[str, Any]]:
+    """
+    AI 검증·캐시·RAG 전용 문서 선별기:
+    가장 최신 문서의 시행일(제·개정일)이 오늘보다 미래인 '시행 예정본'(예: 27.1.1 문서관리기준서)일 경우,
+    해당 시행 예정본에 [미시행/시행예정] 표식을 달아 유지함과 동시에,
+    동일 슬롯 내 오늘 기준 이미 효력이 발효 중인 직전 '현행 시행본'도 함께 보존하여 시점 혼동을 방지합니다.
+    """
+    grouped: Dict[str, List[Tuple[Tuple[int, int, int, int, str], Dict[str, Any], bool, str]]] = {}
+    for f in files:
+        slot = str(slot_fn(f))
+        dt_t = parse_doc_date_tuple(
+            f.get("name", ""),
+            f.get("issue_date", ""),
+            f.get("modifiedTime") or f.get("createdTime", ""),
+        )
+        rev_n = parse_rev_number(f.get("name", ""), f.get("rev", ""))
+        mod_s = str(f.get("modifiedTime") or f.get("createdTime", ""))
+        score = (dt_t[0], dt_t[1], dt_t[2], rev_n, mod_s)
+        is_fut, eff_iso = inspect_effective_date_status(
+            f.get("name", ""),
+            f.get("folder_path", ""),
+            f.get("issue_date", ""),
+            mod_s,
+        )
+        f_copy = dict(f)
+        f_copy["doc_date"] = format_doc_display_date(f.get("name", ""), f.get("folder_path", ""), dt_t, f.get("issue_date", ""))
+        f_copy["is_future_effective"] = is_fut
+        f_copy["effective_date_iso"] = eff_iso
+        grouped.setdefault(slot, []).append((score, f_copy, is_fut, eff_iso))
+
+    selected: List[Tuple[Tuple[int, int, int, int, str], Dict[str, Any]]] = []
+    for slot, items in grouped.items():
+        items.sort(key=lambda x: x[0], reverse=True)
+        history_list = []
+        for idx, (_, ver_doc, ver_fut, _) in enumerate(items):
+            history_list.append({
+                "id": ver_doc["id"],
+                "name": ver_doc["name"],
+                "doc_date": ver_doc.get("doc_date", "일자 미기재"),
+                "createdTime": str(ver_doc.get("modifiedTime") or ver_doc.get("createdTime", ""))[:10],
+                "webViewLink": ver_doc.get("webViewLink", f"https://drive.google.com/file/d/{ver_doc['id']}/view"),
+                "mimeType": ver_doc.get("mimeType", "application/pdf"),
+                "folder_path": ver_doc.get("folder_path", ""),
+                "is_current": (idx == 0),
+                "is_future_effective": ver_fut,
+            })
+
+        top_score, top_doc, top_is_fut, _ = items[0]
+        top_doc["history_versions"] = history_list
+        top_doc["older_count"] = max(0, len(history_list) - 1)
+        selected.append((top_score, top_doc))
+
+        if top_is_fut:
+            active_now = next((it for it in items[1:] if not it[2]), None)
+            if active_now:
+                act_score, act_doc, _, _ = active_now
+                act_doc["history_versions"] = history_list
+                act_doc["older_count"] = max(0, len(history_list) - 1)
+                selected.append((act_score, act_doc))
+
+    selected.sort(key=lambda x: x[0], reverse=True)
+    return [x[1] for x in selected]
+
+
+def build_instant_launcher_catalog(all_files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    좌측 상단 '파스퇴르식 실시간 자동완성 빠른 호출창' 전용 경량 카탈로그:
+    타이핑 즉시 서버 왕복(0ms) 없이 유형별 인증서 -> 인허가 -> 기준서·규정 -> 법정검사·교육 순으로 깔끔한 선택 버튼을 노출합니다.
+    """
+    valid_pool = [f for f in all_files if not is_blacklisted(f.get("name", ""))]
+    deduped = group_latest_with_history(valid_pool, infer_general_doc_slot)
+    out: List[Dict[str, Any]] = []
+
+    for f in deduped:
+        nm = str(f.get("name", "")).strip()
+        fp = str(f.get("folder_path", "")).strip()
+        rc = str(f.get("root_cat", "")).strip()
+        kw = str(f.get("kw", "")).strip()
+        is_fut, eff_iso = inspect_effective_date_status(nm, fp, f.get("issue_date", ""), f.get("modifiedTime", ""))
+
+        # 그룹 코드 & 우선순위 (1: 인증서, 2: 인허가·건축물, 3: 기준서·규정, 4: 검사·교육·회수·기타)
+        if rc == "인증서":
+            if kw == "기타":
+                continue
+            grp_code, grp_rank = "cert", 1
+        elif rc in ("인허가 서류", "가설건축물"):
+            grp_code, grp_rank = "lic", 2
+        elif rc in ("기준서", "선행요건", "FSSC22000"):
+            grp_code, grp_rank = "std", 3
+        else:
+            grp_code, grp_rank = "rec", 4
+
+        # 사람이 한눈에 고르기 쉬운 직관적 버튼명(short_title) 및 유형 배지(type_badge) 생성
+        clean_nm = re.sub(r"\.(pdf|xlsx|xls|png|jpg|jpeg)$", "", nm, flags=re.IGNORECASE).strip()
+        type_badge = rc or "증빙"
+        short_title = clean_nm
+        aliases = []
+
+        if rc == "인증서":
+            is_eng = ("영문" in nm or "영문인증서" in fp or "_EN" in nm.upper() or "英文" in nm)
+            lang_sfx = " (영문)" if is_eng else ""
+            if kw == "CHINA_HACCP":
+                c_lang = "영문" if ("英文" in nm or is_eng) else "중문"
+                type_badge = "해외인증"
+                short_title = f"중국 수출 HACCP 인증서 ({c_lang})"
+                aliases.extend(["중국", "해썹", "cqm", "china", "수출"])
+            elif kw == "FSSC22000":
+                type_badge = "FSSC인증"
+                short_title = "FSSC 22000 국제 식품안전 인증서"
+                aliases.extend(["에프에스에스씨", "국제인증"])
+            elif kw in ("FDA_FFR", "FDA_FCE"):
+                type_badge = "FDA등록"
+                short_title = "미국 FDA 시설등록(FFR)" if kw == "FDA_FFR" else "미국 FDA 공장등록(FCE)"
+                aliases.extend(["미국", "수출", "fda"])
+            elif kw in ("K-MILK", "무항생제", "유기가공식품"):
+                type_badge = "특수인증"
+                short_title = MASTER_DOC_REQUIREMENTS.get(kw, {}).get("표시명", clean_nm)
+                aliases.extend(["케이밀크", "국산우유", "유기농", "친환경"])
+            elif kw.startswith("HACCP_"):
+                sub_type = kw.split("_", 1)[1]
+                if sub_type == "환자식":
+                    nm_c = _clean_match_str(nm)
+                    sub_type = "당뇨환자용" if "당뇨" in nm_c else ("암환자용" if "암환자" in nm_c else "일반환자용")
+                type_badge = "HACCP인증"
+                short_title = f"식약처 HACCP 인증서 — {sub_type}{lang_sfx}"
+                aliases.extend(["해썹", "햇썹", "인증서", sub_type])
+        elif rc in ("인허가 서류", "가설건축물"):
+            type_badge = "가설건축물" if rc == "가설건축물" else "인허가"
+            req_lbl = MASTER_DOC_REQUIREMENTS.get(kw, {}).get("표시명", "")
+            if kw == "사업자등록":
+                corp = "연세생활건강" if "생활건강" in nm.replace(" ", "") else "연세유업"
+                short_title = f"사업자등록증 ({corp})"
+            elif kw == "축산물판매업":
+                sub_l = "우유류판매업 신고필증" if "우유류판매" in nm.replace(" ", "") else "축산물유통전문판매업 신고필증"
+                short_title = sub_l
+            elif rc == "가설건축물":
+                dong = kw.split("_", 1)[1] if "_" in kw else ""
+                short_title = f"가설건축물 신고·연장 ({dong})" if dong else clean_nm
+            elif req_lbl:
+                short_title = req_lbl
+                if kw == "건강기능식품영업":
+                    aliases.extend(["건기식", "건강기능식품"])
+                elif kw == "축산물가공업":
+                    aliases.extend(["유가공업", "축산물"])
+            else:
+                short_title = re.sub(r"^\d+\.\s*", "", clean_nm)
+        elif rc == "선행요건":
+            lead = extract_leading_num(nm)
+            core_t = re.sub(r"^\d+\.?\s*\([^)]*\)\s*", "", clean_nm).split("_")[0].strip()
+            type_badge = f"선행요건 {lead:02d}" if lead != 999 else "선행요건"
+            short_title = core_t or clean_nm
+            aliases.extend(["선행요건", "prp", "기준서"])
+        elif rc == "기준서":
+            parts = [p.strip() for p in fp.split(">")]
+            prod = parts[1] if len(parts) >= 2 else "공통"
+            core_t = re.sub(r"^\d+\.?\s*\([^)]*\)\s*", "", clean_nm).strip()
+            type_badge = f"HACCP·{prod}"
+            short_title = f"[{prod}] {core_t}"
+            aliases.extend(["해썹", "햇썹", "기준서", prod])
+            if prod == "두유":
+                aliases.append("가공두유")
+        elif rc == "FSSC22000":
+            type_badge = "QC공정도" if "QC공정도" in f"{nm} {fp}" else "FSSC규정"
+            short_title = re.sub(r"_rev\d+.*$", "", clean_nm, flags=re.IGNORECASE).strip()
+            aliases.extend(["에프에스에스씨", "규정", "절차서"])
+        else:
+            req_lbl = MASTER_DOC_REQUIREMENTS.get(kw, {}).get("표시명", "")
+            if kw.startswith("법정위생교육_") or kw in ("HACCP정기교육", "HACCP팀장및경영자교육"):
+                type_badge = "법정·HACCP교육"
+                _, edu_d, _ = normalize_education_key(nm, f.get("rtitle", ""), f.get("reason", ""))
+                short_title = edu_d or clean_nm
+                aliases.extend(["수료증", "위생교육", "해썹교육"])
+            elif kw == "저수조청소":
+                type_badge = "저수조청소"
+                sub_lbl = "필증" if "필증" in nm else "결과보고서"
+                short_title = f"저수조(물탱크) 청소 {sub_lbl}"
+                aliases.extend(["물탱크", "저수조", "청소필증"])
+            elif kw.startswith("수질검사"):
+                type_badge = "수질검사"
+                short_title = req_lbl or clean_nm
+                if "먹는물" in kw:
+                    aliases.extend(["상수도", "수돗물", "먹는물", "음용수", "용수"])
+                elif "지하수" in kw:
+                    aliases.extend(["지하수", "용수"])
+                elif "노로" in kw:
+                    aliases.extend(["노로바이러스", "지하수"])
+            elif rc == "PL보험가입증명서":
+                type_badge = "PL보험"
+                short_title = "생산물·영업배상책임보험 증권"
+                aliases.extend(["배상책임", "보험증권", "pl"])
+            elif rc == "모의회수":
+                type_badge = "모의회수"
+                short_title = re.sub(r"^\([^)]*\)\s*", "", clean_nm)
+                aliases.extend(["추적성", "리콜", "회수훈련"])
+
+        out.append({
+            "id": f["id"],
+            "name": nm,
+            "short_title": short_title,
+            "type_badge": type_badge,
+            "group_code": grp_code,
+            "group_rank": grp_rank,
+            "kw": kw,
+            "root_cat": rc,
+            "folder_path": fp,
+            "doc_date": f.get("doc_date", "-"),
+            "expire_date": f.get("expire_date", ""),
+            "is_future_effective": is_fut,
+            "effective_date_iso": eff_iso,
+            "mimeType": f.get("mimeType", "application/pdf"),
+            "webViewLink": f.get("webViewLink", f"https://drive.google.com/file/d/{f['id']}/view"),
+            "older_count": f.get("older_count", 0),
+            "history_versions": f.get("history_versions", []),
+            "search_blob": f"{short_title} {type_badge} {nm} {fp} {f.get('rtitle', '')} {' '.join(aliases)}",
+        })
+
+    out.sort(key=lambda x: (x["group_rank"], x["type_badge"], x["short_title"]))
+    return out
 
 
 def group_latest_with_history(files: List[Dict[str, Any]], slot_fn: Callable[[Dict[str, Any]], str]) -> List[Dict[str, Any]]:
@@ -1474,6 +1729,16 @@ def extract_pdf_pages_text_from_bytes(raw_bytes: bytes) -> List[str]:
         return []
 
 
+def extract_xlsx_sheets_as_pages(raw_bytes: bytes, max_chars_per_sheet: int = 12000) -> List[str]:
+    """엑셀(.xlsx) 문서의 각 시트를 개별 페이지 텍스트 배열로 추출하여 [텍스트인덱스] 및 AI RAG 검색에 통합"""
+    full_txt = extract_xlsx_text_from_bytes(raw_bytes, max_chars=max_chars_per_sheet * 6)
+    if not full_txt:
+        return []
+    parts = re.split(r"(?=\[시트: )", full_txt)
+    pages = [re.sub(r"\s+", " ", p).strip()[:max_chars_per_sheet] for p in parts if p and p.strip()]
+    return pages
+
+
 def extract_xlsx_text_from_bytes(raw_bytes: bytes, max_chars: int = 25000) -> str:
     """외부 패키지 추가 없이 표준 zipfile+XML 파서로 .xlsx 엑셀 문서의 시트별 표 텍스트를 추출 (AI 심사 브리핑용)"""
     if not raw_bytes or raw_bytes[:2] != b"PK":
@@ -1847,6 +2112,7 @@ def get_active_gemini_cache_name() -> str:
 # ==============================================================================
 EXTRA_AUDIT_SYNONYM_GROUPS: List[List[str]] = [
     ["보존연한", "보존년한", "보관연한", "보관년한", "보존기간", "보관기간"],
+    ["문서관리번호", "문서번호", "표준번호", "양식번호", "문서관리"],
 ]
 
 
@@ -2095,20 +2361,34 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
         and not is_blacklisted(f.get("name", ""))
         and not is_excluded_from_ai_corpus(f.get("name", ""))
     ]
-    latest_only_docs = group_latest_with_history(target_pool, infer_general_doc_slot)
+    latest_only_docs = select_active_and_upcoming_docs(target_pool, infer_general_doc_slot)
     file_by_name_map = {d["name"]: d for d in latest_only_docs}
     idx_store = load_persistent_search_index(force=False).get("docs", {})
 
     stop_words = {
-        "현재", "우리", "회사", "공장", "아산공장", "연세유업", "내용", "있는지", "있나요", "있어", "없어",
+        "현재", "현행", "우리", "회사", "공장", "아산공장", "연세유업", "내용", "있는지", "있나요", "있어", "없어",
         "알려줘", "설명", "검토", "확인", "대해", "관련", "어떻게", "무엇", "뭐야", "따로", "정리", "정리한게",
         "해당", "기준", "기준서", "선행요건", "규정", "절차", "여부", "얼마", "언제", "어디", "모두", "전체",
-        "거기", "그럼", "해서", "하려고", "하는데", "받아야", "하나", "되나", "할까", "haccp", "fssc"
+        "거기", "그럼", "해서", "하려고", "하는데", "받아야", "부여해서", "부여", "관리", "하나", "되나", "할까", "haccp", "fssc"
     }
     combined_q = f"{user_q} {history_context}".strip() if len(user_q.strip()) < 14 else user_q
     raw_tokens = [t.strip("?.!,\"'()[]") for t in re.split(r"[\s,./()·~\-]+", combined_q) if len(t.strip("?.!,\"'()[]")) >= 2]
     stemmed = _extract_korean_stems(raw_tokens)
-    core_kws = [t for t in stemmed if t.lower() not in stop_words] or stemmed[:4] or raw_tokens[:4]
+    base_core = [t for t in stemmed if t.lower() not in stop_words] or stemmed[:4] or raw_tokens[:4]
+
+    compound_parts = ("문서관리", "문서번호", "관리번호", "양식번호", "표준번호", "보존연한", "보존년한", "과산화수소", "금속검출", "미생물", "살균", "멸균", "여과", "냉각", "배양", "온도", "시간", "농도", "주기", "문서", "번호", "조도", "용수", "저수조", "알러겐", "회수")
+    core_kws: List[str] = []
+    for tk in base_core:
+        if tk not in core_kws:
+            core_kws.append(tk)
+        if len(tk) >= 4:
+            for cp in compound_parts:
+                if cp in tk and cp != tk and cp not in core_kws and cp not in stop_words:
+                    core_kws.append(cp)
+            if "문서" in tk and "번호" in tk:
+                for extra_no in ("문서번호", "표준번호", "양식번호"):
+                    if extra_no not in core_kws:
+                        core_kws.append(extra_no)
 
     expanded_kws = list(dict.fromkeys(core_kws))
     for kw in core_kws:
@@ -2136,8 +2416,11 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
 
     unindexed_candidates = []
     for d in latest_only_docs:
-        if d["id"] not in idx_store and "pdf" in str(d.get("mimeType", "")).lower() and int(d.get("size", 0)) < 15 * 1024 * 1024:
-            nm_low = d["name"].replace(" ", "").lower()
+        m_low = str(d.get("mimeType", "")).lower()
+        fn_low = d["name"].lower()
+        is_idx_fmt = ("pdf" in m_low or fn_low.endswith(".pdf") or fn_low.endswith(".xlsx") or "spreadsheet" in m_low)
+        if d["id"] not in idx_store and is_idx_fmt and int(d.get("size", 0)) < 15 * 1024 * 1024:
+            nm_low = fn_low.replace(" ", "")
             t_sc = sum(10 for k in core_kws if k.lower() in nm_low) + sum(3 for k in expanded_kws if k.lower() in nm_low)
             if t_sc > 0:
                 unindexed_candidates.append((t_sc, d))
@@ -2145,7 +2428,11 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
     for _, d_cand in unindexed_candidates[:4]:
         raw_b, _ = download_drive_file_bytes(d_cand["id"])
         if raw_b:
-            p_txts = extract_pdf_pages_text_from_bytes(raw_b)
+            p_txts = (
+                extract_xlsx_sheets_as_pages(raw_b)
+                if d_cand["name"].lower().endswith(".xlsx")
+                else extract_pdf_pages_text_from_bytes(raw_b)
+            )
             if p_txts:
                 upsert_single_doc_to_search_index(d_cand["id"], d_cand["name"], d_cand.get("folder_path", ""), p_txts)
                 idx_store[d_cand["id"]] = {"name": d_cand["name"], "folder_path": d_cand.get("folder_path", ""), "pages": p_txts}
@@ -2243,10 +2530,16 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
             if dp_k in used_dp:
                 continue
             used_dp.add(dp_k)
-            s_p = max(0, pg["pos"] - 130)
-            e_p = min(len(pg["text"]), pg["pos"] + 300)
+            full_p_txt = pg["text"]
+            if len(full_p_txt) <= 2400:
+                page_slice = full_p_txt
+            else:
+                s_p = max(0, pg["pos"] - 600)
+                e_p = min(len(full_p_txt), s_p + 2400)
+                page_slice = full_p_txt[s_p:e_p]
+            eff_tag = f" | ⚠️시행예정일:{d['effective_date_iso']}(오늘 기준 미시행)" if d.get("is_future_effective") else " | 효력:현행시행중"
             excerpts.append(
-                f"- [체계: {item['sys_type']} ({item['grp_name']}) | 파일명: {d['name']} | p.{pg['page']}] {pg['text'][s_p:e_p]}"
+                f"- [체계: {item['sys_type']} ({item['grp_name']}) | 파일명: {d['name']}{eff_tag} | p.{pg['page']}] {page_slice}"
             )
 
     coverage_lines: List[str] = []
@@ -2599,6 +2892,7 @@ def api_bootstrap(refresh: bool = False, user: Dict[str, Any] = Depends(require_
     all_files, subfolders_map, _ = load_entire_drive_workspace(force=refresh)
     idx_data = load_persistent_search_index(force=refresh)
     cache_nm = get_active_gemini_cache_name()
+    instant_docs = build_instant_launcher_catalog(all_files)
 
     return {
         "ok": True,
@@ -2607,6 +2901,7 @@ def api_bootstrap(refresh: bool = False, user: Dict[str, Any] = Depends(require_
         "quick_audit_groups": QUICK_AUDIT_GROUPS,
         "archive_categories": ARCHIVE_CATEGORIES,
         "gw_doc_list": GW_DOC_LIST,
+        "instant_docs": instant_docs,
         "total_drive_files": len(all_files),
         "indexed_pdf_count": len(idx_data.get("docs", {})),
         "index_updated_at": idx_data.get("updated_at", ""),
@@ -2919,12 +3214,11 @@ def _register_uploaded_file_to_db_and_index(
             mime_type = dl_mime
 
     pages_txt: List[str] = []
-    if (
-        raw_bytes
-        and not is_excluded_from_ai_corpus(file_name)
-        and ("pdf" in mime_type.lower() or file_name.lower().endswith(".pdf"))
-    ):
-        pages_txt = extract_pdf_pages_text_from_bytes(raw_bytes)
+    if raw_bytes and not is_excluded_from_ai_corpus(file_name):
+        if "pdf" in mime_type.lower() or file_name.lower().endswith(".pdf"):
+            pages_txt = extract_pdf_pages_text_from_bytes(raw_bytes)
+        elif file_name.lower().endswith(".xlsx") or "spreadsheet" in mime_type.lower():
+            pages_txt = extract_xlsx_sheets_as_pages(raw_bytes)
         if pages_txt:
             upsert_single_doc_to_search_index(file_id, file_name, folder_path, pages_txt)
 
@@ -3061,22 +3355,24 @@ def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
         if not is_blacklisted(f.get("name", ""))
         and not is_excluded_from_ai_corpus(f.get("name", ""))
     ]
-    latest_active_files = group_latest_with_history(valid_pool, infer_general_doc_slot)
+    latest_active_files = select_active_and_upcoming_docs(valid_pool, infer_general_doc_slot)
 
     pending_db: List[Dict[str, Any]] = []
     pending_idx: List[Dict[str, Any]] = []
 
     for f in latest_active_files:
         mime_low = str(f.get("mimeType", "")).lower()
+        fn_low = str(f.get("name", "")).lower()
         fp = str(f.get("folder_path", ""))
         is_manual_folder = fp.startswith(("기준서", "선행요건", "FSSC22000"))
+        is_xlsx = fn_low.endswith(".xlsx") or "spreadsheet" in mime_low
 
-        if not ("pdf" in mime_low or "image" in mime_low):
+        if not ("pdf" in mime_low or "image" in mime_low or is_xlsx):
             continue
 
-        if f["id"] not in scanned_ids and not is_manual_folder:
+        if f["id"] not in scanned_ids and not is_manual_folder and not is_xlsx:
             pending_db.append(f)
-        elif "pdf" in mime_low and f["id"] not in idx_docs and int(f.get("size", 0)) < 25 * 1024 * 1024:
+        elif ("pdf" in mime_low or is_xlsx) and f["id"] not in idx_docs and int(f.get("size", 0)) < 25 * 1024 * 1024:
             pending_idx.append(f)
 
     return {
@@ -3105,7 +3401,12 @@ def api_sync_process_one(body: IndexSingleFilePayload, _user: Dict[str, Any] = D
         return {"ok": True, "mode": "DB_AND_INDEX", "result": meta}
 
     raw_b, _ = download_drive_file_bytes(body.file_id)
-    pages = extract_pdf_pages_text_from_bytes(raw_b) if raw_b else []
+    if not raw_b:
+        pages = []
+    elif body.file_name.lower().endswith(".xlsx"):
+        pages = extract_xlsx_sheets_as_pages(raw_b)
+    else:
+        pages = extract_pdf_pages_text_from_bytes(raw_b)
     if pages:
         upsert_single_doc_to_search_index(body.file_id, body.file_name, body.folder_path, pages)
     return {"ok": True, "mode": "INDEX_ONLY", "indexed_pages": len(pages)}
@@ -3124,7 +3425,7 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
         and not is_blacklisted(f.get("name", ""))
         and not is_excluded_from_ai_corpus(f.get("name", ""))
     ]
-    latest_core = group_latest_with_history(core_pool, infer_general_doc_slot)
+    latest_core = select_active_and_upcoming_docs(core_pool, infer_general_doc_slot)
     idx_store = load_persistent_search_index(force=False).get("docs", {})
 
     meta_lines = []
@@ -3147,7 +3448,8 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
             pages_joined = "\n".join([f"(p.{i+1}) {p}" for i, p in enumerate(entry["pages"]) if p])
             if pages_joined:
                 included_docs += 1
-                corpus_blocks.append(f"\n=== [문서명: {d['name']} | 경로: {d.get('folder_path', '')}] ===\n{pages_joined}")
+                eff_hdr = f" | 시행예정일: {d['effective_date_iso']} (제정·시행 예정 문서)" if d.get("is_future_effective") else ""
+                corpus_blocks.append(f"\n=== [문서명: {d['name']} | 경로: {d.get('folder_path', '')}{eff_hdr}] ===\n{pages_joined}")
 
     full_corpus = "\n".join(corpus_blocks)
     if len(full_corpus) < 16000:
@@ -3208,7 +3510,7 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
     history_ctx = " ".join(prev_user_turns[-2:])
 
     all_files, _, _ = load_entire_drive_workspace(force=False)
-    latest_catalog_pool = group_latest_with_history(
+    latest_catalog_pool = select_active_and_upcoming_docs(
         [
             f for f in all_files
             if any(str(f.get("folder_path", "")).startswith(k) for k in ("FSSC22000", "선행요건", "기준서", "인증서", "인허가 서류", "가설건축물", "수질검사", "물탱크청소", "모의회수"))
@@ -3217,9 +3519,13 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
         ],
         infer_general_doc_slot,
     )
+    today_iso_str = now_kst().strftime("%Y-%m-%d")
+
     def _fmt_cat_line(f: Dict[str, Any]) -> str:
         meta_bits = []
-        if f.get("doc_date") and f.get("doc_date") != "일자 미기재":
+        if f.get("is_future_effective") and f.get("effective_date_iso"):
+            meta_bits.append(f"⚠️시행예정일:{f['effective_date_iso']}[오늘 {today_iso_str} 기준 미시행]")
+        elif f.get("doc_date") and f.get("doc_date") != "일자 미기재":
             meta_bits.append(f"기준일:{f['doc_date']}")
         if f.get("expire_date"):
             meta_bits.append(f"만료일:{f['expire_date']}")
@@ -3239,7 +3545,8 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
         if txt and "안녕하십니까" not in txt[:20]:
             contents_payload.append({"role": role, "parts": [{"text": txt}]})
 
-    master_prompt = f"""[사용자 현재 질문]: {user_q}
+    master_prompt = f"""[오늘 검증 기준일자]: {today_iso_str} (한국 표준시)
+[사용자 현재 질문]: {user_q}
 
 [사내 문서 체계별 최신 현행본 실제 검출 현황 (전수 스캔 결과)]:
 {coverage_summary if coverage_summary else "직접 키워드 검출 그룹 없음 (적재된 캐시 원문 및 지식베이스를 정밀 탐색하십시오)"}
@@ -3258,6 +3565,9 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
 5. **본문 각주(`[1]`, `[2]`)와 `<CITATIONS>` 파일명 1:1 절대 일치**:
    - 근거 문장 끝에 `[1]`, `[2]` 등 각주 번호(최대 6개)를 표기하고, 답변 맨 마지막 줄 뒤에 반드시 `<CITATIONS>` JSON 블록을 첨부하십시오.
    - `"문서명"`에는 위 최신 현행 문서 목록에 있는 **실제 파일명 그대로**, `"핵심구절"`에는 뷰어에서 형광펜 음영을 칠할 수 있도록 **해당 PDF 페이지에 그대로 적혀 있는 실제 원문 구절(8~26자 내외)**을 정확히 기재하십시오.
+6. **오늘 기준일자({today_iso_str}) 대비 시행일(효력 발효 시점) 엄격 구분**: 파일명·표지 제정일자·부칙 시행일이 오늘 기준일자({today_iso_str})보다 미래인 문서(예: 2027년 1월 1일 시행 기준서 등)는 아직 효력이 발효되지 않은 '시행 예정 문서'이므로 절대 현재 이미 현장에서 시행·운영 중인 사실로 단정하지 마십시오. 반드시 ① 오늘 기준 현행 운영 상태와 ② 향후 시행 예정 기준(시행일 명시)을 명확히 구분하여 답변하십시오.
+7. **3대 문서 체계(FSSC 22000 전사 규정 / 공통 선행요건 기준서 / 품목별 HACCP 기준서) 경계 준수**: FSSC 22000 규정(`YS-부서-P-번호`)에만 있는 제도(예: 표준번호·양식번호 칸 등)나 특정 문서의 기준을 품목별 HACCP 관리기준서 또는 현장 HACCP 일지에 동일하게 적용 중인 것으로 임의 일반화하지 마십시오. 질문이 특정 체계를 묻거나 체계 간 운영 방식이 다를 경우 각 문서 원문 표·조항을 그대로 대조하여 차이를 명확히 설명하십시오.
+8. **원문 미기재(부재) 사실의 정직한 답변 및 과장 어구 추가 금지**: 원문 표나 조항에 해당 항목·관리번호·규정이 기재되어 있지 않으면 "현행 기준서 원문에는 해당 내용이 별도로 기재되어 있지 않습니다"라고 사실 그대로 답변하고, 원문에 없는 금지·처벌·통제 표현(예: "엄격히 금지됩니다" 등)을 임의로 덧붙이지 마십시오.
 
 <CITATIONS>
 [
