@@ -528,6 +528,17 @@ def is_blacklisted(filename: str, category_name: str = "") -> bool:
     return False
 
 
+def is_excluded_from_ai_corpus(filename: str) -> bool:
+    """제품설명서 및 원·부재료 위해요소분석 문서는 AI 기억 캐시·텍스트 인덱싱·RAG에서 원천 제외 (후순위 배정 없음)"""
+    nm_compact = re.sub(r"[\s·._\-()]+", "", str(filename or "")).lower()
+    if "제품설명서" in nm_compact:
+        return True
+    if ("원재료" in nm_compact or "원부재료" in nm_compact) and "위해요소" in nm_compact:
+        return True
+    return False
+
+
+
 def normalize_education_key(fname: str, rtitle: str = "", reason: str = "") -> Tuple[Optional[str], Optional[str], int]:
     combined = f"{fname} {rtitle} {reason}"
     comb_nospace = combined.replace(" ", "")
@@ -1806,13 +1817,15 @@ def _extract_korean_stems(tokens: List[str]) -> List[str]:
 
 
 def universal_rag_search_from_index(user_q: str, history_context: str = "", max_excerpts: int = 30) -> Tuple[str, str, List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
-    """영구 텍스트 인덱스에서 최신 현행본(Latest)만 대상으로 고속 전수 탐색하여 구버전 혼입을 차단하고 그룹별 현황 집계"""
+    """영구 텍스트 인덱스에서 최신 현행본(Latest)만 대상으로 고속 전수 탐색 (제품설명서·원재료위해요소분석 원천 제외)"""
     all_files, _, _ = load_entire_drive_workspace(force=False)
     target_pool = [
         f for f in all_files
         if any(str(f.get("folder_path", "")).startswith(k) for k in ("FSSC22000", "선행요건", "기준서", "인증서", "인허가 서류", "수질검사", "물탱크청소", "모의회수"))
         and not is_blacklisted(f.get("name", ""))
+        and not is_excluded_from_ai_corpus(f.get("name", ""))
     ]
+
     latest_only_docs = group_latest_with_history(target_pool, infer_general_doc_slot)
     file_by_name_map = {d["name"]: d for d in latest_only_docs}
 
@@ -2754,7 +2767,7 @@ def api_dashboard_deadlines(_user: Dict[str, Any] = Depends(require_user)):
 
 @app.get("/api/sync/pending-files")
 def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
-    """기등록 DB 문서는 AI 재판독에서 제외하고, 과거 구버전을 뺀 '현행 최신본'만 빠르게 인덱싱하도록 선별"""
+    """기등록 DB 문서 및 제품설명서·원재료위해요소분석을 원천 제외하고 현행 최신본만 선별"""
     all_files, _, _ = load_entire_drive_workspace(force=True)
     sh = open_master_spreadsheet()
     tabs = ensure_master_tabs(sh)
@@ -2770,7 +2783,11 @@ def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
 
     idx_docs = load_persistent_search_index(force=True).get("docs", {})
 
-    valid_pool = [f for f in all_files if not is_blacklisted(f.get("name", ""))]
+    valid_pool = [
+        f for f in all_files
+        if not is_blacklisted(f.get("name", ""))
+        and not is_excluded_from_ai_corpus(f.get("name", ""))
+    ]
     latest_active_files = group_latest_with_history(valid_pool, infer_general_doc_slot)
 
     pending_db: List[Dict[str, Any]] = []
@@ -2781,10 +2798,10 @@ def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
         fp = str(f.get("folder_path", ""))
         is_manual_folder = fp.startswith(("기준서", "선행요건", "FSSC22000"))
 
-        if not ("pdf" in mime_low or "image" in mime_low or f["name"].lower().endswith(".xlsx")):
+        if not ("pdf" in mime_low or "image" in mime_low):
             continue
 
-        if f["id"] not in scanned_ids and not f["name"].lower().endswith(".xlsx") and not is_manual_folder:
+        if f["id"] not in scanned_ids and not is_manual_folder:
             pending_db.append(f)
         elif "pdf" in mime_low and f["id"] not in idx_docs and int(f.get("size", 0)) < 25 * 1024 * 1024:
             pending_idx.append(f)
@@ -2797,10 +2814,12 @@ def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
     }
 
 
-
 @app.post("/api/sync/process-one")
 def api_sync_process_one(body: IndexSingleFilePayload, _user: Dict[str, Any] = Depends(require_user)):
     """Vercel 60초 타임아웃 방지를 위해 프론트엔드 진행 게이지에서 1건씩 순차 호출하는 판독·인덱싱 엔드포인트"""
+    if is_excluded_from_ai_corpus(body.file_name):
+        return {"ok": True, "mode": "SKIPPED_EXCLUDED", "indexed_pages": 0}
+
     if body.run_ai_db_scan:
         meta = _register_uploaded_file_to_db_and_index(
             file_id=body.file_id,
@@ -2821,7 +2840,7 @@ def api_sync_process_one(body: IndexSingleFilePayload, _user: Dict[str, Any] = D
 
 @app.post("/api/ai/warm-cache")
 def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
-    """최신 현행 기준서·선행요건·FSSC 규정 전체의 추출 원문과 70여 개 지식베이스를 Gemini 12시간 활성 캐시에 일괄 적재"""
+    """제품설명서·원재료위해요소분석을 원천 제외하고 핵심 기준서·선행요건·FSSC 규정만 12시간 활성 캐시에 적재"""
     api_key = _clean_gemini_api_key()
     if not api_key:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY 가 설정되지 않았습니다.")
@@ -2831,6 +2850,7 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
         f for f in all_files
         if any(str(f.get("folder_path", "")).startswith(k) for k in ("선행요건", "기준서", "FSSC22000", "인증서"))
         and not is_blacklisted(f.get("name", ""))
+        and not is_excluded_from_ai_corpus(f.get("name", ""))
     ]
     latest_core = group_latest_with_history(core_pool, infer_general_doc_slot)
     idx_store = load_persistent_search_index(force=False).get("docs", {})
@@ -2840,11 +2860,14 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
     ]
     included_docs = 0
     for d in latest_core:
+        if is_excluded_from_ai_corpus(d.get("name", "")):
+            continue
         entry = idx_store.get(d["id"])
         if entry and entry.get("pages"):
-            included_docs += 1
             pages_joined = "\n".join([f"(p.{i+1}) {p}" for i, p in enumerate(entry["pages"]) if p])
-            corpus_blocks.append(f"\n=== [문서명: {d['name']} | 경로: {d.get('folder_path', '')}] ===\n{pages_joined}")
+            if pages_joined:
+                included_docs += 1
+                corpus_blocks.append(f"\n=== [문서명: {d['name']} | 경로: {d.get('folder_path', '')}] ===\n{pages_joined}")
 
     full_corpus = "\n".join(corpus_blocks)
     if len(full_corpus) < 16000:
@@ -2868,10 +2891,10 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
     r = requests.post(
         f"https://generativelanguage.googleapis.com/v1beta/cachedContents?key={api_key}",
         json=payload,
-        timeout=45,
+        timeout=50,
     )
     if r.status_code not in (200, 201):
-        raise HTTPException(status_code=500, detail=f"Gemini 컨텍스트 캐시 생성 실패: {r.text[:220]}")
+        raise HTTPException(status_code=500, detail=f"Gemini 컨텍스트 캐시 생성 실패: {r.text[:240]}")
 
     cname = (r.json() or {}).get("name", "")
     exp_ts = time.time() + 11.5 * 3600
@@ -2889,6 +2912,8 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
         pass
 
     return {"ok": True, "cache_name": cname, "included_docs": included_docs}
+
+
 
 
 @app.post("/api/chat/stream")
