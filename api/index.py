@@ -21,6 +21,8 @@ import time
 import traceback
 import urllib.parse
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
@@ -457,7 +459,7 @@ def _safe_ymd(y: Any, m: Any, d: Any) -> Optional[Tuple[int, int, int]]:
 
 
 def parse_doc_date_tuple(filename: str, issue_date_str: str = "", fallback_time_str: str = "") -> Tuple[int, int, int]:
-    """파일명 명시 날짜 -> 마스터 시트(DB) 추출 발급일 -> 연도/반기 표기 -> 드라이브 수정일 순으로 정밀 판별"""
+    """파일명 명시 날짜(연·월·일 / YYYY년 M월 포함) -> 마스터 시트(DB) 추출 발급일 -> 연도/반기 표기 -> 드라이브 수정일 순으로 정밀 판별"""
     fn = str(filename or "").strip()
     m_range1 = re.search(r'(20[12]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\s*[~\-]\s*20[23]\d', fn)
     if m_range1:
@@ -471,9 +473,16 @@ def parse_doc_date_tuple(filename: str, issue_date_str: str = "", fallback_time_
         if res:
             return res
 
-    m_dot = re.search(r'(?:20)?(2[0-9])\.\s*(1[0-2]|0?[1-9])\.\s*(3[01]|[12]\d|0?[1-9])', fn)
+    m_dot = re.search(r'(?:20)?(1[0-9]|2[0-9])\.\s*(1[0-2]|0?[1-9])\.\s*(3[01]|[12]\d|0?[1-9])', fn)
     if m_dot:
         res = _safe_ymd(2000 + int(m_dot.group(1)), m_dot.group(2), m_dot.group(3))
+        if res:
+            return res
+
+    m_kor_ym = re.search(r'(?:20)?(1[0-9]|2[0-9])\s*년\s*(1[0-2]|0?[1-9])\s*월(?:\s*(3[01]|[12]\d|0?[1-9])\s*일)?', fn)
+    if m_kor_ym:
+        day_v = int(m_kor_ym.group(3)) if m_kor_ym.group(3) else 1
+        res = _safe_ymd(2000 + int(m_kor_ym.group(1)), m_kor_ym.group(2), day_v)
         if res:
             return res
 
@@ -482,7 +491,7 @@ def parse_doc_date_tuple(filename: str, issue_date_str: str = "", fallback_time_
         if res:
             return res
 
-    for m_6 in re.finditer(r'(?<!\d)(2[0-9])(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)', fn):
+    for m_6 in re.finditer(r'(?<!\d)([12][0-9])(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)', fn):
         res = _safe_ymd(2000 + int(m_6.group(1)), m_6.group(2), m_6.group(3))
         if res:
             return res
@@ -526,6 +535,17 @@ def format_iso_from_tuple(dt_tuple: Tuple[int, int, int]) -> str:
     if not dt_tuple or dt_tuple[0] <= 1900:
         return "일자 미기재"
     return f"{dt_tuple[0]:04d}-{dt_tuple[1]:02d}-{dt_tuple[2]:02d}"
+
+
+def format_doc_display_date(filename: str, folder_path: str, dt_tuple: Tuple[int, int, int], issue_date_str: str = "") -> str:
+    """가설건축물처럼 파일명 끝 8자리 날짜가 존치만료일인 경우 심사원 오인 방지를 위해 '존치기한 YYYY-MM-DD'로 명확히 표기"""
+    iso_d = format_iso_from_tuple(dt_tuple)
+    fn_clean = str(filename or "").replace(" ", "")
+    if ("가설건축물" in fn_clean or str(folder_path or "").startswith("가설건축물")) and re.search(r"20[23]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])", fn_clean):
+        if issue_date_str and re.match(r"^\d{4}-\d{2}-\d{2}$", issue_date_str) and issue_date_str != iso_d:
+            return f"{issue_date_str} (존치기한 {iso_d})"
+        return f"존치기한 {iso_d}"
+    return iso_d
 
 
 def add_months_minus_one_day(base_dt: datetime.date, months: int) -> datetime.date:
@@ -775,7 +795,8 @@ def infer_general_doc_slot(f: Dict[str, Any]) -> str:
 
     base_clean = re.sub(r'\([^)]*\)|20[12]\d[.\-/]?\d{0,2}[.\-/]?\d{0,2}|_rev\d+|_v\d+|\.pdf$|\.xlsx$', '', nm, flags=re.IGNORECASE)
     base_clean = re.sub(r'[_\-\s]+', '', base_clean).lower()
-    return f"{root_cat}::{base_clean[:22] or nm}"
+    keep_len = 45 if "qc공정도" in base_clean else 22
+    return f"{root_cat}::{base_clean[:keep_len] or nm}"
 
 
 def group_latest_with_history(files: List[Dict[str, Any]], slot_fn: Callable[[Dict[str, Any]], str]) -> List[Dict[str, Any]]:
@@ -792,7 +813,7 @@ def group_latest_with_history(files: List[Dict[str, Any]], slot_fn: Callable[[Di
         mod_s = str(f.get("modifiedTime") or f.get("createdTime", ""))
         score = (dt_t[0], dt_t[1], dt_t[2], rev_n, mod_s)
         f_copy = dict(f)
-        f_copy["doc_date"] = format_iso_from_tuple(dt_t)
+        f_copy["doc_date"] = format_doc_display_date(f.get("name", ""), f.get("folder_path", ""), dt_t, f.get("issue_date", ""))
         grouped.setdefault(slot, []).append((score, f_copy))
 
     representatives: List[Tuple[Tuple[int, int, int, int, str], Dict[str, Any]]] = []
@@ -901,9 +922,10 @@ def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> 
 
     elif category_key == "FSSC 22000 기준서":
         deduped = group_latest_with_history(files, infer_general_doc_slot)
-        t_q, t_m, t_p, t_prod, t_sup = [], [], [], [], []
+        t_q, t_m, t_p, t_prod, t_sup, t_qc_mr = [], [], [], [], [], []
         for f in deduped:
             nm = f["name"]
+            fp_s = str(f.get("folder_path", ""))
             if any(x in nm for x in ["YS-품질", "품질경영매뉴얼", "YS-경영"]):
                 t_q.append(f)
             elif "YS-관리" in nm:
@@ -914,15 +936,20 @@ def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> 
                 t_prod.append(f)
             elif "YS-지원" in nm:
                 t_sup.append(f)
+            elif any(x in f"{nm} {fp_s}" for x in ["QC공정도", "경영검토"]):
+                t_qc_mr.append(f)
             else:
                 t_q.append(f)
-        return {
+        out_fssc = {
             "📘 매뉴얼·경영·품질": sort_by_priority_patterns(t_q, ["M-100", "품질경영매뉴얼", "경영-P-100", "경영-P-200", "품질-P-100", "품질-P-200", "품질-P-210", "품질-P-300", "품질-P-500", "품질-P-600", "품질-P-700", "품질-P-800", "품질-P-900"]),
             "🛡️ 관리·보안·안전": sort_by_priority_patterns(t_m, ["P-210", "식품보안", "비상사태", "P-220", "P-300", "P-200", "파일링"]),
             "🤝 구매·협력업체": sort_by_priority_patterns(t_p, ["구매-P-200", "협력업체", "구매-P-100", "구매-P-300", "식품사기", "구매-P-400"]),
             "🏭 생산·설비·환경·연구": sort_by_priority_patterns(t_prod, ["원유", "생관-P-100", "생관-P-200", "생관-P-300", "생관-P-400", "공무환경", "환경-P-100", "연구"]),
             "🎓 문서·교육·자격지원": sort_by_priority_patterns(t_sup, ["지원-P-100", "지원-P-200", "지원-P-300", "지원-P-400", "지원-P-500"]),
         }
+        if t_qc_mr:
+            out_fssc["📊 QC공정도 · 경영검토"] = sort_by_priority_patterns(t_qc_mr, ["경영검토", "QC공정도"])
+        return out_fssc
 
     elif category_key == "기준서":
         deduped = group_latest_with_history(files, infer_general_doc_slot)
@@ -1255,7 +1282,7 @@ def load_entire_drive_workspace(force: bool = False) -> Tuple[List[Dict[str, Any
                 "issue_date": iss_str,
                 "expire_date": exp_str,
                 "rev": rev_str,
-                "doc_date": format_iso_from_tuple(dt_t),
+                "doc_date": format_doc_display_date(nm, f_path, dt_t, iss_str),
                 "in_master_db": bool(db_r),
             })
             all_files.append(base_obj)
@@ -1445,6 +1472,76 @@ def extract_pdf_pages_text_from_bytes(raw_bytes: bytes) -> List[str]:
         return pages_out
     except Exception:
         return []
+
+
+def extract_xlsx_text_from_bytes(raw_bytes: bytes, max_chars: int = 25000) -> str:
+    """외부 패키지 추가 없이 표준 zipfile+XML 파서로 .xlsx 엑셀 문서의 시트별 표 텍스트를 추출 (AI 심사 브리핑용)"""
+    if not raw_bytes or raw_bytes[:2] != b"PK":
+        return ""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            names = set(zf.namelist())
+            shared_strings: List[str] = []
+            if "xl/sharedStrings.xml" in names:
+                root_ss = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in root_ss.iter():
+                    if si.tag.endswith("}si") or si.tag == "si":
+                        texts = [t.text or "" for t in si.iter() if (t.tag.endswith("}t") or t.tag == "t")]
+                        shared_strings.append("".join(texts))
+
+            sheet_titles: Dict[int, str] = {}
+            if "xl/workbook.xml" in names:
+                root_wb = ET.fromstring(zf.read("xl/workbook.xml"))
+                idx_s = 1
+                for el in root_wb.iter():
+                    if el.tag.endswith("}sheet") or el.tag == "sheet":
+                        sheet_titles[idx_s] = el.attrib.get("name", f"Sheet{idx_s}")
+                        idx_s += 1
+
+            sheet_files = sorted(
+                [n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")],
+                key=lambda s: int(re.sub(r"\D", "", s) or 0),
+            )
+            out_lines: List[str] = []
+            total_len = 0
+            for s_idx, sf in enumerate(sheet_files, 1):
+                out_lines.append(f"[시트: {sheet_titles.get(s_idx, f'시트{s_idx}')}]")
+                root_sh = ET.fromstring(zf.read(sf))
+                for row_el in root_sh.iter():
+                    if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
+                        continue
+                    row_vals: List[str] = []
+                    for c_el in row_el:
+                        if not (c_el.tag.endswith("}c") or c_el.tag == "c"):
+                            continue
+                        c_type = c_el.attrib.get("t", "")
+                        val_txt = ""
+                        if c_type == "inlineStr":
+                            val_txt = "".join(t.text or "" for t in c_el.iter() if (t.tag.endswith("}t") or t.tag == "t"))
+                        else:
+                            v_el = next((ch for ch in c_el if ch.tag.endswith("}v") or ch.tag == "v"), None)
+                            if v_el is not None and v_el.text is not None:
+                                raw_v = v_el.text
+                                if c_type == "s":
+                                    try:
+                                        val_txt = shared_strings[int(raw_v)]
+                                    except Exception:
+                                        val_txt = raw_v
+                                else:
+                                    val_txt = raw_v
+                        if val_txt and str(val_txt).strip():
+                            row_vals.append(str(val_txt).strip())
+                    if row_vals:
+                        line_s = " | ".join(row_vals)
+                        out_lines.append(line_s)
+                        total_len += len(line_s)
+                        if total_len >= max_chars:
+                            break
+                if total_len >= max_chars:
+                    break
+            return "\n".join(out_lines)
+    except Exception:
+        return ""
 
 
 # ==============================================================================
@@ -1748,11 +1845,16 @@ def get_active_gemini_cache_name() -> str:
 # ==============================================================================
 # 7. 통합 본문 검색 · 법정 기한 대시보드 계산(실물 기반) · 전 유형 RAG 검색 엔진
 # ==============================================================================
+EXTRA_AUDIT_SYNONYM_GROUPS: List[List[str]] = [
+    ["보존연한", "보존년한", "보관연한", "보관년한", "보존기간", "보관기간"],
+]
+
+
 def expand_related_title_terms(keyword: str) -> List[str]:
     kw_comp = keyword.replace(" ", "").lower()
     tokens = [t.lower() for t in re.split(r"\s+", keyword) if len(t) >= 2]
     related = set()
-    for grp in DEEP_SEARCH_SYNONYM_GROUPS:
+    for grp in list(DEEP_SEARCH_SYNONYM_GROUPS) + EXTRA_AUDIT_SYNONYM_GROUPS:
         grp_low = [g.lower() for g in grp]
         if any(g in kw_comp or kw_comp in g for g in grp_low) or any(tk in g for tk in tokens for g in grp_low):
             for g in grp_low:
@@ -1761,14 +1863,20 @@ def expand_related_title_terms(keyword: str) -> List[str]:
     return list(related)
 
 
+def _escape_with_korean_variants(token: str) -> str:
+    esc_tk = re.escape(token)
+    esc_tk = esc_tk.replace("연한", "[연년]한").replace("년한", "[연년]한")
+    return esc_tk
+
+
 def search_pages_in_index_entry(pages: List[str], keyword: str) -> Tuple[List[int], str]:
     if not pages or not keyword:
         return [], ""
     tokens = [t for t in re.split(r"\s+", keyword.strip()) if t]
     if not tokens:
         return [], ""
-    compact_pat = re.compile(r"\s*".join([re.escape(t) for t in tokens]), re.IGNORECASE)
-    prox_pat = re.compile(re.escape(tokens[0]) + r".{0,35}" + re.escape(tokens[1]), re.IGNORECASE) if len(tokens) >= 2 else None
+    compact_pat = re.compile(r"\s*".join([_escape_with_korean_variants(t) for t in tokens]), re.IGNORECASE)
+    prox_pat = re.compile(_escape_with_korean_variants(tokens[0]) + r".{0,35}" + _escape_with_korean_variants(tokens[1]), re.IGNORECASE) if len(tokens) >= 2 else None
 
     matched_pages: List[int] = []
     snippets: List[str] = []
@@ -1808,7 +1916,7 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
 
         exp_str = f.get("expire_date", "")
         if not exp_str:
-            m_rng = re.search(r"20?[12]\d[.\-/]?\d{1,2}[.\-/]?\d{1,2}\s*[~\-]\s*(?:20)?([23]\d)[.\-/]?(\d{2})[.\-/]?(\d{2})", fn.replace(" ", ""))
+            m_rng = re.search(r"(?:20)?[12]\d[.\-/]?\d{1,2}[.\-/]?\d{1,2}\s*[~\-]\s*(?:20)?([23]\d)[.\-/]?(\d{2})[.\-/]?(\d{2})", fn.replace(" ", ""))
             if m_rng:
                 exp_str = f"20{m_rng.group(1)}-{m_rng.group(2)}-{m_rng.group(3)}"
             elif kw.startswith("가설건축물_"):
@@ -1816,6 +1924,7 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
                 exp_str = f"{m_exp8.group(1)}-{m_exp8.group(2)}-{m_exp8.group(3)}" if m_exp8 else "영구"
 
         disp_title = f.get("rtitle") or fn
+        iss_for_dash = f.get("issue_date") or format_iso_from_tuple(dt_t)
         if kw.startswith(("법정위생교육_", "HACCP정기교육", "HACCP팀장")):
             _, edu_disp, _ = normalize_education_key(fn, f.get("rtitle", ""), f.get("reason", ""))
             if edu_disp:
@@ -1823,12 +1932,14 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
         elif kw.startswith("가설건축물_"):
             dong_lbl = kw.split("_", 1)[1]
             disp_title = f"가설건축물 축조·연장 증빙 ({dong_lbl})"
+            if not f.get("issue_date") or f.get("issue_date") == exp_str or iss_for_dash == exp_str:
+                iss_for_dash = "-"
 
         entry = {
             "키워드": kw,
             "파일명": fn,
             "문서_실제제목": disp_title,
-            "발급일": f.get("issue_date") or format_iso_from_tuple(dt_t),
+            "발급일": iss_for_dash,
             "만료일": exp_str,
             "파일 ID": f["id"],
             "뷰어 링크": f["webViewLink"],
@@ -1844,7 +1955,7 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
         iss_raw = str(doc.get("발급일", "")).strip()
         exp_raw = str(doc.get("만료일", "")).strip()
         dt_t = doc.get("_dt_tuple") or parse_doc_date_tuple(doc.get("파일명", ""), iss_raw)
-        iss_clean = iss_raw if re.match(r"^\d{4}-\d{2}-\d{2}$", iss_raw) else format_iso_from_tuple(dt_t)
+        iss_clean = iss_raw if (iss_raw == "-" or re.match(r"^\d{4}-\d{2}-\d{2}$", iss_raw)) else format_iso_from_tuple(dt_t)
 
         if int(cyc_m) == 0 or exp_raw == "영구":
             return iss_clean, "영구", "-", "PERMANENT", "✅ 영구보존 (갱신불필요)", 99999
@@ -2012,7 +2123,16 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
         if st_t == "유형별 HACCP 기준서" and len(g_nm) >= 2:
             known_haccp_groups.add(g_nm)
 
-    explicitly_named_groups = {g for g in known_haccp_groups if g.replace(" ", "").lower() in q_nospace}
+    explicitly_named_groups = set()
+    q_rem_grp = q_nospace
+    if "가공두유" in q_rem_grp and "두유" in known_haccp_groups:
+        explicitly_named_groups.add("두유")
+        q_rem_grp = q_rem_grp.replace("가공두유", " ")
+    for g in sorted(known_haccp_groups, key=lambda s: len(s.replace(" ", "")), reverse=True):
+        g_clean = g.replace(" ", "").lower()
+        if g_clean and g_clean in q_rem_grp:
+            explicitly_named_groups.add(g)
+            q_rem_grp = q_rem_grp.replace(g_clean, " ")
 
     unindexed_candidates = []
     for d in latest_only_docs:
@@ -2545,6 +2665,15 @@ def api_quick_match(body: QuickMatchPayload, _user: Dict[str, Any] = Depends(req
             target_c = _clean_match_str(f"{nm} {f.get('rtitle', '')}")
             if not any(_clean_match_str(rk) in target_c for rk in prio_kws):
                 continue
+        elif display_kw == "설비이력" and root_cat in ("선행요건", "FSSC22000"):
+            target_c = _clean_match_str(f"{nm} {f.get('rtitle', '')}")
+            eq_std_kws = ["제조시설관리기준서", "생산설비관리규정", "부대시설관리규정"]
+            if not any(_clean_match_str(rk) in target_c for rk in eq_std_kws):
+                continue
+        elif display_kw == "모의회수" and root_cat in ("선행요건", "FSSC22000") and prio_kws:
+            target_c = _clean_match_str(f"{nm} {f.get('rtitle', '')}")
+            if not any(_clean_match_str(rk) in target_c for rk in prio_kws):
+                continue
 
         matched_files.append(dict(f))
 
@@ -2602,8 +2731,15 @@ def api_deep_search(body: DeepSearchPayload, _user: Dict[str, Any] = Depends(req
         entry = idx_store.get(fid)
         pages = entry.get("pages", []) if entry else []
         m_pages, snip_txt = search_pages_in_index_entry(pages, keyword) if pages else ([], "")
-        if not m_pages and related_t and matched_syn and pages:
-            m_pages, snip_txt = search_pages_in_index_entry(pages, matched_syn)
+        if not m_pages and pages:
+            if related_t and matched_syn:
+                m_pages, snip_txt = search_pages_in_index_entry(pages, matched_syn)
+            elif not direct_t and related_terms:
+                for rt in related_terms[:8]:
+                    cand_p, cand_s = search_pages_in_index_entry(pages, rt)
+                    if cand_p:
+                        related_t, matched_syn, m_pages, snip_txt = True, rt, cand_p, cand_s
+                        break
 
         dt_rank = parse_doc_date_tuple(nm, f.get("issue_date", ""), f.get("modifiedTime", ""))
         if m_pages and not related_t:
@@ -2706,19 +2842,31 @@ def api_generate_doc_briefing(body: BriefingPayload, _user: Dict[str, Any] = Dep
         raw_b, ct = download_drive_file_bytes(body.file_id)
         if not raw_b:
             raise HTTPException(status_code=400, detail="대용량 또는 비표준 파일로 원문 다운로드가 제한됩니다. 별도 창으로 열람해 주세요.")
-        api_key = _clean_gemini_api_key()
-        temp_gn = ""
-        try:
-            parts = [{"text": f"{prompt}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"}]
-            if len(raw_b) <= 10 * 1024 * 1024:
-                parts.append({"inline_data": {"mime_type": ct or body.mime_type, "data": base64.b64encode(raw_b).decode("ascii")}})
+        fn_low = body.file_name.lower()
+        eff_ct = (ct or body.mime_type or "").lower()
+        is_excel_or_csv = fn_low.endswith((".xlsx", ".xls", ".csv")) or any(k in eff_ct for k in ("spreadsheet", "excel", "csv"))
+        if is_excel_or_csv:
+            if fn_low.endswith(".csv") or "csv" in eff_ct:
+                sheet_txt = raw_b.decode("utf-8", errors="replace")[:25000]
             else:
-                temp_gn, g_uri = _upload_temp_file_to_gemini(api_key, raw_b, ct or body.mime_type, body.file_name)
-                parts.append({"file_data": {"mime_type": ct or body.mime_type, "file_uri": g_uri}})
+                sheet_txt = extract_xlsx_text_from_bytes(raw_b, max_chars=25000)
+            data_block = sheet_txt if sheet_txt else f"(바이너리 스프레드시트 문서 — 파일명: {body.file_name})"
+            parts = [{"text": f"{prompt}\n\n[스프레드시트 원문 추출 데이터]\n{data_block}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"}]
             brief_txt = gemini_generate_json_or_text(parts, cached_content_name=cache_nm)
-        finally:
-            if temp_gn:
-                _delete_temp_file_from_gemini(api_key, temp_gn)
+        else:
+            api_key = _clean_gemini_api_key()
+            temp_gn = ""
+            try:
+                parts = [{"text": f"{prompt}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"}]
+                if len(raw_b) <= 10 * 1024 * 1024:
+                    parts.append({"inline_data": {"mime_type": ct or body.mime_type, "data": base64.b64encode(raw_b).decode("ascii")}})
+                else:
+                    temp_gn, g_uri = _upload_temp_file_to_gemini(api_key, raw_b, ct or body.mime_type, body.file_name)
+                    parts.append({"file_data": {"mime_type": ct or body.mime_type, "file_uri": g_uri}})
+                brief_txt = gemini_generate_json_or_text(parts, cached_content_name=cache_nm)
+            finally:
+                if temp_gn:
+                    _delete_temp_file_from_gemini(api_key, temp_gn)
 
     _MEM_CACHE["briefings"][body.file_id] = brief_txt
     return {"ok": True, "briefing": brief_txt}
@@ -2979,8 +3127,16 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
     latest_core = group_latest_with_history(core_pool, infer_general_doc_slot)
     idx_store = load_persistent_search_index(force=False).get("docs", {})
 
+    meta_lines = []
+    for f in all_files:
+        if not is_blacklisted(f.get("name", "")) and not is_excluded_from_ai_corpus(f.get("name", "")):
+            if f.get("kw") and f.get("kw") not in ("매뉴얼", "기타"):
+                meta_lines.append(
+                    f"- [{f.get('kw')}] 파일명: {f.get('name')} | 실제제목: {f.get('rtitle', '')} | 발급·기준일: {f.get('issue_date') or f.get('doc_date', '-')} | 만료일: {f.get('expire_date') or '-'}"
+                )
     corpus_blocks: List[str] = [
-        f"[연세유업 아산공장 식품안전 마스터 지식베이스]\n{json.dumps(KNOWLEDGE_BASE, ensure_ascii=False)}"
+        f"[연세유업 아산공장 식품안전 마스터 지식베이스]\n{json.dumps(KNOWLEDGE_BASE, ensure_ascii=False)}",
+        "[사내 인허가·인증·법정검사 등록 메타데이터 현황]\n" + "\n".join(meta_lines[:250]),
     ]
     included_docs = 0
     for d in latest_core:
@@ -3061,7 +3217,16 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
         ],
         infer_general_doc_slot,
     )
-    docs_catalog = "\n".join([f"- [{f.get('folder_path', '')}] {f['name']}" for f in latest_catalog_pool[:300]])
+    def _fmt_cat_line(f: Dict[str, Any]) -> str:
+        meta_bits = []
+        if f.get("doc_date") and f.get("doc_date") != "일자 미기재":
+            meta_bits.append(f"기준일:{f['doc_date']}")
+        if f.get("expire_date"):
+            meta_bits.append(f"만료일:{f['expire_date']}")
+        meta_sfx = f" ({', '.join(meta_bits)})" if meta_bits else ""
+        return f"- [{f.get('folder_path', '')}] {f['name']}{meta_sfx}"
+
+    docs_catalog = "\n".join([_fmt_cat_line(f) for f in latest_catalog_pool[:300]])
 
     excerpts, coverage_summary, group_docs, _ = universal_rag_search_from_index(user_q, history_context=history_ctx, max_excerpts=30)
     cache_nm = get_active_gemini_cache_name()
