@@ -1401,10 +1401,14 @@ def gemini_generate_json_or_text(
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY 환경변수가 설정되지 않았습니다.")
     model_slug = _resolve_gemini_model(api_key)
-    payload: Dict[str, Any] = {
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": {"temperature": temperature},
-    }
+      gen_cfg: Dict[str, Any] = {}
+  if not any(model_slug.startswith(p) for p in ("gemini-3.6", "gemini-3.7", "gemini-3.8", "gemini-4")):
+      gen_cfg["temperature"] = temperature
+  payload: Dict[str, Any] = {
+      "contents": [{"role": "user", "parts": parts}],
+      "generationConfig": gen_cfg,
+  }
+
     if json_mode:
         payload["generationConfig"]["responseMimeType"] = "application/json"
     if cached_content_name:
@@ -2912,7 +2916,6 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
 
         req_body: Dict[str, Any] = {
             "contents": contents_payload,
-            "generationConfig": {"temperature": 0.1},
         }
         if cache_nm:
             req_body["cachedContent"] = cache_nm
