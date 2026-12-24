@@ -310,6 +310,124 @@
     .qa-btn:hover { background: var(--sky); border-color: #93C5FD; color: var(--navy); }
     .qa-btn.active { background: var(--navy); color: #FFFFFF; border-color: var(--navy); }
 
+    /* 좌측 상단 실시간 빠른 문서 호출창 (파스퇴르식 자동완성 버튼 리스트) */
+    .instant-box {
+      background: #FFFFFF;
+      border: 1.5px solid var(--mid);
+      border-radius: 10px;
+      padding: 9px 10px;
+      box-shadow: 0 3px 10px rgba(0, 56, 130, 0.08);
+      flex-shrink: 0;
+    }
+    .instant-inp-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .instant-inp {
+      width: 100%;
+      padding: 7px 28px 7px 9px;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: 12.6px;
+      font-weight: 700;
+      font-family: inherit;
+      color: var(--text);
+      background: #F8FAFC;
+    }
+    .instant-inp:focus {
+      outline: none;
+      background: #FFFFFF;
+      border-color: var(--mid);
+      box-shadow: 0 0 0 3px rgba(0, 82, 180, 0.14);
+    }
+    .instant-clear-btn {
+      position: absolute;
+      right: 6px;
+      border: none;
+      background: #E2E8F0;
+      color: #475569;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      font-size: 11px;
+      font-weight: 900;
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+    }
+    .instant-clear-btn:hover { background: #CBD5E1; color: #0F172A; }
+    .instant-filter-chips {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin-top: 7px;
+      padding-bottom: 6px;
+      border-bottom: 1px dashed var(--border-soft);
+    }
+    .inst-chip {
+      padding: 2px 7px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: #F8FAFC;
+      color: var(--sub);
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .inst-chip.active { background: var(--blue); color: #FFFFFF; border-color: var(--blue); }
+    .inst-sec-hdr {
+      font-size: 11px;
+      font-weight: 900;
+      color: var(--muted);
+      margin: 7px 0 4px;
+      padding-left: 2px;
+    }
+    .inst-item-btn {
+      width: 100%;
+      text-align: left;
+      padding: 7px 9px;
+      margin-bottom: 4px;
+      border-radius: 7px;
+      border: 1px solid var(--border-soft);
+      background: #FFFFFF;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      transition: all 0.1s;
+      font-family: inherit;
+    }
+    .inst-item-btn:hover, .inst-item-btn.kbd-focus {
+      background: var(--sky);
+      border-color: var(--mid);
+    }
+    .inst-item-btn.active {
+      background: #DBEAFE;
+      border: 1.5px solid var(--blue);
+    }
+    .recent-chip {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      padding: 3px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border-soft);
+      background: #F8FAFC;
+      color: var(--sub);
+      font-size: 11.2px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-family: inherit;
+    }
+    .recent-chip:hover { background: var(--sky); border-color: #93C5FD; color: var(--navy); }
+
     /* 서브탭 & 파일 행 */
     .subtab-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 11px; }
     .subtab-pill {
@@ -702,6 +820,10 @@ let ACTIVE_TAB = 'audit'; // audit | archive | deadline | chat
 let AUDIT_STATE = {
   sidebarMode: 'quick', // quick | search
   sidebarCollapsed: false,
+  instantQuery: '',
+  instantCat: 'all', // all | cert | lic | std | rec | gw
+  instantFocusIdx: 0,
+  recentDocs: [], // 최근 열람한 증빙 최대 4건 원클릭 재호출용
   activeBtnId: '',
   quickRes: null,
   chosenSubtab: '',
@@ -845,6 +967,24 @@ async function apiCall(url, options = {}) {
 // ==============================================================================
 // 1. 초기 부팅 & 사번 로그인 잠금 화면
 // ==============================================================================
+window.addEventListener('keydown', (ev) => {
+  if (!BOOT_DATA) return;
+  const tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : '';
+  const isTyping = (tag === 'input' || tag === 'textarea' || tag === 'select');
+  if (((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') || (!isTyping && ev.key === '/')) {
+    ev.preventDefault();
+    if (ACTIVE_TAB !== 'audit' || AUDIT_STATE.sidebarCollapsed) {
+      ACTIVE_TAB = 'audit';
+      AUDIT_STATE.sidebarCollapsed = false;
+      renderMainShell();
+    }
+    setTimeout(() => {
+      const el = document.getElementById('inpInstantDoc');
+      if (el) { el.focus(); el.select(); }
+    }, 30);
+  }
+});
+
 window.addEventListener('DOMContentLoaded', async () => {
   if (AUTH_TOKEN && CURRENT_USER) {
     try {
@@ -1097,46 +1237,413 @@ function renderCenterContentByTab() {
 // ==============================================================================
 // 3. [탭 1] 📄 심사 증빙 열람 (원클릭 표준 카탈로그 & 통합 본문 검색)
 // ==============================================================================
+const KOR_CHOSEONG = ['ㄱ','ㄲ','ㄴ','ㄷ','ㄸ','ㄹ','ㅁ','ㅂ','ㅃ','ㅅ','ㅆ','ㅇ','ㅈ','ㅉ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
+const INSTANT_SYNONYMS = {
+  '해썹': 'haccp',
+  '햇썹': 'haccp',
+  '에프에스에스씨': 'fssc',
+  '케이밀크': 'kmilk',
+  '물탱크': '저수조',
+  '상수도': '먹는물',
+  '수돗물': '먹는물',
+  '건기식': '건강기능식품',
+  '알레르기': '알러겐',
+  '알러지': '알러겐',
+  '과수': '과산화수소',
+  '리콜': '회수'
+};
+
+function extractChoseongStr(str) {
+  let out = '';
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i) - 0xAC00;
+    if (code >= 0 && code < 11172) {
+      out += KOR_CHOSEONG[Math.floor(code / 588)];
+    } else {
+      out += s[i];
+    }
+  }
+  return out.toLowerCase();
+}
+
+function cleanCompactStr(s) {
+  return String(s || '').toLowerCase().replace(/[\sㆍ·•._\-()\[\]]+/g, '');
+}
+
+function expandInstantTokenVariants(rawTk) {
+  const base = cleanCompactStr(rawTk);
+  const variants = new Set([base]);
+  Object.keys(INSTANT_SYNONYMS).forEach(k => {
+    if (base.includes(k)) {
+      variants.add(base.replace(k, INSTANT_SYNONYMS[k]));
+      variants.add(INSTANT_SYNONYMS[k]);
+    }
+  });
+  return Array.from(variants).filter(Boolean);
+}
+
+let _INSTANT_MATCH_CACHE = [];
+
+function getInstantMatchedItems(rawQuery, catFilter = 'all') {
+  const qTrim = String(rawQuery || '').trim();
+  if (!qTrim) return { totalCounts: {}, items: [] };
+
+  const tokens = qTrim.split(/\s+/).filter(Boolean).map(tk => ({
+    raw: tk.toLowerCase(),
+    variants: expandInstantTokenVariants(tk),
+    isChoseongOnly: /^[ㄱ-ㅎ]+$/.test(tk)
+  }));
+
+  const docs = (BOOT_DATA && BOOT_DATA.instant_docs) || [];
+  const gwList = (BOOT_DATA && BOOT_DATA.gw_doc_list) || [];
+
+  const matchedAll = [];
+
+  docs.forEach(d => {
+    const blobNorm = cleanCompactStr(d.search_blob || `${d.short_title} ${d.name} ${d.folder_path}`);
+    const titleNorm = cleanCompactStr(`${d.type_badge} ${d.short_title}`);
+    const choNorm = extractChoseongStr(`${d.short_title} ${d.name}`).replace(/[\sㆍ·•._\-()\[\]]+/g, '');
+
+    let allHit = true;
+    let score = 0;
+    for (const tk of tokens) {
+      if (tk.isChoseongOnly) {
+        if (choNorm.includes(tk.raw)) {
+          score += 25;
+        } else {
+          allHit = false;
+          break;
+        }
+      } else {
+        const hitTitle = tk.variants.some(v => titleNorm.includes(v));
+        const hitBlob = tk.variants.some(v => blobNorm.includes(v));
+        if (hitTitle) {
+          score += 40;
+        } else if (hitBlob) {
+          score += 18;
+        } else {
+          allHit = false;
+          break;
+        }
+      }
+    }
+    if (allHit) {
+      matchedAll.push({ kind: 'doc', group_code: d.group_code, group_rank: d.group_rank, score, doc: d });
+    }
+  });
+
+  gwList.forEach(gwName => {
+    const gNorm = cleanCompactStr(`그룹웨어 전자결재 일보 ${gwName}`);
+    const gCho = extractChoseongStr(gwName).replace(/\s+/g, '');
+    let ok = true;
+    for (const tk of tokens) {
+      if (tk.isChoseongOnly ? !gCho.includes(tk.raw) : !tk.variants.some(v => gNorm.includes(v))) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      matchedAll.push({
+        kind: 'gw',
+        group_code: 'gw',
+        group_rank: 5,
+        score: 15,
+        gw_label: gwName,
+        gw_url: `https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=${encodeURIComponent(gwName)}`
+      });
+    }
+  });
+
+  matchedAll.sort((a, b) => {
+    if (a.group_rank !== b.group_rank) return a.group_rank - b.group_rank;
+    if (b.score !== a.score) return b.score - a.score;
+    const ta = a.kind === 'doc' ? a.doc.short_title : a.gw_label;
+    const tb = b.kind === 'doc' ? b.doc.short_title : b.gw_label;
+    return ta.localeCompare(tb, 'ko');
+  });
+
+  const counts = { all: matchedAll.length, cert: 0, lic: 0, std: 0, rec: 0, gw: 0 };
+  matchedAll.forEach(it => { counts[it.group_code] = (counts[it.group_code] || 0) + 1; });
+
+  const filtered = catFilter === 'all'
+    ? matchedAll
+    : matchedAll.filter(it => it.group_code === catFilter);
+
+  return { totalCounts: counts, items: filtered.slice(0, 36) };
+}
+
+function buildInstantLauncherInnerHtml() {
+  const q = AUDIT_STATE.instantQuery || '';
+  const qTrim = q.trim();
+  if (!qTrim) {
+    const recents = AUDIT_STATE.recentDocs || [];
+    if (!recents.length) return '';
+    return `
+      <div style="margin-top:7px; padding-top:6px; border-top:1px dashed var(--border-soft);">
+        <div style="font-size:10.8px; font-weight:800; color:var(--muted); margin-bottom:4px;">🕒 최근 열람 증빙 (원클릭 재호출)</div>
+        <div style="display:flex; flex-wrap:wrap; gap:4px;">
+          ${recents.map(rd => `
+            <button type="button" class="recent-chip" onclick="openRegDoc('${esc(regDoc(rd, {page: 1}))}')" title="${esc(rd.name)}">
+              📄 ${esc(rd.short_title || rd.name)}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  const { totalCounts, items } = getInstantMatchedItems(qTrim, AUDIT_STATE.instantCat);
+  _INSTANT_MATCH_CACHE = items;
+  if (AUDIT_STATE.instantFocusIdx >= items.length) AUDIT_STATE.instantFocusIdx = 0;
+
+  const chipDefs = [
+    { k: 'all', lbl: `전체 ${totalCounts.all || 0}` },
+    { k: 'cert', lbl: `🥇인증 ${totalCounts.cert || 0}` },
+    { k: 'lic', lbl: `🏢인허가 ${totalCounts.lic || 0}` },
+    { k: 'std', lbl: `📘기준·규정 ${totalCounts.std || 0}` },
+    { k: 'rec', lbl: `💧검사·교육 ${totalCounts.rec || 0}` },
+    { k: 'gw', lbl: `💻결재 ${totalCounts.gw || 0}` }
+  ].filter(c => c.k === 'all' || (totalCounts[c.k] || 0) > 0);
+
+  const secNames = {
+    cert: '🥇 국내외 인증서 (유형별 즉시 열람)',
+    lic: '🏢 영업 인허가 · 공장등록 · 건축물',
+    std: '📘 HACCP · 선행요건 · FSSC 기준서',
+    rec: '💧 수질 · 교육 · 회수 · 설비 증빙',
+    gw: '💻 그룹웨어 전자결재 문서함'
+  };
+
+  let lastGrp = '';
+  const listHtml = items.map((it, idx) => {
+    let hdr = '';
+    if (AUDIT_STATE.instantCat === 'all' && it.group_code !== lastGrp) {
+      lastGrp = it.group_code;
+      hdr = `<div class="inst-sec-hdr">${esc(secNames[it.group_code] || '관련 증빙')}</div>`;
+    }
+    const isFocused = idx === AUDIT_STATE.instantFocusIdx;
+    if (it.kind === 'gw') {
+      return `
+        ${hdr}
+        <button type="button" class="inst-item-btn ${isFocused ? 'kbd-focus' : ''}" onclick="triggerInstantItemByIndex(${idx})">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:5px; width:100%;">
+            <span style="font-size:12.3px; font-weight:800; color:#1E3A8A;">💻 ${highlightKeywordInSnippet(it.gw_label, qTrim)}</span>
+            <span class="badge b-info" style="font-size:10.5px; padding:1px 6px;">GW결재 ↗</span>
+          </div>
+        </button>
+      `;
+    }
+    const d = it.doc;
+    const isViewing = VIEWER_STATE.open && VIEWER_STATE.fileId === d.id;
+    const futBadge = d.is_future_effective
+      ? `<span class="badge b-warn" style="font-size:10px; padding:1px 5px;">${esc(d.effective_date_iso)} 시행예정</span>`
+      : '';
+    return `
+      ${hdr}
+      <button type="button" class="inst-item-btn ${isViewing ? 'active' : ''} ${isFocused ? 'kbd-focus' : ''}"
+        onclick="triggerInstantItemByIndex(${idx})">
+        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap; width:100%;">
+          <span class="badge ${d.group_code === 'cert' ? 'b-ok' : (d.group_code === 'lic' ? 'b-info' : 'b-gray')}" style="font-size:10.3px; padding:1px 6px;">
+            ${esc(d.type_badge)}
+          </span>
+          <span style="font-size:12.4px; font-weight:800; color:var(--navy); word-break:break-all;">
+            ${highlightKeywordInSnippet(d.short_title, qTrim)}
+          </span>
+          ${futBadge}
+        </div>
+        <div style="font-size:11px; color:var(--muted); width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+          ${esc(d.doc_date)} · ${highlightKeywordInSnippet(d.name, qTrim)}
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  return `
+    <div class="instant-filter-chips">
+      ${chipDefs.map(c => `
+        <button type="button" class="inst-chip ${AUDIT_STATE.instantCat === c.k ? 'active' : ''}"
+          onclick="setInstantCatFilter('${c.k}')">${esc(c.lbl)}</button>
+      `).join('')}
+    </div>
+    <div style="max-height:52vh; overflow-y:auto; padding-right:2px; margin-top:4px;">
+      ${items.length > 0
+        ? listHtml
+        : `<div style="padding:12px 6px; text-align:center; font-size:12px; color:var(--muted); font-weight:700;">문서 제목에 직접 일치하는 항목이 없습니다.<br/>아래 본문 정밀 검색으로 페이지 내부를 찾아보세요.</div>`}
+    </div>
+    <button type="button" class="btn btn-sm btn-primary" style="width:100%; margin-top:6px;"
+      onclick="runDeepSearchFromInstant()">
+      🔍 ‘${esc(qTrim)}’ 문서 본문 페이지(형광펜)까지 정밀 검색 ➔
+    </button>
+  `;
+}
+
+function onInstantFilterInput(val) {
+  AUDIT_STATE.instantQuery = val;
+  AUDIT_STATE.instantFocusIdx = 0;
+  if (!val.trim()) AUDIT_STATE.instantCat = 'all';
+
+  const clrBtn = document.getElementById('btnClearInstant');
+  if (clrBtn) clrBtn.style.display = val.length > 0 ? 'inline-flex' : 'none';
+
+  const stdWrap = document.getElementById('standardCatalogWrap');
+  if (stdWrap) stdWrap.style.display = val.trim().length > 0 ? 'none' : 'flex';
+
+  const box = document.getElementById('instantLauncherResults');
+  if (box) box.innerHTML = buildInstantLauncherInnerHtml();
+}
+
+function clearInstantFilter() {
+  AUDIT_STATE.instantQuery = '';
+  AUDIT_STATE.instantCat = 'all';
+  AUDIT_STATE.instantFocusIdx = 0;
+  const inp = document.getElementById('inpInstantDoc');
+  if (inp) {
+    inp.value = '';
+    inp.focus();
+  }
+  onInstantFilterInput('');
+}
+
+function setInstantCatFilter(catKey) {
+  AUDIT_STATE.instantCat = catKey;
+  AUDIT_STATE.instantFocusIdx = 0;
+  const box = document.getElementById('instantLauncherResults');
+  if (box) box.innerHTML = buildInstantLauncherInnerHtml();
+}
+
+function onInstantInputKeydown(ev) {
+  const len = _INSTANT_MATCH_CACHE.length;
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    clearInstantFilter();
+    return;
+  }
+  if (!AUDIT_STATE.instantQuery.trim() || !len) {
+    if (ev.key === 'Enter' && AUDIT_STATE.instantQuery.trim()) {
+      ev.preventDefault();
+      runDeepSearchFromInstant();
+    }
+    return;
+  }
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    AUDIT_STATE.instantFocusIdx = (AUDIT_STATE.instantFocusIdx + 1) % len;
+    const box = document.getElementById('instantLauncherResults');
+    if (box) box.innerHTML = buildInstantLauncherInnerHtml();
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    AUDIT_STATE.instantFocusIdx = (AUDIT_STATE.instantFocusIdx - 1 + len) % len;
+    const box = document.getElementById('instantLauncherResults');
+    if (box) box.innerHTML = buildInstantLauncherInnerHtml();
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    triggerInstantItemByIndex(AUDIT_STATE.instantFocusIdx);
+  }
+}
+
+function triggerInstantItemByIndex(idx) {
+  const item = _INSTANT_MATCH_CACHE[idx];
+  if (!item) return;
+  if (item.kind === 'gw') {
+    window.open(item.gw_url, '_blank', 'noopener');
+    return;
+  }
+  const d = item.doc;
+  // 중앙 패널에도 선택한 문서와 같은 그룹(예: HACCP 인증서 전체 / 해당 품목 기준서 전체)을 함께 펼쳐주어 비교·AI 브리핑이 즉시 가능하게 연동
+  const allDocs = (BOOT_DATA && BOOT_DATA.instant_docs) || [];
+  const siblings = allDocs.filter(x => x.root_cat === d.root_cat && x.type_badge === d.type_badge);
+  const orderedSibs = [d, ...siblings.filter(x => x.id !== d.id)];
+
+  AUDIT_STATE.activeBtnId = '';
+  AUDIT_STATE.searchRes = null;
+  AUDIT_STATE.briefingText = '';
+  AUDIT_STATE.chosenSubtab = `⚡ ${d.type_badge}`;
+  AUDIT_STATE.quickRes = {
+    title: `${d.short_title}`,
+    category_key: d.root_cat,
+    gw_links: [],
+    subtabs: { [`⚡ ${d.type_badge}`]: orderedSibs },
+    aux_files: []
+  };
+  openDocumentInViewer(d, { page: 1, highlightKw: '' }, true);
+}
+
+function runDeepSearchFromInstant() {
+  const q = (AUDIT_STATE.instantQuery || '').trim();
+  if (!q) return;
+  AUDIT_STATE.searchQuery = q;
+  AUDIT_STATE.sidebarMode = 'search';
+  AUDIT_STATE.instantQuery = '';
+  executeDeepSearch();
+}
+
 function renderAuditSidebarHtml() {
   const groups = BOOT_DATA.quick_audit_groups || [];
+  const hasInstQ = Boolean((AUDIT_STATE.instantQuery || '').trim());
+
   return `
     <aside class="audit-sidebar ${AUDIT_STATE.sidebarCollapsed ? 'collapsed' : ''}">
-      <div style="display:flex; gap:5px;">
-        <button class="btn btn-sm ${AUDIT_STATE.sidebarMode === 'quick' ? 'btn-primary' : ''}" style="flex:1;"
-          onclick="AUDIT_STATE.sidebarMode='quick'; renderMainShell();">📋 표준 증빙 조회</button>
-        <button class="btn btn-sm ${AUDIT_STATE.sidebarMode === 'search' ? 'btn-primary' : ''}" style="flex:1;"
-          onclick="AUDIT_STATE.sidebarMode='search'; renderMainShell();">🔍 본문 통합검색</button>
+      <!-- 상단 고정: 파스퇴르식 실시간 자동완성 빠른 문서 호출창 -->
+      <div class="instant-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+          <span style="font-size:12px; font-weight:900; color:var(--navy);">⚡ 빠른 문서·인증 호출</span>
+          <span style="font-size:10.5px; font-weight:800; color:var(--muted); background:#F1F5F9; padding:1px 5px; border-radius:4px;">Ctrl+K</span>
+        </div>
+        <div class="instant-inp-wrap">
+          <input type="text" id="inpInstantDoc" class="instant-inp"
+            value="${esc(AUDIT_STATE.instantQuery)}"
+            placeholder="HACCP, 두유, 지하수, 초성(ㅇㅇㄷㅇ)..."
+            autocomplete="off"
+            oninput="onInstantFilterInput(this.value)"
+            onkeydown="onInstantInputKeydown(event)" />
+          <button type="button" id="btnClearInstant" class="instant-clear-btn"
+            style="display:${hasInstQ ? 'inline-flex' : 'none'};"
+            onclick="clearInstantFilter()" title="검색어 지우기">✕</button>
+        </div>
+        <div id="instantLauncherResults">
+          ${buildInstantLauncherInnerHtml()}
+        </div>
       </div>
 
-      ${AUDIT_STATE.sidebarMode === 'search' ? `
-        <div class="card" style="padding:11px; margin-bottom:4px;">
-          <form onsubmit="event.preventDefault(); executeDeepSearch();">
-            <div style="font-size:11.8px; color:var(--muted); margin-bottom:6px; font-weight:700;">
-              문서 본문 키워드 및 연관 문헌(물탱크➔저수조, 알레르기➔알러겐 등)을 최신본 기준으로 즉시 탐색합니다.
-            </div>
-            <input type="text" id="inpDeepSearch" class="form-input" value="${esc(AUDIT_STATE.searchQuery)}"
-              placeholder="예: 조도, 과산화수소, 보존년한..." />
-            <button type="submit" class="btn btn-primary" style="width:100%; margin-top:8px;">통합 정밀 검색 실행</button>
-          </form>
+      <!-- 기존 1~5대 표준 증빙 카탈로그 & 본문 통합검색 (타이핑 중이 아닐 때 그대로 표시) -->
+      <div id="standardCatalogWrap" style="display:${hasInstQ ? 'none' : 'flex'}; flex-direction:column; gap:9px;">
+        <div style="display:flex; gap:5px;">
+          <button class="btn btn-sm ${AUDIT_STATE.sidebarMode === 'quick' ? 'btn-primary' : ''}" style="flex:1;"
+            onclick="AUDIT_STATE.sidebarMode='quick'; renderMainShell();">📋 표준 증빙 조회</button>
+          <button class="btn btn-sm ${AUDIT_STATE.sidebarMode === 'search' ? 'btn-primary' : ''}" style="flex:1;"
+            onclick="AUDIT_STATE.sidebarMode='search'; renderMainShell();">🔍 본문 통합검색</button>
         </div>
-      ` : `
-        <div style="font-size:11.8px; color:var(--muted); font-weight:700; padding:0 2px;">
-          항목 클릭 시 우측에 최신 현행본 1쪽 전체와 그룹웨어 결재함이 즉시 호출됩니다.
-        </div>
-        ${groups.map(g => `
-          <details class="qa-group" ${g.default_open ? 'open' : ''}>
-            <summary>${esc(g.group_title)}</summary>
-            <div class="qa-btn-list">
-              ${(g.buttons || []).map(b => `
-                <button type="button" class="qa-btn ${AUDIT_STATE.activeBtnId === b.btn_id ? 'active' : ''}"
-                  onclick="executeQuickAudit('${esc(b.btn_id)}')">
-                  ${esc(b.label)}
-                </button>
-              `).join('')}
-            </div>
-          </details>
-        `).join('')}
-      `}
+
+        ${AUDIT_STATE.sidebarMode === 'search' ? `
+          <div class="card" style="padding:11px; margin-bottom:4px;">
+            <form onsubmit="event.preventDefault(); executeDeepSearch();">
+              <div style="font-size:11.8px; color:var(--muted); margin-bottom:6px; font-weight:700;">
+                문서 본문 키워드 및 연관 문헌(물탱크➔저수조, 알레르기➔알러겐 등)을 최신본 기준으로 즉시 탐색합니다.
+              </div>
+              <input type="text" id="inpDeepSearch" class="form-input" value="${esc(AUDIT_STATE.searchQuery)}"
+                placeholder="예: 조도, 과산화수소, 보존년한..." />
+              <button type="submit" class="btn btn-primary" style="width:100%; margin-top:8px;">통합 정밀 검색 실행</button>
+            </form>
+          </div>
+        ` : `
+          <div style="font-size:11.5px; color:var(--muted); font-weight:700; padding:0 2px;">
+            아래 분류 버튼을 누르거나 위 검색창에 단어를 치면 최신 현행본 1쪽 전체가 즉시 열립니다.
+          </div>
+          ${groups.map(g => `
+            <details class="qa-group" ${g.default_open ? 'open' : ''}>
+              <summary>${esc(g.group_title)}</summary>
+              <div class="qa-btn-list">
+                ${(g.buttons || []).map(b => `
+                  <button type="button" class="qa-btn ${AUDIT_STATE.activeBtnId === b.btn_id ? 'active' : ''}"
+                    onclick="executeQuickAudit('${esc(b.btn_id)}')">
+                    ${esc(b.label)}
+                  </button>
+                `).join('')}
+              </div>
+            </details>
+          `).join('')}
+        `}
+      </div>
     </aside>
   `;
 }
@@ -2064,6 +2571,12 @@ function openDocumentInViewer(docObj, opts = {}, triggerRender = true) {
   VIEWER_STATE.highlightKw = opts.highlightKw !== undefined ? String(opts.highlightKw || '') : '';
   VIEWER_STATE.matchedPages = opts.matchedPages || [];
   VIEWER_STATE.useDriveIframe = isExcel;
+
+  // 최근 열람 증빙 목록(최대 4건)에 자동 기록하여 심사 중 앞뒤 문서 즉시 재호출 지원
+  AUDIT_STATE.recentDocs = [
+    Object.assign({}, docObj, { id: fid, name: nm }),
+    ...(AUDIT_STATE.recentDocs || []).filter(x => (x.id || x.file_id) !== fid)
+  ].slice(0, 4);
 
   // 노트북 등 좁은 가로 해상도(< 1260px)에서 문서를 열면 좌측 메뉴를 자동으로 접어 한쪽 전체가 넉넉히 보이도록 배려
   if (window.innerWidth < 1260 && ACTIVE_TAB === 'audit') {
