@@ -1,0 +1,2372 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>연세유업 식품안전 · HACCP 통합 증빙 시스템</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <style>
+    :root {
+      --navy: #002659;
+      --blue: #003882;
+      --mid: #0052B4;
+      --sky: #EFF6FF;
+      --bg: #F1F5F9;
+      --card: #FFFFFF;
+      --border: #CBD5E1;
+      --border-soft: #E2E8F0;
+      --text: #0F172A;
+      --sub: #334155;
+      --muted: #64748B;
+      --ok-fg: #047857;
+      --ok-bg: #ECFDF5;
+      --warn-fg: #B45309;
+      --warn-bg: #FFFBEB;
+      --err-fg: #B91C1C;
+      --err-bg: #FEF2F2;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      font-family: 'Pretendard', 'Malgun Gothic', -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 상단 헤더 & 주 메뉴 네비게이션 */
+    .topbar {
+      background: linear-gradient(90deg, #001F4D 0%, #00357A 100%);
+      color: #FFFFFF;
+      height: 58px;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.16);
+    }
+    .brand-wrap { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+    .brand-badge {
+      background: rgba(255, 255, 255, 0.15);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      padding: 4px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .brand-title { font-size: 16.5px; font-weight: 800; letter-spacing: -0.3px; }
+    .brand-sub { font-size: 11.5px; color: #BFDBFE; }
+
+    .main-nav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+    }
+    .nav-tab {
+      background: transparent;
+      color: #DBEAFE;
+      border: 1px solid transparent;
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+      font-family: inherit;
+    }
+    .nav-tab:hover { background: rgba(255, 255, 255, 0.1); color: #FFFFFF; }
+    .nav-tab.active {
+      background: #FFFFFF;
+      color: var(--navy);
+      font-weight: 800;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+    }
+
+    .user-tools { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+
+    /* 공통 버튼 & 배지 & 폼 */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.14s;
+      text-decoration: none;
+      white-space: nowrap;
+      font-family: inherit;
+    }
+    .btn:hover { background: #F8FAFC; border-color: #94A3B8; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--blue); color: #FFFFFF; border-color: var(--blue); }
+    .btn-primary:hover { background: var(--mid); border-color: var(--mid); }
+    .btn-ok { background: var(--ok-fg); color: #FFFFFF; border-color: var(--ok-fg); }
+    .btn-ok:hover { background: #065F46; }
+    .btn-warn { background: #D97706; color: #FFFFFF; border-color: #D97706; }
+    .btn-ghost-light {
+      background: rgba(255, 255, 255, 0.12);
+      color: #F1F5F9;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      font-size: 12px;
+      padding: 5px 10px;
+    }
+    .btn-ghost-light:hover { background: rgba(255, 255, 255, 0.22); color: #FFFFFF; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font-size: 11.5px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+    .b-ok { background: var(--ok-bg); color: var(--ok-fg); border: 1px solid #6EE7B7; }
+    .b-warn { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid #FCD34D; }
+    .b-err { background: var(--err-bg); color: var(--err-fg); border: 1px solid #FCA5A5; }
+    .b-info { background: #EFF6FF; color: #1D4ED8; border: 1px solid #93C5FD; }
+    .b-dark { background: #0F172A; color: #FFFFFF; }
+    .b-gray { background: #F1F5F9; color: #475569; border: 1px solid #CBD5E1; }
+
+    .form-input, .form-select, .form-textarea {
+      width: 100%;
+      padding: 8px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-family: inherit;
+      background: #FFFFFF;
+      color: var(--text);
+    }
+    .form-input:focus, .form-select:focus, .form-textarea:focus {
+      outline: none;
+      border-color: var(--mid);
+      box-shadow: 0 0 0 3px rgba(0, 82, 180, 0.12);
+    }
+
+    /* 레이아웃 구조: 좌측 작업영역 + 우측 고정형 슬라이드 문서 뷰어 */
+    .workspace {
+      display: flex;
+      height: calc(100vh - 58px);
+      overflow: hidden;
+    }
+    . audit-sidebar {
+      width: 295px;
+      min-width: 295px;
+      background: #F8FAFC;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 14px;
+      gap: 10px;
+    }
+    .center-pane {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 20px 60px;
+      min-width: 0;
+    }
+    .viewer-pane {
+      width: 52%;
+      min-width: 500px;
+      max-width: 920px;
+      background: #E2E8F0;
+      border-left: 1px solid #94A3B8;
+      display: none;
+      flex-direction: column;
+      height: 100%;
+    }
+    .viewer-pane.open { display: flex; }
+
+    @media (max-width: 1100px) {
+      .workspace { flex-direction: column; height: auto; overflow: visible; }
+      .audit-sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
+      .viewer-pane { width: 100%; min-width: 0; max-width: none; height: 82vh; }
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 14px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 10px;
+      margin-bottom: 12px;
+      border-bottom: 1px solid var(--border-soft);
+      flex-wrap: wrap;
+    }
+    .card-title { font-size: 15.5px; font-weight: 800; color: var(--navy); }
+
+    /* 좌측 원클릭 표준 증빙 카탈로그 */
+    .qa-group {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #FFFFFF;
+      overflow: hidden;
+    }
+    .qa-group summary {
+      padding: 10px 12px;
+      font-weight: 800;
+      font-size: 13px;
+      color: var(--navy);
+      background: #F1F5F9;
+      cursor: pointer;
+      user-select: none;
+      list-style: none;
+    }
+    .qa-group summary::-webkit-details-marker { display: none; }
+    .qa-btn-list { padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .qa-btn {
+      width: 100%;
+      text-align: left;
+      padding: 8px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border-soft);
+      background: #FFFFFF;
+      color: var(--text);
+      font-size: 12.8px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.13s;
+      font-family: inherit;
+    }
+    .qa-btn:hover { background: var(--sky); border-color: #93C5FD; color: var(--navy); }
+    .qa-btn.active { background: var(--navy); color: #FFFFFF; border-color: var(--navy); }
+
+    /* 서브탭 & 파일 행 */
+    .subtab-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+    .subtab-pill {
+      padding: 6px 12px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      color: var(--sub);
+      font-size: 12.5px;
+      font-weight: 800;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .subtab-pill.active { background: var(--blue); color: #FFFFFF; border-color: var(--blue); }
+
+    .doc-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 11px 13px;
+      border: 1px solid var(--border-soft);
+      border-radius: 9px;
+      background: #FFFFFF;
+      margin-bottom: 8px;
+      transition: all 0.12s;
+    }
+    .doc-row:hover { border-color: #93C5FD; background: #F8FAFC; }
+    .doc-row.viewing { border: 1.5px solid var(--mid); background: var(--sky); }
+
+    .hl-mark { background: #FEF08A; color: #B91C1C; font-weight: 800; padding: 0 3px; border-radius: 3px; }
+
+    /* 보관함 카테고리 그리드 */
+    .cat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .cat-card-btn {
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      font-weight: 800;
+      font-size: 13px;
+      color: var(--sub);
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+    }
+    .cat-card-btn.active { background: var(--navy); color: #FFFFFF; border-color: var(--navy); }
+
+    /* 법정 기한 대시보드 상태 카드 & 테이블 */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 1024px) { .kpi-grid { grid-template-columns: repeat(3, 1fr); } }
+    .kpi-btn {
+      background: #FFFFFF;
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.13s;
+    }
+    .kpi-btn.active { border-color: var(--navy); box-shadow: 0 0 0 2px rgba(0, 38, 89, 0.15); background: #F8FAFC; }
+    .kpi-lbl { font-size: 12px; font-weight: 700; color: var(--muted); }
+    .kpi-val { font-size: 21px; font-weight: 900; color: var(--navy); margin-top: 3px; }
+
+    .tbl-wrap { width: 100%; overflow-x: auto; }
+    table.std-tbl { width: 100%; border-collapse: collapse; font-size: 13px; background: #FFFFFF; }
+    table.std-tbl th {
+      background: #F1F5F9;
+      border-bottom: 2px solid var(--navy);
+      padding: 9px 10px;
+      text-align: left;
+      font-weight: 800;
+      color: var(--navy);
+      white-space: nowrap;
+    }
+    table.std-tbl td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border-soft);
+      vertical-align: middle;
+    }
+    table.std-tbl tr:hover td { background: #F8FAFC; }
+
+    /* 우측 고정형 고해상도 PDF.js + 형광펜 뷰어 */
+    .viewer-header {
+      background: #FFFFFF;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .viewer-toolbar {
+      background: #0F172A;
+      color: #FFFFFF;
+      padding: 7px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+    }
+    .viewer-canvas-scroll {
+      flex: 1;
+      overflow: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+    .pdf-page-stage {
+      position: relative;
+      background: #FFFFFF;
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.22);
+      line-height: 0;
+    }
+    .pdf-highlight-layer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      pointer-events: none;
+    }
+
+    /* 대화형 AI 규정·법규 검증 채팅창 */
+    .chat-layout {
+      display: flex;
+      flex-direction: column;
+      height: calc(100vh - 96px);
+      max-width: 980px;
+      margin: 0 auto;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .chat-top-bar {
+      padding: 12px 16px;
+      background: #F8FAFC;
+      border-bottom: 1px solid var(--border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .msg-row { display: flex; gap: 10px; align-items: flex-start; }
+    .msg-row.user { flex-direction: row-reverse; }
+    .msg-avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+    .msg-row.assistant .msg-avatar { background: var(--navy); color: #FFFFFF; }
+    .msg-row.user .msg-avatar { background: #CBD5E1; color: #0F172A; }
+
+    .msg-bubble {
+      max-width: 86%;
+      padding: 13px 16px;
+      border-radius: 12px;
+      font-size: 13.8px;
+      line-height: 1.65;
+    }
+    .msg-row.assistant .msg-bubble {
+      background: #F8FAFC;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .msg-row.user .msg-bubble {
+      background: var(--blue);
+      color: #FFFFFF;
+      font-weight: 600;
+    }
+    .md-body p { margin-bottom: 9px; }
+    .md-body p:last-child { margin-bottom: 0; }
+    .md-body ul, .md-body ol { padding-left: 20px; margin-bottom: 10px; }
+    .md-body li { margin-bottom: 4px; }
+    .md-body h1, .md-body h2, .md-body h3, .md-body h4 { color: var(--navy); margin: 12px 0 6px; }
+    .md-body table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 12.8px; background: #FFFFFF; }
+    .md-body th { background: #E2E8F0; color: var(--navy); font-weight: 800; padding: 7px 9px; border: 1px solid #94A3B8; text-align: left; }
+    .md-body td { padding: 7px 9px; border: 1px solid #CBD5E1; }
+
+    .inline-cit-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 7px;
+      margin: 0 2px;
+      border-radius: 5px;
+      background: #DBEAFE;
+      color: #1E40AF;
+      border: 1px solid #93C5FD;
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      vertical-align: baseline;
+      font-family: inherit;
+    }
+    .inline-cit-chip:hover { background: var(--blue); color: #FFFFFF; border-color: var(--blue); }
+
+    .cit-list-box {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .cit-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 11px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--navy);
+      border-radius: 7px;
+      font-size: 12.5px;
+    }
+
+    .chat-input-bar {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      background: #FFFFFF;
+      display: flex;
+      gap: 8px;
+      align-items: flex-end;
+    }
+
+    /* 로그인 게이트 & 모달 & 진행률 게이지 */
+    .login-screen {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #001A40 0%, #003882 100%);
+      padding: 20px;
+    }
+    .login-card {
+      background: #FFFFFF;
+      width: 100%;
+      max-width: 430px;
+      border-radius: 16px;
+      padding: 30px 28px;
+      box-shadow: 0 25px 50px rgba(0, 0, 0, 0.35);
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(2px);
+      z-index: 500;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-card {
+      background: #FFFFFF;
+      border-radius: 14px;
+      width: 100%;
+      max-width: 620px;
+      max-height: 88vh;
+      overflow-y: auto;
+      padding: 22px;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.3);
+    }
+
+    .tx-prog-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.5);
+      z-index: 1200;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .tx-prog-card {
+      background: #FFFFFF;
+      border: 1.5px solid var(--blue);
+      border-radius: 14px;
+      width: 100%;
+      max-width: 440px;
+      padding: 20px 22px;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.3);
+    }
+    .tx-track { width: 100%; height: 12px; background: #E2E8F0; border-radius: 99px; overflow: hidden; margin: 10px 0 8px; }
+    .tx-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #003882, #0284C7, #10B981); transition: width 0.18s ease; }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #0F172A;
+      color: #FFFFFF;
+      padding: 11px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      z-index: 1500;
+      display: none;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
+    }
+  </style>
+</head>
+<body>
+  <div id="rootApp"></div>
+  <div id="modalRoot"></div>
+
+  <!-- 전송/동기화 실시간 진행률(%) 모달 -->
+  <div class="tx-prog-backdrop" id="txBackdrop">
+    <div class="tx-prog-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+        <div style="font-weight:900; color:var(--navy); font-size:14.5px;" id="txTitle">처리 중...</div>
+        <div style="font-weight:900; color:var(--mid); font-size:17px;" id="txPct">0%</div>
+      </div>
+      <div class="tx-track"><div class="tx-fill" id="txFill"></div></div>
+      <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--muted); font-weight:700;">
+        <span id="txSubLeft">준비 중...</span>
+        <span id="txSubRight" style="color:var(--mid);">잠시만 기다려 주세요</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toastBox"></div>
+
+<script>
+// ==============================================================================
+// 0. PDF.js 워커 초기화 & 전역 상태
+// ==============================================================================
+if (window.pdfjsLib) {
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
+
+const HYBRID_DIRECT_LIMIT = 3.0 * 1024 * 1024; // 3.0MB 초과 파일은 Google Drive 직전송 세션 우회
+
+let AUTH_TOKEN = sessionStorage.getItem('yonsei_fs_token') || '';
+let CURRENT_USER = JSON.parse(sessionStorage.getItem('yonsei_fs_user') || 'null');
+let BOOT_DATA = null;
+let ACTIVE_TAB = 'audit'; // audit | archive | deadline | chat
+
+// 탭 1 (심사 증빙 열람) 상태
+let AUDIT_STATE = {
+  sidebarMode: 'quick', // quick | search
+  activeBtnId: '',
+  quickRes: null,
+  chosenSubtab: '',
+  searchQuery: '',
+  searchRes: null,
+  briefingText: '',
+  briefingFileId: ''
+};
+
+// 탭 2 (문서 보관함 · 버전 등록) 상태
+let ARCHIVE_STATE = {
+  selectedCat: '인허가 서류',
+  selectedFolderId: '',
+  nameFilter: '',
+  showHistoryFiles: true,
+  catData: null
+};
+
+// 탭 3 (법정 기한 현황) 상태
+let DEADLINE_STATE = {
+  filterKey: 'expired_missing',
+  data: null
+};
+
+// 탭 4 (AI 규정 · 심사 대화창) 상태
+let CHAT_STATE = {
+  streaming: false,
+  messages: [
+    {
+      role: 'assistant',
+      content: '안녕하십니까. 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 검증 AI입니다.\n공정별 한계기준(CCP), 선행요건, 문서·기록 보존연한, 인허가 및 인증 범위에 대해 편하게 질문해 주시면 **사내 최신 현행 기준서 원문**을 교차 검증하여 답변과 근거 페이지(음영)를 즉시 제시해 드리겠습니다.',
+      citations: [],
+      group_docs: []
+    }
+  ]
+};
+
+// 우측 공통 PDF.js 고해상도 음영 뷰어 상태
+let VIEWER_STATE = {
+  open: false,
+  fileId: '',
+  fileName: '',
+  folderPath: '',
+  reason: '',
+  viewUrl: '',
+  mimeType: 'application/pdf',
+  page: 1,
+  totalPages: 1,
+  scale: 1.25,
+  continuous: false,
+  useDriveIframe: false,
+  highlightKw: '',
+  matchedPages: [],
+  historyVersions: [],
+  pdfDocCache: {}
+};
+
+function esc(v) {
+  if (v === null || v === undefined) return '';
+  return String(v)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showToast(msg, ms = 3200) {
+  const el = document.getElementById('toastBox');
+  if (!el) return;
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._tid);
+  el._tid = setTimeout(() => { el.style.display = 'none'; }, ms);
+}
+
+function fmtSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!n) return '-';
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function openProgress(title, pct, subL = '', subR = '') {
+  document.getElementById('txBackdrop').style.display = 'flex';
+  updateProgress(title, pct, subL, subR);
+}
+
+function updateProgress(title, pct, subL, subR) {
+  if (title) document.getElementById('txTitle').textContent = title;
+  if (pct !== null && pct !== undefined) {
+    const p = Math.max(0, Math.min(100, Math.round(pct)));
+    document.getElementById('txPct').textContent = `${p}%`;
+    document.getElementById('txFill').style.width = `${p}%`;
+  }
+  if (subL !== null && subL !== undefined) document.getElementById('txSubLeft').textContent = subL;
+  if (subR !== null && subR !== undefined) document.getElementById('txSubRight').textContent = subR;
+}
+
+function closeProgress() {
+  document.getElementById('txBackdrop').style.display = 'none';
+}
+
+async function apiCall(url, options = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+  if (AUTH_TOKEN) headers['X-Auth-Token'] = AUTH_TOKEN;
+
+  const resp = await fetch(url, Object.assign({}, options, { headers }));
+  if (resp.status === 401 && !url.includes('/api/auth/login')) {
+    doLogout('세션이 만료되어 로그인 화면으로 이동합니다.');
+    throw new Error('인증 만료');
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || data.ok === false) {
+    throw new Error(data.detail || data.message || `요청 실패 (HTTP ${resp.status})`);
+  }
+  return data;
+}
+
+// ==============================================================================
+// 1. 초기 부팅 & 사번 로그인 잠금 화면
+// ==============================================================================
+window.addEventListener('DOMContentLoaded', async () => {
+  if (AUTH_TOKEN && CURRENT_USER) {
+    try {
+      await bootstrapSystem(false);
+      return;
+    } catch (_e) {}
+  }
+  renderLoginScreen();
+});
+
+function renderLoginScreen() {
+  document.getElementById('rootApp').innerHTML = `
+    <div class="login-screen">
+      <div class="login-card">
+        <div style="font-size:12px; font-weight:800; color:var(--mid); letter-spacing:0.4px;">YONSEI DAIRY · ASAN PLANT</div>
+        <h1 style="font-size:21px; font-weight:900; color:var(--navy); margin-top:4px;">🛡️ 식품안전 · HACCP 통합 증빙 시스템</h1>
+        <p style="font-size:13px; color:var(--muted); margin-top:6px; margin-bottom:20px;">
+          품질안전부문 및 식품안전팀 사번으로 로그인해 주십시오.
+        </p>
+        <form onsubmit="event.preventDefault(); submitLogin();">
+          <div style="margin-bottom:12px;">
+            <label style="display:block; font-size:12.5px; font-weight:800; color:var(--sub); margin-bottom:5px;">사번 (Employee ID)</label>
+            <input type="text" id="loginEmpId" class="form-input" placeholder="사번 8자리 입력" autofocus required />
+          </div>
+          <div style="margin-bottom:18px;">
+            <label style="display:block; font-size:12.5px; font-weight:800; color:var(--sub); margin-bottom:5px;">비밀번호</label>
+            <input type="password" id="loginPw" class="form-input" placeholder="비밀번호 입력 (초기 비밀번호: 000)" required />
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%; padding:11px; font-size:14.5px;" id="btnLoginSubmit">
+            시스템 접속하기
+          </button>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+async function submitLogin() {
+  const empId = document.getElementById('loginEmpId').value.trim();
+  const pw = document.getElementById('loginPw').value.trim();
+  const btn = document.getElementById('btnLoginSubmit');
+  if (!empId || !pw) return;
+  btn.disabled = true;
+  btn.textContent = '인증 및 문서 보관함 연결 중...';
+  try {
+    const res = await apiCall('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ emp_id: empId, password: pw })
+    });
+    AUTH_TOKEN = res.token;
+    CURRENT_USER = res.user;
+    sessionStorage.setItem('yonsei_fs_token', AUTH_TOKEN);
+    sessionStorage.setItem('yonsei_fs_user', JSON.stringify(CURRENT_USER));
+    await bootstrapSystem(false);
+  } catch (e) {
+    alert(e.message);
+    btn.disabled = false;
+    btn.textContent = '시스템 접속하기';
+  }
+}
+
+function doLogout(msg = '') {
+  AUTH_TOKEN = '';
+  CURRENT_USER = null;
+  BOOT_DATA = null;
+  VIEWER_STATE.open = false;
+  sessionStorage.removeItem('yonsei_fs_token');
+  sessionStorage.removeItem('yonsei_fs_user');
+  renderLoginScreen();
+  if (msg) showToast(msg);
+}
+
+async function bootstrapSystem(forceRefresh = false) {
+  openProgress('🛡️ 사내 증빙 보관함 및 검색 인덱스 불러오는 중...', 35, '구글 드라이브 폴더 트리 동기화');
+  try {
+    BOOT_DATA = await apiCall(`/api/bootstrap?refresh=${forceRefresh ? 'true' : 'false'}`);
+    updateProgress('준비 완료', 100, `총 ${BOOT_DATA.total_drive_files}건 문서 연결됨`);
+    setTimeout(closeProgress, 180);
+    renderMainShell();
+  } catch (e) {
+    closeProgress();
+    throw e;
+  }
+}
+
+// ==============================================================================
+// 2. 메인 앱 쉘 (상단 바 + 탭별 본문 + 우측 고정형 원문 뷰어)
+// ==============================================================================
+function switchMainTab(tabKey) {
+  ACTIVE_TAB = tabKey;
+  renderMainShell();
+  if (tabKey === 'archive' && !ARCHIVE_STATE.catData) {
+    loadArchiveCategory(ARCHIVE_STATE.selectedCat, false);
+  } else if (tabKey === 'deadline' && !DEADLINE_STATE.data) {
+    loadDeadlineDashboard();
+  }
+}
+
+function renderMainShell() {
+  if (!BOOT_DATA) return;
+  const u = CURRENT_USER || {};
+  const isAdmin = u.role === 'ADMIN';
+  const cacheBadge = BOOT_DATA.gemini_cache_active
+    ? `<span class="badge b-ok" title="핵심 기준서 원문 AI 캐시 활성 중">🧠 AI 기억 적재됨</span>`
+    : `<span class="badge b-warn" title="AI 대화창에서 원클릭 적재 가능">🧠 기본 인덱스 모드</span>`;
+
+  document.getElementById('rootApp').innerHTML = `
+    <header class="topbar">
+      <div class="brand-wrap">
+        <span class="brand-badge">연세유업 아산공장</span>
+        <div>
+          <div class="brand-title">🛡️ 식품안전 · HACCP 통합 증빙 시스템</div>
+        </div>
+      </div>
+
+      <nav class="main-nav">
+        <button class="nav-tab ${ACTIVE_TAB === 'audit' ? 'active' : ''}" onclick="switchMainTab('audit')">📄 심사 증빙 열람</button>
+        <button class="nav-tab ${ACTIVE_TAB === 'archive' ? 'active' : ''}" onclick="switchMainTab('archive')">🗂️ 문서 보관함 · 버전 등록</button>
+        <button class="nav-tab ${ACTIVE_TAB === 'deadline' ? 'active' : ''}" onclick="switchMainTab('deadline')">📊 법정 기한 현황</button>
+        <button class="nav-tab ${ACTIVE_TAB === 'chat' ? 'active' : ''}" onclick="switchMainTab('chat')">⚖️ AI 규정 · 심사 대화창</button>
+      </nav>
+
+      <div class="user-tools">
+        ${cacheBadge}
+        <button class="btn btn-ghost-light" onclick="openSyncModal()" title="드라이브 신규 파일 DB 반영 및 본문 텍스트 인덱싱">🔄 DB·인덱스 동기화 (${BOOT_DATA.indexed_pdf_count}건)</button>
+        ${isAdmin ? `<button class="btn btn-ghost-light" onclick="openAdminUsersModal()">👥 계정관리</button>` : ''}
+        <button class="btn btn-ghost-light" onclick="openPwChangeModal()">🔑 ${esc(u.name)} ${esc(u.title)}</button>
+        <button class="btn btn-ghost-light" onclick="doLogout('로그아웃되었습니다.')">로그아웃</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      ${ACTIVE_TAB === 'audit' ? renderAuditSidebarHtml() : ''}
+      <section class="center-pane" id="centerPane">
+        ${renderCenterContentByTab()}
+      </section>
+      <aside class="viewer-pane ${VIEWER_STATE.open ? 'open' : ''}" id="rightViewerPane">
+        ${VIEWER_STATE.open ? renderRightViewerShellHtml() : ''}
+      </aside>
+    </div>
+  `;
+
+  if (VIEWER_STATE.open) {
+    paintActiveDocumentInViewer();
+  }
+  if (ACTIVE_TAB === 'chat') {
+    scrollChatToBottom();
+  }
+}
+
+function renderCenterContentByTab() {
+  if (ACTIVE_TAB === 'audit') return renderAuditCenterHtml();
+  if (ACTIVE_TAB === 'archive') return renderArchiveCenterHtml();
+  if (ACTIVE_TAB === 'deadline') return renderDeadlineCenterHtml();
+  if (ACTIVE_TAB === 'chat') return renderChatCenterHtml();
+  return '';
+}
+
+// ==============================================================================
+// 3. [탭 1] 📄 심사 증빙 열람 (원클릭 표준 카탈로그 & 통합 본문 검색)
+// ==============================================================================
+function renderAuditSidebarHtml() {
+  const groups = BOOT_DATA.quick_audit_groups || [];
+  return `
+    <aside class="audit-sidebar">
+      <div style="display:flex; gap:5px;">
+        <button class="btn btn-sm ${AUDIT_STATE.sidebarMode === 'quick' ? 'btn-primary' : ''}" style="flex:1;"
+          onclick="AUDIT_STATE.sidebarMode='quick'; renderMainShell();">📋 표준 증빙 조회</button>
+        <button class="btn btn-sm ${AUDIT_STATE.sidebarMode === 'search' ? 'btn-primary' : ''}" style="flex:1;"
+          onclick="AUDIT_STATE.sidebarMode='search'; renderMainShell();">🔍 본문 통합검색</button>
+      </div>
+
+      ${AUDIT_STATE.sidebarMode === 'search' ? `
+        <div class="card" style="padding:12px; margin-bottom:4px;">
+          <form onsubmit="event.preventDefault(); executeDeepSearch();">
+            <div style="font-size:12px; color:var(--muted); margin-bottom:6px; font-weight:700;">
+              문서 본문 키워드 및 연관 문헌(물탱크➔저수조, 알레르기➔알러겐 등)을 최신본 기준으로 즉시 탐색합니다.
+            </div>
+            <input type="text" id="inpDeepSearch" class="form-input" value="${esc(AUDIT_STATE.searchQuery)}"
+              placeholder="예: 조도, 과산화수소, 보존년한..." />
+            <button type="submit" class="btn btn-primary" style="width:100%; margin-top:8px;">통합 정밀 검색 실행</button>
+          </form>
+        </div>
+      ` : `
+        <div style="font-size:12px; color:var(--muted); font-weight:700; padding:0 2px;">
+          심사관 요청 항목 클릭 시 최신 현행본과 그룹웨어 결재함이 즉시 호출됩니다.
+        </div>
+        ${groups.map(g => `
+          <details class="qa-group" ${g.default_open ? 'open' : ''}>
+            <summary>${esc(g.group_title)}</summary>
+            <div class="qa-btn-list">
+              ${(g.buttons || []).map(b => `
+                <button type="button" class="qa-btn ${AUDIT_STATE.activeBtnId === b.btn_id ? 'active' : ''}"
+                  onclick="executeQuickAudit('${esc(b.btn_id)}')">
+                  ${esc(b.label)}
+                </button>
+              `).join('')}
+            </div>
+          </details>
+        `).join('')}
+      `}
+    </aside>
+  `;
+}
+
+async function executeQuickAudit(btnId) {
+  AUDIT_STATE.activeBtnId = btnId;
+  AUDIT_STATE.searchRes = null;
+  AUDIT_STATE.briefingText = '';
+  try {
+    const res = await apiCall('/api/audit/quick-match', {
+      method: 'POST',
+      body: JSON.stringify({ btn_id: btnId })
+    });
+    AUDIT_STATE.quickRes = res;
+    const subKeys = Object.keys(res.subtabs || {});
+    AUDIT_STATE.chosenSubtab = subKeys[0] || '';
+    const firstList = (res.subtabs || {})[AUDIT_STATE.chosenSubtab] || [];
+    if (firstList.length > 0) {
+      openDocumentInViewer(firstList[0], { page: 1, highlightKw: '' }, false);
+    }
+    renderMainShell();
+  } catch (e) {
+    alert('증빙 조회 실패: ' + e.message);
+  }
+}
+
+async function executeDeepSearch() {
+  const inp = document.getElementById('inpDeepSearch');
+  const q = inp ? inp.value.trim() : AUDIT_STATE.searchQuery;
+  if (!q) return;
+  AUDIT_STATE.searchQuery = q;
+  AUDIT_STATE.activeBtnId = '';
+  AUDIT_STATE.quickRes = null;
+  AUDIT_STATE.briefingText = '';
+  try {
+    const res = await apiCall('/api/audit/deep-search', {
+      method: 'POST',
+      body: JSON.stringify({ query: q })
+    });
+    AUDIT_STATE.searchRes = res;
+    if (res.items && res.items.length > 0) {
+      const top = res.items[0];
+      const firstP = (top.matched_pages && top.matched_pages[0]) || 1;
+      openDocumentInViewer(top, {
+        page: firstP,
+        highlightKw: top.highlight_term || q,
+        matchedPages: top.matched_pages || [firstP]
+      }, false);
+    }
+    renderMainShell();
+  } catch (e) {
+    alert('통합 검색 오류: ' + e.message);
+  }
+}
+
+function selectAuditSubtab(subKey) {
+  AUDIT_STATE.chosenSubtab = subKey;
+  AUDIT_STATE.briefingText = '';
+  const list = ((AUDIT_STATE.quickRes || {}).subtabs || {})[subKey] || [];
+  if (list.length > 0) {
+    openDocumentInViewer(list[0], { page: 1, highlightKw: '' }, false);
+  }
+  renderMainShell();
+}
+
+function highlightKeywordInSnippet(text, kw) {
+  let safe = esc(text || '');
+  const tokens = String(kw || '').trim().split(/\s+/).filter(Boolean);
+  tokens.forEach(tk => {
+    const re = new RegExp(`(${tk.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+    safe = safe.replace(re, '<span class="hl-mark">$1</span>');
+  });
+  return safe;
+}
+
+function renderAuditCenterHtml() {
+  if (AUDIT_STATE.searchRes) {
+    const sr = AUDIT_STATE.searchRes;
+    return `
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">
+            🔍 ‘${esc(sr.keyword)}’ 통합 검색 결과 — 총 <span style="color:var(--mid);">${sr.total}건</span>
+            <span style="font-size:12.5px; color:var(--muted); font-weight:600;">(직접 일치 ${sr.direct_count}건 / 연관 문헌 ${sr.related_count}건)</span>
+          </div>
+        </div>
+        ${sr.items.length === 0
+          ? `<div style="padding:28px; text-align:center; color:var(--muted); font-weight:700;">일치하는 최신 문서가 없습니다. 아직 인덱싱 전이라면 상단 [🔄 DB·인덱스 동기화]를 1회 실행해 주세요.</div>`
+          : sr.items.map((f, i) => {
+              const isCurr = VIEWER_STATE.open && VIEWER_STATE.fileId === f.id;
+              const pList = f.matched_pages || [1];
+              const badge = f.match_tier === 'direct'
+                ? `<span class="badge b-info">직접일치</span>`
+                : `<span class="badge b-warn">연관문헌</span>`;
+              const histBadge = f.older_count > 0
+                ? `<span class="badge b-gray" title="우측 뷰어 상단에서 이전 버전 전환 가능">구버전 +${f.older_count}</span>`
+                : '';
+              return `
+                <div class="doc-row ${isCurr ? 'viewing' : ''}">
+                  <div style="flex:1; min-width:0;">
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                      ${badge}
+                      <strong>${i + 1}. ${esc(f.name)}</strong>
+                      ${histBadge}
+                      <span style="font-size:12px; color:var(--muted);">[${esc(f.folder_path)}] (p.${pList.slice(0, 5).join(', p.')})</span>
+                    </div>
+                    <div style="font-size:12.8px; color:var(--sub); margin-top:4px;">
+                      ${highlightKeywordInSnippet(f.snippet, sr.keyword)}
+                    </div>
+                  </div>
+                  <button class="btn btn-sm ${isCurr ? 'btn-primary' : ''}"
+                    onclick='openDocumentInViewer(${JSON.stringify(f).replace(/'/g, "&#39;")}, {page:${pList[0] || 1}, highlightKw:${JSON.stringify(f.highlight_term || sr.keyword)}, matchedPages:${JSON.stringify(pList)}}, true)'>
+                    ${isCurr ? `✓ 열람 중 (p.${pList[0] || 1})` : `📄 원문 열람 (p.${pList[0] || 1})`}
+                  </button>
+                </div>
+              `;
+            }).join('')}
+      </div>
+    `;
+  }
+
+  if (AUDIT_STATE.quickRes) {
+    const qr = AUDIT_STATE.quickRes;
+    const subtabs = qr.subtabs || {};
+    const subKeys = Object.keys(subtabs);
+    const curSub = AUDIT_STATE.chosenSubtab || subKeys[0] || '';
+    const activeFiles = subtabs[curSub] || [];
+
+    return `
+      ${(qr.gw_links && qr.gw_links.length > 0) ? `
+        <div class="card" style="background:#EFF6FF; border-color:#93C5FD;">
+          <div style="font-weight:800; color:#1E3A8A; margin-bottom:8px;">💻 사내 그룹웨어(전자결재) 실시간 승인 기록 바로가기</div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            ${qr.gw_links.map(g => `
+              <a href="${esc(g.url)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">📄 [${esc(g.label)}] 결재문서함 열기 ↗</a>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title">📋 ${esc(qr.title)}</div>
+          ${VIEWER_STATE.fileId ? `
+            <button class="btn btn-sm btn-ok" onclick="requestAiDocBriefing()">🤖 현재 열람 문서 AI 심사 브리핑</button>
+          ` : ''}
+        </div>
+
+        ${subKeys.length > 1 ? `
+          <div class="subtab-bar">
+            ${subKeys.map(k => `
+              <button type="button" class="subtab-pill ${k === curSub ? 'active' : ''}" onclick="selectAuditSubtab('${esc(k)}')">
+                ${esc(k)} (${(subtabs[k] || []).length})
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${activeFiles.length === 0
+          ? `<div style="padding:24px; text-align:center; color:var(--muted); font-weight:700;">해당 분류에 등록된 최신 문서가 없습니다.</div>`
+          : activeFiles.map((f, idx) => {
+              const isCurr = VIEWER_STATE.open && VIEWER_STATE.fileId === f.id;
+              const olderCnt = Number(f.older_count || 0);
+              return `
+                <div class="doc-row ${isCurr ? 'viewing' : ''}">
+                  <div style="flex:1; min-width:0;">
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                      <span class="badge b-ok">현행 최신</span>
+                      <strong style="font-size:14px;">${idx + 1}. ${esc(f.name)}</strong>
+                      ${olderCnt > 0 ? `<span class="badge b-gray">이전 버전 ${olderCnt}건 보존</span>` : ''}
+                    </div>
+                    <div style="font-size:12px; color:var(--muted); margin-top:3px;">
+                      기준일자: ${esc(f.doc_date || '-')} &nbsp;|&nbsp; 경로: ${esc(f.folder_path || '-')}
+                    </div>
+                  </div>
+                  <div style="display:flex; gap:6px;">
+                    <button type="button" class="btn btn-sm ${isCurr ? 'btn-primary' : ''}"
+                      onclick='openDocumentInViewer(${JSON.stringify(f).replace(/'/g, "&#39;")}, {page:1, highlightKw:""}, true)'>
+                      ${isCurr ? '✓ 우측 열람 중' : '📄 원문 열람'}
+                    </button>
+                    <a href="${esc(f.webViewLink)}" target="_blank" rel="noopener" class="btn btn-sm">↗</a>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+
+        ${AUDIT_STATE.briefingText ? `
+          <div style="margin-top:14px; padding:14px 16px; background:#ECFDF5; border:1px solid #6EE7B7; border-radius:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <strong style="color:#065F46;">📋 AI 심사원 대응 요약 브리핑</strong>
+              <button class="btn btn-sm" onclick="AUDIT_STATE.briefingText=''; renderMainShell();">닫기</button>
+            </div>
+            <div class="md-body" style="font-size:13.3px;">${renderMarkdownSafe(AUDIT_STATE.briefingText)}</div>
+          </div>
+        ` : ''}
+
+        ${(qr.aux_files && qr.aux_files.length > 0) ? `
+          <details style="margin-top:14px;">
+            <summary style="cursor:pointer; font-weight:800; color:var(--sub); font-size:13px;">📎 부속 증빙 및 참고 자료 (${qr.aux_files.length}건)</summary>
+            <div style="margin-top:8px;">
+              ${qr.aux_files.map((af, i) => `
+                <div class="doc-row">
+                  <span>${i + 1}. ${esc(af.name)}</span>
+                  <button class="btn btn-sm" onclick='openDocumentInViewer(${JSON.stringify(af).replace(/'/g, "&#39;")}, {page:1}, true)'>열람</button>
+                </div>
+              `).join('')}
+            </div>
+          </details>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="card" style="padding:36px 24px; text-align:center;">
+      <h3 style="font-size:18px; font-weight:900; color:var(--navy);">👈 좌측 심사 카탈로그에서 항목을 선택해 주십시오</h3>
+      <p style="color:var(--muted); margin-top:8px; max-width:560px; margin-inline:auto;">
+        폴더를 일일이 찾아 들어갈 필요 없이 버튼 클릭 한 번으로 <b>최신 현행본 원문</b>과 <b>그룹웨어 전자결재 기록</b>이 즉시 열리며,
+        뷰어 상단에서 작년도·이전 개정본 이력도 언제든 전환하여 대조하실 수 있습니다.
+      </p>
+    </div>
+  `;
+}
+
+async function requestAiDocBriefing() {
+  if (!VIEWER_STATE.fileId) return;
+  openProgress('🤖 열람 중인 문서의 적합성 및 연계 기준 브리핑 생성 중...', 45, VIEWER_STATE.fileName);
+  try {
+    const res = await apiCall('/api/doc/briefing', {
+      method: 'POST',
+      body: JSON.stringify({
+        file_id: VIEWER_STATE.fileId,
+        file_name: VIEWER_STATE.fileName,
+        mime_type: VIEWER_STATE.mimeType,
+        context_label: (AUDIT_STATE.quickRes && AUDIT_STATE.quickRes.title) || VIEWER_STATE.fileName
+      })
+    });
+    AUDIT_STATE.briefingText = res.briefing;
+    AUDIT_STATE.briefingFileId = VIEWER_STATE.fileId;
+    closeProgress();
+    renderMainShell();
+  } catch (e) {
+    closeProgress();
+    alert('브리핑 생성 오류: ' + e.message);
+  }
+}
+
+// ==============================================================================
+// 4. [탭 2] 🗂️ 문서 보관함 · 버전 등록 (구버전 보존 + 3MB 하이브리드 업로드)
+// ==============================================================================
+async function loadArchiveCategory(catKey, forceRefresh = false) {
+  ARCHIVE_STATE.selectedCat = catKey;
+  try {
+    const res = await apiCall(`/api/archive/list?category=${encodeURIComponent(catKey)}&refresh=${forceRefresh ? 'true' : 'false'}`);
+    ARCHIVE_STATE.catData = res;
+    const sfs = res.subfolders || [];
+    if (!ARCHIVE_STATE.selectedFolderId || !sfs.some(x => x.id === ARCHIVE_STATE.selectedFolderId)) {
+      ARCHIVE_STATE.selectedFolderId = sfs.length > 0 ? sfs[0].id : 'ALL';
+    }
+    renderMainShell();
+  } catch (e) {
+    alert('보관함 조회 실패: ' + e.message);
+  }
+}
+
+function renderArchiveCenterHtml() {
+  const cats = BOOT_DATA.archive_categories || [];
+  const cd = ARCHIVE_STATE.catData;
+  const sfs = (cd && cd.subfolders) || [];
+  const allFiles = (cd && cd.files) || [];
+
+  const directCounts = {};
+  allFiles.forEach(f => {
+    (f.parents || []).forEach(pid => { directCounts[pid] = (directCounts[pid] || 0) + 1; });
+  });
+
+  const curFid = ARCHIVE_STATE.selectedFolderId || (sfs[0] && sfs[0].id) || 'ALL';
+  const targetFolderObj = sfs.find(x => x.id === curFid) || sfs[0] || { id: '', path: ARCHIVE_STATE.selectedCat };
+
+  let filtered = curFid === 'ALL'
+    ? allFiles
+    : allFiles.filter(f => (f.parents || []).includes(curFid));
+
+  if (!ARCHIVE_STATE.showHistoryFiles) {
+    filtered = filtered.filter(f => f.is_latest_in_slot !== false);
+  }
+  if (ARCHIVE_STATE.nameFilter.trim()) {
+    const q = ARCHIVE_STATE.nameFilter.trim().toLowerCase();
+    filtered = filtered.filter(f => String(f.name || '').toLowerCase().includes(q));
+  }
+
+  return `
+    <div class="card">
+      <div class="card-hdr">
+        <div>
+          <div class="card-title">🗂️ 15대 표준 문서 보관함 &amp; 신규 개정본(Rev) 등록</div>
+          <div style="font-size:12.5px; color:var(--muted); margin-top:2px;">
+            신규 개정본을 업로드해도 기존 구버전 파일은 삭제되지 않고 보존되며, 심사 열람·AI 검증에는 최신본이 자동 우선 적용됩니다.
+          </div>
+        </div>
+        <button class="btn btn-sm" onclick="loadArchiveCategory('${esc(ARCHIVE_STATE.selectedCat)}', true)">🔄 현재 폴더 새로고침</button>
+      </div>
+
+      <div class="cat-grid">
+        ${cats.map(c => `
+          <button type="button" class="cat-card-btn ${ARCHIVE_STATE.selectedCat === c.key ? 'active' : ''}"
+            onclick="ARCHIVE_STATE.selectedFolderId=''; loadArchiveCategory('${esc(c.key)}', false)">
+            ${esc(c.label)}
+          </button>
+        `).join('')}
+      </div>
+
+      ${!cd ? `<div style="padding:24px; text-align:center; color:var(--muted);">폴더 목록을 불러오는 중입니다...</div>` : `
+        <div style="display:grid; grid-template-columns: 1.5fr 1fr auto; gap:10px; align-items:center; margin-bottom:12px;">
+          <select class="form-select" onchange="ARCHIVE_STATE.selectedFolderId=this.value; renderMainShell();">
+            ${sfs.map(sf => `
+              <option value="${esc(sf.id)}" ${sf.id === curFid ? 'selected' : ''}>
+                ${esc(sf.label)} (${directCounts[sf.id] || 0}건)
+              </option>
+            `).join('')}
+            <option value="ALL" ${curFid === 'ALL' ? 'selected' : ''}>🔎 [${esc(ARCHIVE_STATE.selectedCat)}] 하위 폴더 포함 전체 보기 (${allFiles.length}건)</option>
+          </select>
+
+          <input type="text" class="form-input" placeholder="현재 폴더 내 파일명·연도 필터..."
+            value="${esc(ARCHIVE_STATE.nameFilter)}"
+            oninput="ARCHIVE_STATE.nameFilter=this.value; renderMainShell();" />
+
+          <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:800; cursor:pointer; white-space:nowrap;">
+            <input type="checkbox" ${ARCHIVE_STATE.showHistoryFiles ? 'checked' : ''}
+              onchange="ARCHIVE_STATE.showHistoryFiles=this.checked; renderMainShell();" />
+            구버전(이력) 함께 표시
+          </label>
+        </div>
+
+        <!-- 업로드 & 하위 폴더 생성 바 -->
+        <div style="display:flex; gap:10px; flex-wrap:wrap; padding:12px 14px; background:#F8FAFC; border:1px dashed var(--mid); border-radius:10px; margin-bottom:14px; align-items:center; justify-content:space-between;">
+          <div>
+            <div style="font-weight:800; color:var(--navy); font-size:13.5px;">
+              📤 업로드 대상 위치: <code>${esc(targetFolderObj.path)}</code>
+            </div>
+            <div style="font-size:12px; color:var(--muted);">
+              PDF · 이미지 · 엑셀(.xlsx, 최대 45MB 직전송 지원) — 업로드 즉시 AI 메타데이터 판독, 시트 DB 등록 및 본문 검색 인덱스가 자동 갱신됩니다.
+            </div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" onclick="promptCreateSubfolder('${esc(targetFolderObj.id)}', '${esc(targetFolderObj.path)}')">
+              ➕ 새 하위폴더 생성
+            </button>
+            <label class="btn btn-primary" style="cursor:pointer;">
+              <span>🚀 신규 문서 / 개정본 업로드 (복수 가능)</span>
+              <input type="file" accept=".pdf,.png,.jpg,.jpeg,.xlsx,.xls" multiple style="display:none;"
+                onchange="handleArchiveUploadFiles(this, '${esc(targetFolderObj.id)}', '${esc(targetFolderObj.path)}')" />
+            </label>
+          </div>
+        </div>
+
+        <!-- 파일 리스트 -->
+        <div style="font-weight:800; color:var(--sub); margin-bottom:8px;">
+          📂 보관 문서 목록 (${filtered.length}건)
+        </div>
+        ${filtered.length === 0
+          ? `<div style="padding:28px; text-align:center; color:var(--muted); border:1px solid var(--border-soft); border-radius:8px;">이 폴더에 표시할 문서가 없습니다.</div>`
+          : filtered.map((f, idx) => {
+              const isCurr = VIEWER_STATE.open && VIEWER_STATE.fileId === f.id;
+              const verBadge = f.is_latest_in_slot === false
+                ? `<span class="badge b-gray">이전 버전(보존본)</span>`
+                : `<span class="badge b-ok">현행 최신</span>`;
+              return `
+                <div class="doc-row ${isCurr ? 'viewing' : ''}" style="${f.is_latest_in_slot === false ? 'opacity:0.82;' : ''}">
+                  <div style="flex:1; min-width:0;">
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                      ${verBadge}
+                      <strong>${idx + 1}. ${esc(f.name)}</strong>
+                    </div>
+                    <div style="font-size:12px; color:var(--muted); margin-top:2px;">
+                      문서기준일: ${esc(f.doc_date)} &nbsp;|&nbsp; 용량: ${fmtSize(f.size)} &nbsp;|&nbsp; 위치: ${esc(f.folder_path)}
+                    </div>
+                  </div>
+                  <div style="display:flex; gap:6px;">
+                    <button class="btn btn-sm ${isCurr ? 'btn-primary' : ''}"
+                      onclick='openDocumentInViewer(${JSON.stringify(f).replace(/'/g, "&#39;")}, {page:1}, true)'>
+                      ${isCurr ? '✓ 열람 중' : '📄 원문 열람'}
+                    </button>
+                    <a href="${esc(f.webViewLink)}" target="_blank" rel="noopener" class="btn btn-sm">↗</a>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+      `}
+    </div>
+  `;
+}
+
+async function promptCreateSubfolder(parentId, parentPath) {
+  if (!parentId) return alert('상위 폴더 ID를 확인할 수 없습니다.');
+  const name = prompt(`[${parentPath}] 아래에 생성할 새 하위 폴더명을 입력해 주세요 (예: 27년도, 2027년 상반기):`, '');
+  if (!name || !name.trim()) return;
+  try {
+    openProgress('📁 새 하위 폴더 생성 중...', 40, name.trim());
+    const res = await apiCall('/api/archive/create-subfolder', {
+      method: 'POST',
+      body: JSON.stringify({ parent_id: parentId, folder_name: name.trim() })
+    });
+    ARCHIVE_STATE.selectedFolderId = res.folder_id;
+    BOOT_DATA = await apiCall('/api/bootstrap?refresh=true');
+    await loadArchiveCategory(ARCHIVE_STATE.selectedCat, true);
+    closeProgress();
+    showToast(`✓ '${res.folder_name}' 폴더가 생성되었습니다.`);
+  } catch (e) {
+    closeProgress();
+    alert('폴더 생성 오류: ' + e.message);
+  }
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('파일 읽기 오류'));
+    r.readAsDataURL(file);
+  });
+}
+
+async function handleArchiveUploadFiles(inputEl, folderId, folderPath) {
+  const files = Array.from(inputEl.files || []);
+  if (!files.length) return;
+  if (!folderId) {
+    alert('업로드할 대상 폴더를 먼저 선택해 주세요.');
+    inputEl.value = '';
+    return;
+  }
+
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const prefix = `[${i + 1}/${files.length}]`;
+      if (f.size > 45 * 1024 * 1024) {
+        throw new Error(`${f.name}: 45MB 초과 파일은 구글 드라이브 웹에서 직접 업로드 후 상단 [DB·인덱스 동기화]를 눌러주세요.`);
+      }
+
+      const mime = f.type || (f.name.toLowerCase().endswith('.pdf') ? 'application/pdf' : 'application/octet-stream');
+
+      if (f.size > HYBRID_DIRECT_LIMIT) {
+        // 3MB 초과 대용량: Google Drive Resumable 직전송 우회
+        openProgress(`${prefix} 대용량 직전송 세션 준비 중...`, 8, `${f.name} (${fmtSize(f.size)})`);
+        const initRes = await apiCall('/api/archive/init-resumable', {
+          method: 'POST',
+          body: JSON.stringify({ folder_id: folderId, file_name: f.name, mime_type: mime, file_size: f.size })
+        });
+
+        const driveFid = await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('PUT', initRes.upload_url, true);
+          xhr.setRequestHeader('Content-Type', mime);
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && ev.total > 0) {
+              const p = 12 + Math.round((ev.loaded / ev.total) * 68);
+              updateProgress(`${prefix} 드라이브 원본 직전송 중...`, p, `${fmtSize(ev.loaded)} / ${fmtSize(ev.total)}`);
+            }
+          };
+          xhr.onload = () => {
+            if (xhr.status === 200 || xhr.status === 201) {
+              let fid = '';
+              try { fid = JSON.parse(xhr.responseText || '{}').id || ''; } catch (_e) {}
+              resolve(fid);
+            } else {
+              reject(new Error(`직전송 실패 (HTTP ${xhr.status})`));
+            }
+          };
+          xhr.onerror = () => reject(new Error('사내 방화벽 또는 네트워크 오류로 대용량 직전송이 중단되었습니다.'));
+          xhr.send(f);
+        });
+
+        updateProgress(`${prefix} AI 메타데이터 판독 및 검색 인덱싱 중...`, 86, f.name);
+        await apiCall('/api/archive/finalize-resumable', {
+          method: 'POST',
+          body: JSON.stringify({
+            file_id: driveFid,
+            folder_id: folderId,
+            folder_path: folderPath,
+            file_name: f.name,
+            mime_type: mime
+          })
+        });
+      } else {
+        // 3MB 이하 일반 파일: 백엔드 원스톱 업로드 + AI 판독 + 인덱싱
+        openProgress(`${prefix} 업로드 및 AI 자동 분류·인덱싱 중...`, 30, `${f.name} (${fmtSize(f.size)})`);
+        const b64 = await readFileAsDataUrl(f);
+        updateProgress(`${prefix} AI 메타데이터 추출 및 시트 반영 중...`, 68, f.name);
+        await apiCall('/api/archive/upload-direct', {
+          method: 'POST',
+          body: JSON.stringify({
+            folder_id: folderId,
+            folder_path: folderPath,
+            file_name: f.name,
+            mime_type: mime,
+            base64_data: b64
+          })
+        });
+      }
+      updateProgress(`${prefix} 등록 완료`, 100, f.name);
+    }
+
+    BOOT_DATA = await apiCall('/api/bootstrap?refresh=true');
+    await loadArchiveCategory(ARCHIVE_STATE.selectedCat, true);
+    closeProgress();
+    showToast(`✓ 총 ${files.length}건 업로드 및 DB·검색 인덱스 자동 반영이 완료되었습니다.`);
+  } catch (e) {
+    closeProgress();
+    alert('업로드 처리 오류:\n' + e.message);
+  } finally {
+    inputEl.value = '';
+  }
+}
+
+// ==============================================================================
+// 5. [탭 3] 📊 법정 기한 현황 대시보드
+// ==============================================================================
+async function loadDeadlineDashboard() {
+  try {
+    const res = await apiCall('/api/dashboard/deadlines');
+    DEADLINE_STATE.data = res;
+    renderMainShell();
+  } catch (e) {
+    alert('법정 기한 현황 조회 실패: ' + e.message);
+  }
+}
+
+function renderStatusBadgeForDeadline(code, txt) {
+  if (code === 'MISSING') return `<span class="badge b-dark">${esc(txt)}</span>`;
+  if (code === 'EXPIRED') return `<span class="badge b-err">${esc(txt)}</span>`;
+  if (code === 'SOON_30' || code === 'CHECK') return `<span class="badge b-warn">${esc(txt)}</span>`;
+  if (code === 'PERMANENT') return `<span class="badge b-info">${esc(txt)}</span>`;
+  return `<span class="badge b-ok">${esc(txt)}</span>`;
+}
+
+function renderDeadlineCenterHtml() {
+  const d = DEADLINE_STATE.data;
+  if (!d) {
+    return `<div class="card" style="padding:36px; text-align:center; color:var(--muted); font-weight:700;">📊 법정 의무 기한 데이터를 계산하고 있습니다...</div>`;
+  }
+  const s = d.summary || {};
+  const all = d.items || [];
+  const fk = DEADLINE_STATE.filterKey;
+
+  let rows = all;
+  if (fk === 'expired_missing') rows = all.filter(r => ['EXPIRED', 'MISSING', 'CHECK'].includes(r.status_code));
+  else if (fk === 'within_30') rows = all.filter(r => r.d_num >= 0 && r.d_num <= 30).sort((a, b) => a.d_num - b.d_num);
+  else if (fk === 'within_90') rows = all.filter(r => r.d_num >= 0 && r.d_num <= 90).sort((a, b) => a.d_num - b.d_num);
+  else if (fk === 'within_180') rows = all.filter(r => r.d_num >= 0 && r.d_num <= 180).sort((a, b) => a.d_num - b.d_num);
+  else if (fk === 'valid_perm') rows = all.filter(r => ['VALID', 'PERMANENT'].includes(r.status_code));
+
+  return `
+    <div class="kpi-grid">
+      <button class="kpi-btn ${fk === 'all' ? 'active' : ''}" onclick="DEADLINE_STATE.filterKey='all'; renderMainShell();">
+        <div class="kpi-lbl">📋 전체 관리 대상</div><div class="kpi-val">${s.total}건</div>
+      </button>
+      <button class="kpi-btn ${fk === 'expired_missing' ? 'active' : ''}" onclick="DEADLINE_STATE.filterKey='expired_missing'; renderMainShell();">
+        <div class="kpi-lbl">🚨 기한경과 · 미비</div><div class="kpi-val" style="color:var(--err-fg);">${s.expired_missing}건</div>
+      </button>
+      <button class="kpi-btn ${fk === 'within_30' ? 'active' : ''}" onclick="DEADLINE_STATE.filterKey='within_30'; renderMainShell();">
+        <div class="kpi-lbl">⚠️ 30일 이내 만료</div><div class="kpi-val" style="color:var(--warn-fg);">${s.within_30}건</div>
+      </button>
+      <button class="kpi-btn ${fk === 'within_90' ? 'active' : ''}" onclick="DEADLINE_STATE.filterKey='within_90'; renderMainShell();">
+        <div class="kpi-lbl">📅 90일 이내 도래</div><div class="kpi-val">${s.within_90}건</div>
+      </button>
+      <button class="kpi-btn ${fk === 'within_180' ? 'active' : ''}" onclick="DEADLINE_STATE.filterKey='within_180'; renderMainShell();">
+        <div class="kpi-lbl">🗓️ 180일 이내 도래</div><div class="kpi-val">${s.within_180}건</div>
+      </button>
+      <button class="kpi-btn ${fk === 'valid_perm' ? 'active' : ''}" onclick="DEADLINE_STATE.filterKey='valid_perm'; renderMainShell();">
+        <div class="kpi-lbl">✅ 적격 · 영구보존</div><div class="kpi-val" style="color:var(--ok-fg);">${s.valid_perm}건</div>
+      </button>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
+        <div class="card-title">📊 법정 의무 서류 · 인증 · 정기검사 유효기한 대장 (${rows.length}건)</div>
+        <button class="btn btn-sm" onclick="loadDeadlineDashboard()">🔄 최신 재집계</button>
+      </div>
+      ${rows.length === 0
+        ? `<div style="padding:26px; text-align:center; color:var(--ok-fg); font-weight:800;">✓ 선택한 조건에 해당하는 항목이 없습니다.</div>`
+        : `
+          <div class="tbl-wrap">
+            <table class="std-tbl">
+              <thead>
+                <tr>
+                  <th>분류코드</th>
+                  <th>법정 관리 항목명</th>
+                  <th>주기</th>
+                  <th>최신 등록 문서명</th>
+                  <th>발급·시행일</th>
+                  <th>유효만료일</th>
+                  <th>D-Day</th>
+                  <th>관리상태</th>
+                  <th>증빙 열람</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${rows.map(r => `
+                  <tr>
+                    <td style="font-size:12px; color:var(--muted); font-weight:700;">${esc(r.code)}</td>
+                    <td style="font-weight:800;">${esc(r.label)}</td>
+                    <td>${r.cycle > 0 ? `${r.cycle}개월` : '영구'}</td>
+                    <td style="max-width:260px; word-break:break-all;">${esc(r.file_name)}</td>
+                    <td>${esc(r.issue_date)}</td>
+                    <td style="font-weight:700;">${esc(r.expire_date)}</td>
+                    <td style="font-weight:800;">${esc(r.d_day)}</td>
+                    <td>${renderStatusBadgeForDeadline(r.status_code, r.status_text)}</td>
+                    <td>
+                      ${r.file_id
+                        ? `<button class="btn btn-sm btn-primary" onclick='openDocumentInViewer({id:${JSON.stringify(r.file_id)}, name:${JSON.stringify(r.file_name)}, webViewLink:${JSON.stringify(r.view_url)}, mimeType:"application/pdf"}, {page:1}, true)'>📄 원문</button>`
+                        : (r.view_url ? `<a href="${esc(r.view_url)}" target="_blank" class="btn btn-sm">GW 조회 ↗</a>` : '-')}
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `}
+    </div>
+  `;
+}
+
+// ==============================================================================
+// 6. [탭 4] ⚖️ AI 규정 · 심사 대화창 (실시간 SSE 타이핑 + 인라인 [1] 음영 연동)
+// ==============================================================================
+function renderMarkdownSafe(mdText, cits = [], msgIdx = -1) {
+  let raw = String(mdText || '').replace(/(\d)~(\d)/g, '$1&#126;$2');
+  let html = window.marked ? window.marked.parse(raw, { breaks: true, gfm: true }) : `<div style="white-space:pre-line;">${esc(raw)}</div>`;
+
+  if (cits && cits.length > 0 && msgIdx >= 0) {
+    const validNos = new Set(cits.map(c => Number(c.no)));
+    html = html.replace(/\[(\d+)\]/g, (full, numStr) => {
+      const n = Number(numStr);
+      if (!validNos.has(n)) return full;
+      return `<button type="button" class="inline-cit-chip" onclick="openChatCitation(${msgIdx}, ${n})" title="클릭 시 우측 원문 해당 페이지 및 형광펜 음영 열람">📄 [${n}]</button>`;
+    });
+  }
+  return html;
+}
+
+function renderChatCenterHtml() {
+  const cacheOn = BOOT_DATA && BOOT_DATA.gemini_cache_active;
+  return `
+    <div class="chat-layout">
+      <div class="chat-top-bar">
+        <div>
+          <strong style="color:var(--navy); font-size:15px;">⚖️ 사내 식품안전 기준 · 법규 실시간 교차 검증 AI</strong>
+          <div style="font-size:12px; color:var(--muted);">
+            꼬리질문 맥락을 기억하며, 답변 속 <b>📄 [1] 배지</b>나 하단 출처를 누르면 우측 화면에 원문 해당 페이지와 형광펜 음영이 즉시 표시됩니다.
+          </div>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button class="btn btn-sm ${cacheOn ? 'btn-ok' : 'btn-primary'}" onclick="warmGeminiMasterCache()">
+            🧠 ${cacheOn ? '기준서 AI 기억 갱신 (활성 중)' : '전 기준서 AI 12시간 기억 적재'}
+          </button>
+          <button class="btn btn-sm" onclick="resetChatConversation()">🗑️ 대화 초기화</button>
+        </div>
+      </div>
+
+      <div class="chat-messages" id="chatScrollBox">
+        ${CHAT_STATE.messages.map((m, idx) => renderSingleChatMessageHtml(m, idx)).join('')}
+      </div>
+
+      <form class="chat-input-bar" onsubmit="event.preventDefault(); sendChatMessage();">
+        <textarea id="chatInputBox" class="form-textarea" rows="2" style="min-height:46px; max-height:130px; resize:none;"
+          placeholder="예: FSSC 문서관리 내용이 HACCP 기준서·선행요건에도 있어? / 그릭요거트 냉각·포장 온도는? (Enter 전송, Shift+Enter 줄바꿈)"
+          onkeydown="if(event.key==='Enter' && !event.shiftKey){ event.preventDefault(); sendChatMessage(); }"
+          ${CHAT_STATE.streaming ? 'disabled' : ''}></textarea>
+        <button type="submit" class="btn btn-primary" style="height:46px; padding:0 18px;" ${CHAT_STATE.streaming ? 'disabled' : ''}>
+          ${CHAT_STATE.streaming ? '검증 중...' : '전송 ➤'}
+        </button>
+      </form>
+    </div>
+  `;
+}
+
+function renderSingleChatMessageHtml(m, msgIdx) {
+  const isUser = m.role === 'user';
+  if (isUser) {
+    return `
+      <div class="msg-row user">
+        <div class="msg-avatar">나</div>
+        <div class="msg-bubble" style="white-space:pre-line;">${esc(m.content)}</div>
+      </div>
+    `;
+  }
+
+  const cits = m.citations || [];
+  const groups = m.group_docs || [];
+  return `
+    <div class="msg-row assistant">
+      <div class="msg-avatar">AI</div>
+      <div class="msg-bubble" style="width:100%;">
+        ${m.statusText ? `<div style="font-size:12px; color:var(--mid); font-weight:800; margin-bottom:6px;">⏳ ${esc(m.statusText)}</div>` : ''}
+        <div class="md-body" id="msg_body_${msgIdx}">${renderMarkdownSafe(m.content, cits, msgIdx)}</div>
+
+        ${cits.length > 0 ? `
+          <div class="cit-list-box">
+            <div style="font-size:12px; font-weight:800; color:var(--navy);">📚 판단 근거 문헌 및 기준서 출처 (클릭 시 우측 해당 페이지·음영 열람)</div>
+            ${cits.map(c => `
+              <div class="cit-card">
+                <div style="flex:1; min-width:0;">
+                  <div style="font-weight:800; color:var(--navy);">[${esc(c.no)}] ${esc(c.file_name)} <span style="color:var(--mid);">(p.${c.page || 1})</span></div>
+                  <div style="color:var(--muted); font-size:12px;">• 적용 근거: ${esc(c.reason || '')}</div>
+                </div>
+                ${c.file_id ? `
+                  <button type="button" class="btn btn-sm btn-primary" onclick="openChatCitation(${msgIdx}, ${Number(c.no)})">
+                    📄 원문 열람 (p.${c.page || 1})
+                  </button>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${groups.length >= 2 ? `
+          <details style="margin-top:10px; background:#FFFFFF; border:1px solid var(--border); border-radius:8px; padding:8px 11px;">
+            <summary style="cursor:pointer; font-weight:800; font-size:12.5px; color:var(--mid);">
+              📂 동일 주제가 확인된 사내 기준서·규정 그룹별 원문 바로가기 (총 ${groups.length}건 검출)
+            </summary>
+            <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
+              ${groups.map((gd, gIdx) => `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12.3px; padding:5px 0; border-bottom:1px solid var(--border-soft);">
+                  <span><b>[${esc(gd.sys_type)} — ${esc(gd.group_name)}]</b> ${esc(gd.file_name)} (p.${gd.page})</span>
+                  <button type="button" class="btn btn-sm" onclick="openChatGroupDoc(${msgIdx}, ${gIdx})">
+                    📄 ${esc(gd.group_name)} (p.${gd.page})
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+          </details>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function scrollChatToBottom() {
+  const box = document.getElementById('chatScrollBox');
+  if (box) box.scrollTop = box.scrollHeight;
+}
+
+function resetChatConversation() {
+  if (CHAT_STATE.streaming) return;
+  CHAT_STATE.messages = [CHAT_STATE.messages[0]];
+  renderMainShell();
+}
+
+async function sendChatMessage() {
+  if (CHAT_STATE.streaming) return;
+  const inp = document.getElementById('chatInputBox');
+  const text = inp ? inp.value.trim() : '';
+  if (!text) return;
+
+  const historyForApi = CHAT_STATE.messages.slice(-6).map(m => ({ role: m.role, content: m.content }));
+  CHAT_STATE.messages.push({ role: 'user', content: text });
+  CHAT_STATE.messages.push({ role: 'assistant', content: '', statusText: '사내 최신 기준서 원문 탐색 중...', citations: [], group_docs: [] });
+  CHAT_STATE.streaming = true;
+  renderMainShell();
+
+  const targetIdx = CHAT_STATE.messages.length - 1;
+
+  try {
+    const resp = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Auth-Token': AUTH_TOKEN
+      },
+      body: JSON.stringify({ message: text, history: historyForApi })
+    });
+
+    if (!resp.ok || !resp.body) {
+      throw new Error(`서버 응답 오류 (HTTP ${resp.status})`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() || '';
+
+      for (const block of parts) {
+        const line = block.trim();
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) continue;
+
+        let evt = null;
+        try { evt = JSON.parse(jsonStr); } catch (_e) { continue; }
+
+        const msgObj = CHAT_STATE.messages[targetIdx];
+        if (evt.type === 'status') {
+          msgObj.statusText = evt.text;
+        } else if (evt.type === 'delta') {
+          msgObj.statusText = '';
+          msgObj.content += evt.text;
+          const domBody = document.getElementById(`msg_body_${targetIdx}`);
+          if (domBody) {
+            domBody.innerHTML = renderMarkdownSafe(msgObj.content, [], -1);
+            scrollChatToBottom();
+          }
+        } else if (evt.type === 'error') {
+          msgObj.statusText = '';
+          msgObj.content = `⚠️ ${evt.message}`;
+        } else if (evt.type === 'done') {
+          msgObj.statusText = '';
+          msgObj.content = evt.clean_answer || msgObj.content;
+          msgObj.citations = evt.citations || [];
+          msgObj.group_docs = evt.group_docs || [];
+        }
+      }
+    }
+  } catch (e) {
+    CHAT_STATE.messages[targetIdx].statusText = '';
+    CHAT_STATE.messages[targetIdx].content = `⚠️ 검증 요청 중 오류가 발생했습니다: ${e.message}`;
+  } finally {
+    CHAT_STATE.streaming = false;
+    renderMainShell();
+  }
+}
+
+function openChatCitation(msgIdx, citNo) {
+  const msg = CHAT_STATE.messages[msgIdx];
+  if (!msg) return;
+  const cit = (msg.citations || []).find(c => Number(c.no) === Number(citNo));
+  if (!cit || !cit.file_id) return showToast('해당 문서의 드라이브 파일을 찾을 수 없습니다.');
+
+  openDocumentInViewer({
+    id: cit.file_id,
+    name: cit.file_name,
+    folder_path: cit.folder_path || '',
+    webViewLink: cit.view_url,
+    mimeType: cit.mime_type || 'application/pdf',
+    history_versions: cit.history_versions || []
+  }, {
+    page: cit.page || 1,
+    highlightKw: cit.highlight_kw || '',
+    matchedPages: cit.matched_pages || [cit.page || 1],
+    reason: cit.reason || ''
+  }, true);
+}
+
+function openChatGroupDoc(msgIdx, grpIdx) {
+  const msg = CHAT_STATE.messages[msgIdx];
+  if (!msg) return;
+  const gd = (msg.group_docs || [])[grpIdx];
+  if (!gd || !gd.file_id) return;
+
+  openDocumentInViewer({
+    id: gd.file_id,
+    name: gd.file_name,
+    webViewLink: gd.view_url,
+    mimeType: gd.mime_type || 'application/pdf',
+    history_versions: gd.history_versions || []
+  }, {
+    page: gd.page || 1,
+    highlightKw: gd.highlight_kw || '',
+    matchedPages: [gd.page || 1],
+    reason: gd.reason || ''
+  }, true);
+}
+
+async function warmGeminiMasterCache() {
+  openProgress('🧠 핵심 기준서·선행요건·FSSC 원문을 AI 12시간 기억에 적재 중...', 40, '최신 현행본 원문 코퍼스 구성 중');
+  try {
+    const res = await apiCall('/api/ai/warm-cache', { method: 'POST', body: '{}' });
+    BOOT_DATA.gemini_cache_active = true;
+    closeProgress();
+    renderMainShell();
+    showToast(`✓ 최신 기준서 ${res.included_docs}건 및 지식베이스가 AI 활성 기억(12시간)에 적재되었습니다!`);
+  } catch (e) {
+    closeProgress();
+    alert('AI 기억 적재 안내:\n' + e.message + '\n(문서 인덱스가 비어 있다면 먼저 상단 [DB·인덱스 동기화]를 실행해 주세요.)');
+  }
+}
+
+// ==============================================================================
+// 7. 우측 고정형 고해상도 PDF.js + 정밀 형광펜 음영 + 구버전 이력 드롭다운 뷰어
+// ==============================================================================
+const HL_STOPWORDS = new Set([
+  '이상', '이하', '미만', '초과', '기준', '관리', '규정', '실시', '확인', '경우',
+  '관련', '사항', '절차', '보관', '유지', '작성', '보고', '점검', '해당', '대한',
+  '따라', '위해', '통해', '및', '등', '년', '월', '일', '회'
+]);
+
+function openDocumentInViewer(docObj, opts = {}, triggerRender = true) {
+  const fid = docObj.id || docObj.file_id;
+  if (!fid) return;
+
+  const nm = docObj.name || docObj.file_name || '증빙 문서';
+  const isExcel = /\.(xlsx|xls|csv)$/i.test(nm);
+  VIEWER_STATE.open = true;
+  VIEWER_STATE.fileId = fid;
+  VIEWER_STATE.fileName = nm;
+  VIEWER_STATE.folderPath = docObj.folder_path || '';
+  VIEWER_STATE.reason = opts.reason || docObj.reason || '';
+  VIEWER_STATE.viewUrl = docObj.webViewLink || docObj.view_url || `https://drive.google.com/file/d/${fid}/view`;
+  VIEWER_STATE.mimeType = docObj.mimeType || docObj.mime_type || 'application/pdf';
+  VIEWER_STATE.page = Number(opts.page || 1);
+  VIEWER_STATE.highlightKw = opts.highlightKw !== undefined ? String(opts.highlightKw || '') : '';
+  VIEWER_STATE.matchedPages = opts.matchedPages || [];
+  VIEWER_STATE.useDriveIframe = isExcel;
+
+  if (docObj.history_versions && docObj.history_versions.length > 0) {
+    VIEWER_STATE.historyVersions = docObj.history_versions;
+  } else if (!opts.keepHistory) {
+    VIEWER_STATE.historyVersions = [];
+  }
+
+  if (triggerRender) {
+    renderMainShell();
+  }
+}
+
+function switchViewerHistoryVersion(verFileId) {
+  const hit = (VIEWER_STATE.historyVersions || []).find(v => v.id === verFileId);
+  if (!hit) return;
+  openDocumentInViewer(hit, {
+    page: 1,
+    highlightKw: VIEWER_STATE.highlightKw,
+    keepHistory: true,
+    reason: hit.is_current ? '현행 최신본' : `이전 버전 보존본 (기준일: ${hit.doc_date})`
+  }, true);
+}
+
+function closeRightViewer() {
+  VIEWER_STATE.open = false;
+  renderMainShell();
+}
+
+function renderRightViewerShellHtml() {
+  const v = VIEWER_STATE;
+  const hist = v.historyVersions || [];
+  const isImg = /image/i.test(v.mimeType) || /\.(png|jpg|jpeg)$/i.test(v.fileName);
+
+  return `
+    <div class="viewer-header">
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+        <div style="min-width:0; flex:1;">
+          <div style="font-weight:900; color:var(--navy); font-size:14.5px; word-break:break-all;">📄 ${esc(v.fileName)}</div>
+          ${v.reason
+            ? `<div style="font-size:12px; color:var(--mid); font-weight:700; margin-top:2px;">📌 ${esc(v.reason)}</div>`
+            : (v.folderPath ? `<div style="font-size:12px; color:var(--muted); margin-top:2px;">📂 보관 위치: ${esc(v.folderPath)}</div>` : '')}
+        </div>
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          <a href="${esc(v.viewUrl)}" target="_blank" rel="noopener" class="btn btn-sm">🔗 별도 창</a>
+          <button type="button" class="btn btn-sm" onclick="closeRightViewer()">✕ 닫기</button>
+        </div>
+      </div>
+
+      ${hist.length > 1 ? `
+        <div style="display:flex; align-items:center; gap:8px; background:#F8FAFC; padding:6px 10px; border-radius:7px; border:1px solid var(--border-soft);">
+          <span style="font-size:12px; font-weight:800; color:var(--navy); white-space:nowrap;">🕒 버전·연도 이력 전환 (${hist.length}건):</span>
+          <select class="form-select" style="padding:4px 8px; font-size:12.3px; font-weight:700;"
+            onchange="switchViewerHistoryVersion(this.value)">
+            ${hist.map(h => `
+              <option value="${esc(h.id)}" ${h.id === v.fileId ? 'selected' : ''}>
+                ${h.is_current ? '🟢 [현행 최신]' : '⚪ [이전 버전]'} ${esc(h.name)} (${esc(h.doc_date)})
+              </option>
+            `).join('')}
+          </select>
+        </div>
+      ` : ''}
+    </div>
+
+    ${!isImg ? `
+      <div class="viewer-toolbar">
+        <div style="display:flex; align-items:center; gap:6px;">
+          <button class="btn btn-sm" onclick="changeViewerPage(-1)" ${v.useDriveIframe ? 'disabled' : ''}>◀ 이전</button>
+          <span id="viewerPageLabel" style="font-weight:800; min-width:74px; text-align:center;">${v.page} / ${v.totalPages} 면</span>
+          <button class="btn btn-sm" onclick="changeViewerPage(1)" ${v.useDriveIframe ? 'disabled' : ''}>다음 ▶</button>
+          <input type="number" min="1" value="${v.page}" style="width:56px; padding:3px 6px; border-radius:5px; border:none; text-align:center; font-weight:800;"
+            onchange="jumpViewerPage(this.value)" ${v.useDriveIframe ? 'disabled' : ''} />
+        </div>
+
+        <div style="display:flex; align-items:center; gap:6px;">
+          <select style="padding:4px 6px; border-radius:5px; font-size:12px; font-weight:700;"
+            onchange="VIEWER_STATE.scale=Number(this.value); paintActiveDocumentInViewer();" ${v.useDriveIframe ? 'disabled' : ''}>
+            ${[1.0, 1.25, 1.5, 1.8].map(sc => `<option value="${sc}" ${v.scale === sc ? 'selected' : ''}>${Math.round(sc * 100)}%</option>`).join('')}
+          </select>
+          <label style="display:flex; align-items:center; gap:4px; cursor:pointer; font-size:12px;">
+            <input type="checkbox" ${v.continuous ? 'checked' : ''}
+              onchange="VIEWER_STATE.continuous=this.checked; paintActiveDocumentInViewer();" ${v.useDriveIframe ? 'disabled' : ''} />
+            연속 보기
+          </label>
+          <button class="btn btn-sm btn-ghost-light"
+            onclick="VIEWER_STATE.useDriveIframe=!VIEWER_STATE.useDriveIframe; renderMainShell();">
+            ${v.useDriveIframe ? '🖍️ 고해상도 음영 뷰어' : '🌐 드라이브 스크롤 뷰'}
+          </button>
+        </div>
+      </div>
+    ` : ''}
+
+    ${(v.highlightKw && !v.useDriveIframe) ? `
+      <div style="background:#ECFDF5; border-bottom:1px solid #A7F3D0; padding:5px 14px; font-size:12px; color:#065F46; font-weight:800; display:flex; justify-content:space-between; flex-wrap:wrap;">
+        <span>🖍️ 근거 음영 표시어: “${esc(v.highlightKw)}”</span>
+        ${v.matchedPages.length > 0 ? `<span>검출 위치: p.${v.matchedPages.slice(0, 8).join(', p.')}</span>` : ''}
+      </div>
+    ` : ''}
+
+    <div class="viewer-canvas-scroll" id="viewerStageContainer">
+      <div style="padding:40px; color:#475569; font-weight:800;">원문을 불러오고 있습니다...</div>
+    </div>
+  `;
+}
+
+function changeViewerPage(delta) {
+  const next = VIEWER_STATE.page + delta;
+  if (next < 1 || next > VIEWER_STATE.totalPages) return;
+  VIEWER_STATE.page = next;
+  paintActiveDocumentInViewer();
+}
+
+function jumpViewerPage(val) {
+  const p = Math.max(1, Math.min(VIEWER_STATE.totalPages, Number(val || 1)));
+  VIEWER_STATE.page = p;
+  paintActiveDocumentInViewer();
+}
+
+async function paintActiveDocumentInViewer() {
+  const stage = document.getElementById('viewerStageContainer');
+  if (!stage || !VIEWER_STATE.open || !VIEWER_STATE.fileId) return;
+
+  const fid = VIEWER_STATE.fileId;
+  const streamUrl = `/api/doc/stream/${encodeURIComponent(fid)}?auth_token=${encodeURIComponent(AUTH_TOKEN)}`;
+  const isImg = /image/i.test(VIEWER_STATE.mimeType) || /\.(png|jpg|jpeg)$/i.test(VIEWER_STATE.fileName);
+
+  if (isImg) {
+    stage.innerHTML = `<img src="${streamUrl}" style="max-width:100%; border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,0.2);" />`;
+    return;
+  }
+
+  if (VIEWER_STATE.useDriveIframe || !window.pdfjsLib) {
+    stage.style.padding = '0';
+    stage.innerHTML = `<iframe src="https://drive.google.com/file/d/${encodeURIComponent(fid)}/preview" style="width:100%; height:100%; border:none; min-height:78vh;"></iframe>`;
+    return;
+  }
+  stage.style.padding = '16px';
+
+  try {
+    let pdfDoc = VIEWER_STATE.pdfDocCache[fid];
+    if (!pdfDoc) {
+      stage.innerHTML = `<div style="padding:40px; color:#334155; font-weight:800;">⏳ 고해상도 원문 데이터를 로딩 중입니다...</div>`;
+      const loadingTask = window.pdfjsLib.getDocument({ url: streamUrl });
+      pdfDoc = await loadingTask.promise;
+      VIEWER_STATE.pdfDocCache[fid] = pdfDoc;
+    }
+
+    VIEWER_STATE.totalPages = pdfDoc.numPages;
+    if (VIEWER_STATE.page > pdfDoc.numPages) VIEWER_STATE.page = 1;
+    const lbl = document.getElementById('viewerPageLabel');
+    if (lbl) lbl.textContent = `${VIEWER_STATE.page} / ${pdfDoc.numPages} 면`;
+
+    stage.innerHTML = '';
+    const startP = VIEWER_STATE.page;
+    const endP = VIEWER_STATE.continuous ? Math.min(pdfDoc.numPages, startP + 3) : startP;
+    const dpr = Math.min(window.devicePixelRatio || 1.5, 2.2);
+
+    for (let pNo = startP; pNo <= endP; pNo++) {
+      const page = await pdfDoc.getPage(pNo);
+      const containerWidth = Math.max(440, stage.clientWidth - 40);
+      const unscaledVp = page.getViewport({ scale: 1.0 });
+      const fitScale = (containerWidth / unscaledVp.width) * (VIEWER_STATE.scale / 1.25);
+      const viewport = page.getViewport({ scale: fitScale });
+      const renderViewport = page.getViewport({ scale: fitScale * dpr });
+
+      const wrap = document.createElement('div');
+      wrap.className = 'pdf-page-stage';
+      wrap.style.width = `${Math.floor(viewport.width)}px`;
+      wrap.style.height = `${Math.floor(viewport.height)}px`;
+
+      const pdfCanvas = document.createElement('canvas');
+      pdfCanvas.width = Math.floor(renderViewport.width);
+      pdfCanvas.height = Math.floor(renderViewport.height);
+      pdfCanvas.style.width = `${Math.floor(viewport.width)}px`;
+      pdfCanvas.style.height = `${Math.floor(viewport.height)}px`;
+
+      const hlCanvas = document.createElement('canvas');
+      hlCanvas.className = 'pdf-highlight-layer';
+      hlCanvas.width = Math.floor(viewport.width);
+      hlCanvas.height = Math.floor(viewport.height);
+      hlCanvas.style.width = `${Math.floor(viewport.width)}px`;
+      hlCanvas.style.height = `${Math.floor(viewport.height)}px`;
+
+      wrap.appendChild(pdfCanvas);
+      wrap.appendChild(hlCanvas);
+      stage.appendChild(wrap);
+
+      await page.render({
+        canvasContext: pdfCanvas.getContext('2d'),
+        viewport: renderViewport
+      }).promise;
+
+      if (VIEWER_STATE.highlightKw && VIEWER_STATE.highlightKw.trim()) {
+        await drawPrecisionHighlightsOnPage(page, viewport, hlCanvas, VIEWER_STATE.highlightKw.trim());
+      }
+    }
+  } catch (_err) {
+    // 암호화·특수 폰트 PDF 등 실패 시 구글 드라이브 공식 프리뷰로 자동 폴백
+    stage.style.padding = '0';
+    stage.innerHTML = `<iframe src="https://drive.google.com/file/d/${encodeURIComponent(fid)}/preview" style="width:100%; height:100%; border:none; min-height:78vh;"></iframe>`;
+  }
+}
+
+async function drawPrecisionHighlightsOnPage(page, viewport, hlCanvas, rawKw) {
+  const textContent = await page.getTextContent();
+  const items = textContent.items || [];
+  if (!items.length) return;
+
+  const normStr = (s) => String(s || '').replace(/[\s.,()/·~\-:\[\]]+/g, '').toLowerCase();
+  const targetNorm = normStr(rawKw);
+  if (targetNorm.length < 2) return;
+
+  // 1차: 연속된 텍스트 아이템을 합쳐 핵심 근거 구절 전체가 정확히 일치하는 구간 탐색
+  let fullNorm = '';
+  const charToItemIdx = [];
+  items.forEach((it, idx) => {
+    const n = normStr(it.str);
+    for (let c = 0; c < n.length; c++) charToItemIdx.push(idx);
+    fullNorm += n;
+  });
+
+  const matchedItemIndices = new Set();
+  let pos = fullNorm.indexOf(targetNorm);
+  let matchCount = 0;
+  while (pos !== -1 && matchCount < 5) {
+    for (let k = pos; k < pos + targetNorm.length; k++) {
+      if (charToItemIdx[k] !== undefined) matchedItemIndices.add(charToItemIdx[k]);
+    }
+    matchCount++;
+    pos = fullNorm.indexOf(targetNorm, pos + targetNorm.length);
+  }
+
+  // 2차: 표 셀 분리 등으로 구절 전체 매칭이 안 된 경우, 불용어를 제외한 3글자 이상 핵심 명사/조항번호만 제한 매칭
+  if (matchedItemIndices.size === 0) {
+    const tokens = rawKw
+      .split(/[\s,()/·~:\-\[\]]+/)
+      .filter(t => (t.length >= 3 || /^\d+\.\d+/.test(t)) && !HL_STOPWORDS.has(t));
+
+    tokens.slice(0, 4).forEach(tk => {
+      const tkLow = tk.toLowerCase();
+      let hitsForToken = 0;
+      items.forEach((it, idx) => {
+        if (hitsForToken >= 3) return;
+        if (String(it.str || '').toLowerCase().includes(tkLow)) {
+          matchedItemIndices.add(idx);
+          hitsForToken++;
+        }
+      });
+    });
+  }
+
+  if (matchedItemIndices.size === 0) return;
+
+  const ctx = hlCanvas.getContext('2d');
+  ctx.fillStyle = 'rgba(132, 225, 90, 0.42)';
+  ctx.strokeStyle = 'rgba(77, 175, 45, 0.75)';
+  ctx.lineWidth = 1;
+
+  matchedItemIndices.forEach(idx => {
+    const it = items[idx];
+    const tx = window.pdfjsLib.Util.transform(viewport.transform, it.transform);
+    const x = tx[4];
+    const y = tx[5];
+    const fontHeight = Math.hypot(tx[2], tx[3]) || 12;
+    const width = (it.width || 10) * viewport.scale;
+    const rectY = y - fontHeight * 0.88;
+    const rectH = fontHeight * 1.15;
+
+    ctx.fillRect(x - 1, rectY, width + 2, rectH);
+    ctx.strokeRect(x - 1, rectY, width + 2, rectH);
+  });
+}
+
+// ==============================================================================
+// 8. 모달 3종: [DB·인덱스 일괄 동기화] / [비밀번호 변경] / [관리자 사번 계정관리]
+// ==============================================================================
+function closeModal() {
+  document.getElementById('modalRoot').innerHTML = '';
+}
+
+async function openSyncModal() {
+  openProgress('🔍 구글 드라이브 미등록 문서 및 미인덱싱 PDF 점검 중...', 35);
+  try {
+    const res = await apiCall('/api/sync/pending-files');
+    closeProgress();
+    const dbCnt = (res.pending_db_scan || []).length;
+    const idxCnt = (res.pending_text_index || []).length;
+
+    document.getElementById('modalRoot').innerHTML = `
+      <div class="modal-backdrop" onclick="if(event.target===this) closeModal();">
+        <div class="modal-card">
+          <div class="card-hdr">
+            <div class="card-title">🔄 클라우드 문서 AI 판독 및 영구 텍스트 인덱스 동기화</div>
+            <button class="btn btn-sm" onclick="closeModal()">✕</button>
+          </div>
+          <p style="font-size:13px; color:var(--sub); margin-bottom:14px;">
+            구글 드라이브 웹에서 직접 파일을 올려두신 경우, 아래 버튼으로 1건씩 안전하게(타임아웃 없이) 마스터 시트(DB)와 본문 검색 인덱스(<code>_audit_search_index.json</code>)에 반영합니다.
+          </p>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:16px;">
+            <div class="card" style="margin:0; background:#F8FAFC;">
+              <div style="font-size:12px; color:var(--muted); font-weight:700;">신규 AI 분류·시트 미등록 문서</div>
+              <div style="font-size:22px; font-weight:900; color:var(--navy); margin-top:4px;">${dbCnt}건</div>
+            </div>
+            <div class="card" style="margin:0; background:#F8FAFC;">
+              <div style="font-size:12px; color:var(--muted); font-weight:700;">본문 텍스트 미인덱싱 PDF</div>
+              <div style="font-size:22px; font-weight:900; color:var(--mid); margin-top:4px;">${idxCnt}건</div>
+            </div>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button class="btn" onclick="closeModal()">닫기</button>
+            ${(dbCnt + idxCnt) > 0 ? `
+              <button class="btn btn-primary" id="btnStartBatchSync">
+                🚀 미반영 ${dbCnt + idxCnt}건 일괄 동기화 시작
+              </button>
+            ` : `<span class="badge b-ok" style="padding:8px 12px;">✓ 모든 문서가 최신 동기화 상태입니다</span>`}
+          </div>
+        </div>
+      </div>
+    `;
+
+    const btn = document.getElementById('btnStartBatchSync');
+    if (btn) {
+      btn.onclick = () => runBatchSyncQueue(res.pending_db_scan || [], res.pending_text_index || []);
+    }
+  } catch (e) {
+    closeProgress();
+    alert('동기화 대상 조회 실패: ' + e.message);
+  }
+}
+
+async function runBatchSyncQueue(dbList, idxList) {
+  closeModal();
+  const queue = [
+    ...dbList.map(f => ({ file: f, runAi: true })),
+    ...idxList.map(f => ({ file: f, runAi: false }))
+  ];
+  const total = queue.length;
+  if (!total) return;
+
+  let okCnt = 0;
+  for (let i = 0; i < total; i++) {
+    const item = queue[i];
+    const f = item.file;
+    const pct = Math.round(((i + 1) / total) * 100);
+    openProgress(
+      `🔄 [${i + 1}/${total}] ${item.runAi ? 'AI 분류 판독 및 인덱싱' : 'PDF 본문 텍스트 인덱싱'} 중...`,
+      pct,
+      f.name
+    );
+    try {
+      await apiCall('/api/sync/process-one', {
+        method: 'POST',
+        body: JSON.stringify({
+          file_id: f.id,
+          file_name: f.name,
+          mime_type: f.mimeType || 'application/pdf',
+          folder_path: f.folder_path || '',
+          web_view_link: f.webViewLink || '',
+          run_ai_db_scan: item.runAi
+        })
+      });
+      okCnt++;
+    } catch (_e) {}
+  }
+
+  BOOT_DATA = await apiCall('/api/bootstrap?refresh=true');
+  closeProgress();
+  renderMainShell();
+  showToast(`✓ 동기화 완료: 총 ${total}건 중 ${okCnt}건 반영 완료`);
+}
+
+function openPwChangeModal() {
+  const u = CURRENT_USER || {};
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="modal-backdrop" onclick="if(event.target===this) closeModal();">
+      <div class="modal-card" style="max-width:420px;">
+        <div class="card-hdr">
+          <div class="card-title">🔑 비밀번호 변경 (${esc(u.name)} ${esc(u.title)})</div>
+          <button class="btn btn-sm" onclick="closeModal()">✕</button>
+        </div>
+        <form onsubmit="event.preventDefault(); submitChangePw();">
+          <div style="margin-bottom:10px;">
+            <label style="font-size:12.5px; font-weight:700;">현재 비밀번호 (초기값: 000)</label>
+            <input type="password" id="cpCurPw" class="form-input" required />
+          </div>
+          <div style="margin-bottom:16px;">
+            <label style="font-size:12.5px; font-weight:700;">새 비밀번호</label>
+            <input type="password" id="cpNewPw" class="form-input" required />
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button type="button" class="btn" onclick="closeModal()">취소</button>
+            <button type="submit" class="btn btn-primary">변경 저장</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+async function submitChangePw() {
+  const curP = document.getElementById('cpCurPw').value.trim();
+  const newP = document.getElementById('cpNewPw').value.trim();
+  try {
+    const res = await apiCall('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: curP, new_password: newP })
+    });
+    closeModal();
+    showToast(res.message);
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function openAdminUsersModal() {
+  try {
+    const res = await apiCall('/api/admin/users');
+    const users = res.users || [];
+    document.getElementById('modalRoot').innerHTML = `
+      <div class="modal-backdrop" onclick="if(event.target===this) closeModal();">
+        <div class="modal-card" style="max-width:680px;">
+          <div class="card-hdr">
+            <div class="card-title">👥 접속 허용 사번 관리 (초기 비밀번호: 000)</div>
+            <button class="btn btn-sm" onclick="closeModal()">✕</button>
+          </div>
+
+          <div class="tbl-wrap" style="margin-bottom:16px;">
+            <table class="std-tbl">
+              <thead>
+                <tr><th>사번</th><th>성명/직급</th><th>부서</th><th>권한</th><th>비밀번호 상태</th><th>관리</th></tr>
+              </thead>
+              <tbody>
+                ${users.map(u => `
+                  <tr>
+                    <td style="font-weight:800;">${esc(u.emp_id)}</td>
+                    <td>${esc(u.name)} ${esc(u.title)}</td>
+                    <td>${esc(u.dept)}</td>
+                    <td><span class="badge ${u.role === 'ADMIN' ? 'b-info' : 'b-gray'}">${esc(u.role)}</span></td>
+                    <td>${u.is_default_pw ? '<span class="badge b-gray">초기(000)</span>' : '<span class="badge b-ok">개인변경됨</span>'}</td>
+                    <td>
+                      <button class="btn btn-sm" onclick="adminManageUser('RESET_PW', '${esc(u.emp_id)}')">000 초기화</button>
+                      ${u.emp_id !== CURRENT_USER.emp_id ? `<button class="btn btn-sm" style="color:#B91C1C;" onclick="adminManageUser('DELETE', '${esc(u.emp_id)}')">삭제</button>` : ''}
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <form onsubmit="event.preventDefault(); adminAddNewUser();" style="background:#F8FAFC; padding:12px; border-radius:9px; border:1px solid var(--border-soft);">
+            <div style="font-weight:800; font-size:13px; color:var(--navy); margin-bottom:8px;">➕ 신규 인원 사번 등록 (초기 비밀번호 000 자동 부여)</div>
+            <div style="display:grid; grid-template-columns: 1.1fr 0.9fr 0.8fr 1fr 0.8fr auto; gap:6px;">
+              <input type="text" id="nuEmpId" class="form-input" placeholder="사번" required />
+              <input type="text" id="nuName" class="form-input" placeholder="성명" required />
+              <input type="text" id="nuTitle" class="form-input" placeholder="직급" required />
+              <input type="text" id="nuDept" class="form-input" value="식품안전팀" required />
+              <select id="nuRole" class="form-select">
+                <option value="STAFF">STAFF</option>
+                <option value="ADMIN">ADMIN</option>
+              </select>
+              <button type="submit" class="btn btn-primary">등록</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+  } catch (e) {
+    alert('계정 목록 조회 실패: ' + e.message);
+  }
+}
+
+async function adminManageUser(action, empId) {
+  if (action === 'DELETE' && !confirm(`사번 [${empId}] 계정을 삭제하시겠습니까?`)) return;
+  try {
+    const res = await apiCall('/api/admin/users/manage', {
+      method: 'POST',
+      body: JSON.stringify({ action, emp_id: empId })
+    });
+    showToast(res.message);
+    openAdminUsersModal();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function adminAddNewUser() {
+  try {
+    const res = await apiCall('/api/admin/users/manage', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'ADD',
+        emp_id: document.getElementById('nuEmpId').value.trim(),
+        name: document.getElementById('nuName').value.trim(),
+        title: document.getElementById('nuTitle').value.trim(),
+        dept: document.getElementById('nuDept').value.trim(),
+        role: document.getElementById('nuRole').value
+      })
+    });
+    showToast(res.message);
+    openAdminUsersModal();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+</script>
+</body>
+</html>
