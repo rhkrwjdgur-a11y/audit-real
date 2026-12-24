@@ -3507,12 +3507,7 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
     _MEM_CACHE["gemini_cache_exp"] = exp_ts
 
     try:
-        sh = open_master_spreadsheet()
-        tabs = ensure_master_tabs(sh)
-        safe_ws_update(tabs["state"], [
-            SYS_STATE_COLS,
-            ["GEMINI_MASTER_CACHE", json.dumps({"name": cname, "exp_ts": exp_ts}), now_kst().strftime("%Y-%m-%d %H:%M:%S")],
-        ])
+        _upsert_sys_state_value("GEMINI_MASTER_CACHE", {"name": cname, "exp_ts": exp_ts})
     except Exception:
         pass
 
@@ -3729,6 +3724,16 @@ def _upsert_sys_state_value(key_name: str, val_obj: Dict[str, Any]):
         safe_ws_update(tabs["state"], matrix)
 
 
+def _invalidate_gemini_master_cache():
+    """기준서 제·개정 적용 즉시 구버전 12시간 AI 캐시를 무효화하여 대화창이 개정 신버전을 즉시 참조하도록 보장"""
+    _MEM_CACHE["gemini_cache_name"] = ""
+    _MEM_CACHE["gemini_cache_exp"] = 0.0
+    try:
+        _upsert_sys_state_value("GEMINI_MASTER_CACHE", {"name": "", "exp_ts": 0})
+    except Exception:
+        pass
+
+
 def _fmt_kr_header_date(iso_str: str) -> str:
     m = re.match(r"^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})$", str(iso_str or "").strip())
     if not m:
@@ -3744,28 +3749,140 @@ def _fmt_short_file_date(iso_str: str) -> str:
     return f"{int(m.group(1)):02d}.{int(m.group(2))}.{int(m.group(3))}"
 
 
+def _fmt_full_dot_date(iso_str: str) -> str:
+    m = re.match(r"^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})$", str(iso_str or "").strip())
+    if not m:
+        d_now = now_kst()
+        return f"{d_now.year:04d}.{d_now.month:02d}.{d_now.day:02d}"
+    return f"{int(m.group(1)):04d}.{int(m.group(2)):02d}.{int(m.group(3)):02d}"
+
+
 def _build_revised_filename(orig_name: str, eff_date_iso: str, next_rev: str = "") -> str:
+    """
+    사내 전 문서 체계(품목 HACCP / 선행요건 / FSSC YS-규정 / QC공정도.xlsx)의
+    기존 슬롯(infer_general_doc_slot)을 100% 유지하면서 최신 날짜·Rev가 정확히 우선 인식되도록 파일명 생성
+    """
     nm = str(orig_name or "개정기준서.pdf").strip()
     ext_m = re.search(r"(\.(?:pdf|xlsx))$", nm, re.IGNORECASE)
     ext = ext_m.group(1) if ext_m else ".pdf"
     stem = nm[:-len(ext)] if ext_m else nm
     short_d = _fmt_short_file_date(eff_date_iso)
+    full_dot_d = _fmt_full_dot_date(eff_date_iso)
 
+    # 1) FSSC 22000 표준 규정 (YS-부서-P-번호): 앞·뒤 구버전 날짜 괄호 및 구 _rev 꼬리표를 모두 정리하고 표준화
     if re.search(r"YS-[가-힣A-Za-z]+-[MPI]-\d+", stem, re.IGNORECASE):
-        clean_s = re.sub(r"_rev\d+.*$|\(\d{2,4}[.\-]\d{1,2}[.\-]\d{1,2}\).*$", "", stem, flags=re.IGNORECASE).strip()
+        s_clean = re.sub(r"^\s*\(\s*(?:20)?[12]\d[.\-/]\s*\d{1,2}[.\-/]\s*\d{1,2}\s*\)\s*", "", stem)
+        s_clean = re.sub(r"\(\s*(?:20)?[12]\d(?:[.\-/]\s*\d{1,2}[.\-/]\s*\d{1,2}|\d{4}|)\s*\)", "", s_clean)
+        s_clean = re.sub(r"[_\-\s]*rev\.?\s*\d+.*$", "", s_clean, flags=re.IGNORECASE).strip()
         rev_num = re.sub(r"[^0-9]", "", str(next_rev or ""))
+        if not rev_num:
+            old_rev = parse_rev_number(nm)
+            if old_rev > 0:
+                rev_num = str(old_rev + 1)
         rev_tag = f"_rev{rev_num}" if rev_num else ""
-        return f"{clean_s}{rev_tag} ({eff_date_iso}){ext}"
+        return f"{s_clean}{rev_tag} ({full_dot_d}){ext}"
 
-    if re.search(r"\((?:20)?[12]\d\.\s*\d{1,2}\.\s*\d{1,2}\)", stem):
-        replaced = re.sub(r"\((?:20)?[12]\d\.\s*\d{1,2}\.\s*\d{1,2}\)", f"({short_d})", stem, count=1)
+    # 2) 기존 파일명에 (YY.M.D) 또는 (YYYY.MM.DD) 날짜 괄호가 들어 있는 경우 해당 괄호를 새 날짜로 치환
+    date_paren_pat = r"\(\s*(?:20)?[12]\d\.\s*\d{1,2}\.\s*\d{1,2}\s*\)"
+    if re.search(date_paren_pat, stem):
+        replaced = re.sub(date_paren_pat, f"({short_d})", stem, count=1)
         return f"{replaced}{ext}"
 
-    m_lead = re.match(r"^(\d+\.\s*)(.*)$", stem)
-    if m_lead:
-        return f"{m_lead.group(1)}({short_d}){m_lead.group(2).strip()}{ext}"
+    # 3) 연도만 괄호로 적힌 문서 (예: 두유류_QC공정도(2025).xlsx) -> 구 연도 괄호 제거 후 새 날짜 부여
+    stem_no_yr = re.sub(r"\(\s*20[12]\d\s*\)", "", stem).strip()
 
-    return f"({short_d}){stem}{ext}"
+    # 4) 번호로 시작하는 기준서 (예: 1. 작업장기준서.pdf)
+    m_lead = re.match(r"^(\d+\.?\s*)(.*)$", stem_no_yr)
+    if m_lead:
+        prefix_num = m_lead.group(1).strip()
+        if not prefix_num.endswith("."):
+            prefix_num += "."
+        return f"{prefix_num} ({short_d}){m_lead.group(2).strip()}{ext}"
+
+    return f"({short_d}){stem_no_yr}{ext}"
+
+
+def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, default_code: str, author: str) -> Dict[str, Any]:
+    """AI 또는 웹 편집기에서 넘어온 doc_plan 데이터 구조를 방어적으로 정규화하여 PDF/XLSX 조판 오류 원천 차단"""
+    dp.setdefault("plan_id", f"DOC-{idx}")
+    dp["include"] = bool(dp.get("include", dp.get("track", "DIRECT") == "DIRECT"))
+    dp["track"] = str(dp.get("track") or "DIRECT").upper()
+    dp["doc_code"] = str(dp.get("doc_code") or default_code).strip()
+    dp["rev_date"] = str(dp.get("rev_date") or eff_date).strip()
+
+    # 개정이력표 정규화 (5열: 개정일자, 개정번호, 사유, 작성자, 승인자)
+    raw_rev_rows = dp.get("rev_history_rows")
+    norm_rev_rows: List[List[str]] = []
+    if isinstance(raw_rev_rows, list):
+        for r in raw_rev_rows:
+            if isinstance(r, list) and any(str(x).strip() for x in r):
+                cells = [str(x or "").strip() for x in r[:5]]
+                cells += [""] * max(0, 5 - len(cells))
+                norm_rev_rows.append(cells)
+    if not norm_rev_rows:
+        norm_rev_rows = [[dp["rev_date"], str(dp.get("next_rev") or "개정"), str(dp.get("change_highlight") or "기준서 개정"), author, "이양규"]]
+    dp["rev_history_rows"] = norm_rev_rows
+
+    # 공정도 스펙 정규화
+    fspec = dp.get("flowchart_spec")
+    if not isinstance(fspec, dict):
+        fspec = {}
+    ccp_box = fspec.get("ccp_summary_box")
+    if isinstance(ccp_box, str):
+        fspec["ccp_summary_box"] = [ln.strip() for ln in ccp_box.splitlines()]
+    elif isinstance(ccp_box, list):
+        fspec["ccp_summary_box"] = [str(x or "") for x in ccp_box]
+    else:
+        fspec["ccp_summary_box"] = []
+
+    raw_nodes = fspec.get("nodes") if isinstance(fspec.get("nodes"), list) else []
+    norm_nodes = []
+    for n_i, nd in enumerate(raw_nodes, 1):
+        if not isinstance(nd, dict):
+            continue
+        norm_nodes.append({
+            "id": str(nd.get("id") or f"n{n_i}"),
+            "step_no": str(nd.get("step_no") or f"#{n_i}"),
+            "name": str(nd.get("name") or ""),
+            "sub": str(nd.get("sub") or nd.get("ccp_tag") or ""),
+            "col": float(nd.get("col") or 1),
+            "row": float(nd.get("row") or n_i),
+            "dx": float(nd.get("dx") or 0),
+            "dy": float(nd.get("dy") or 0),
+            "is_ccp": bool(nd.get("is_ccp")),
+        })
+    fspec["nodes"] = norm_nodes
+    raw_edges = fspec.get("edges") if isinstance(fspec.get("edges"), list) else []
+    fspec["edges"] = [
+        {"from": str(ed.get("from", "")), "to": str(ed.get("to", "")), "mid_offset": float(ed.get("mid_offset") or 0)}
+        for ed in raw_edges if isinstance(ed, dict) and ed.get("from") and ed.get("to")
+    ]
+    dp["flowchart_spec"] = fspec
+
+    # 본문 섹션 & 표 열 개수 정합성 정규화
+    raw_secs = dp.get("sections") if isinstance(dp.get("sections"), list) else []
+    norm_secs = []
+    for sec in raw_secs:
+        if not isinstance(sec, dict):
+            continue
+        hdrs = [str(h or "").strip() for h in (sec.get("table_headers") or []) if isinstance(sec.get("table_headers"), list)]
+        t_rows = []
+        if hdrs and isinstance(sec.get("table_rows"), list):
+            ncols = len(hdrs)
+            for r in sec.get("table_rows"):
+                if isinstance(r, list):
+                    c_list = [str(c if c is not None else "").strip() for c in r[:ncols]]
+                    c_list += [""] * max(0, ncols - len(c_list))
+                    t_rows.append(c_list)
+        norm_secs.append({
+            "section_title": str(sec.get("section_title") or ""),
+            "old_text": str(sec.get("old_text") or ""),
+            "body_text": str(sec.get("body_text") or sec.get("new_text") or ""),
+            "table_headers": hdrs,
+            "table_rows": t_rows,
+        })
+    dp["sections"] = norm_secs
+    return dp
 
 
 def _parse_page_spec_indices(spec_str: str, total_pages: int) -> List[int]:
@@ -3988,14 +4105,17 @@ def _draw_6col_flowchart_vector_page(c_obj, header_meta: Dict[str, str], flow_sp
             c_obj.line(gutter_x, y2, g2["bx"], y2)
             _arrow_tip(g2["bx"], y2, "right")
         else:
-            sy = g1["by"]
             if x2 < x1:
                 target_stem_y = g2["by"] + bh + min(8.0, (step_y - bh) * 0.42) + mid_off
+                # 목표 지점이 출발 박스보다 상단이면 출발 박스 윗면(by + bh)에서 출발해 자기 박스 관통 방지
+                sy = (g1["by"] + bh) if target_stem_y > g1["cy"] else g1["by"]
                 c_obj.line(x1, sy, x1, target_stem_y)
                 c_obj.line(x1, target_stem_y, x2, target_stem_y)
                 _arrow_tip(x2, target_stem_y, "left")
             else:
-                stem_y = g1["by"] - min(7.0, (step_y - bh) * 0.4) + mid_off
+                going_up = y2 > g1["cy"]
+                sy = (g1["by"] + bh) if going_up else g1["by"]
+                stem_y = (sy + min(7.0, (step_y - bh) * 0.4) if going_up else sy - min(7.0, (step_y - bh) * 0.4)) + mid_off
                 c_obj.line(x1, sy, x1, stem_y)
                 c_obj.line(x1, stem_y, g2["bx"] - 7.5, stem_y)
                 c_obj.line(g2["bx"] - 7.5, stem_y, g2["bx"] - 7.5, y2)
@@ -4110,7 +4230,7 @@ def _render_standard_tables_to_pdf_bytes(
                 _wrap_rl_text(c_obj, padded_cells[i], FONT_KR_VEC, fs, max(24.0, col_ws[i] - 8.0))
                 for i in range(ncols)
             ]
-            max_lines = max(len( lines_c ) for lines_c in wrapped_cols)
+            max_lines = max(len(lines_c) for lines_c in wrapped_cols)
             row_h = max(18.0, max_lines * (fs + 3.0) + 7.0)
 
             if cur_y - row_h < y_min:
@@ -4132,7 +4252,7 @@ def _render_standard_tables_to_pdf_bytes(
                 c_obj.setFont(FONT_KR_VEC, fs)
                 ty = cur_y - fs - 4.0
                 for ln_s in wrapped_cols[i]:
-                    if is_hdr or ncols <= 2 and i == 0:
+                    if is_hdr or (ncols <= 2 and i == 0):
                         c_obj.drawCentredString(cx + cw / 2, ty, ln_s)
                     else:
                         c_obj.drawString(cx + 4.0, ty, ln_s)
@@ -4171,16 +4291,24 @@ def _render_standard_tables_to_pdf_bytes(
             [0.85, 0.55, 2.3, 0.65, 0.85],
         )
 
-    # 2. 6열 제조공정도 도형 페이지 (포함된 경우 전용 A4 1면 배정)
+    non_empty_sections = [
+        s for s in (sections or [])
+        if str(s.get("section_title") or "").strip()
+        or str(s.get("body_text") or s.get("new_text") or "").strip()
+        or (s.get("table_headers") and s.get("table_rows"))
+    ]
+
+    # 2. 6열 제조공정도 도형 페이지 (포함된 경우 전용 A4 1면 배정, 후속 섹션이 있을 때만 새 페이지 추가)
     if flowchart_spec and (flowchart_spec.get("nodes") or []):
         c_obj.showPage()
         flow_hdr = dict(header_meta)
         flow_hdr["doc_section"] = str(flowchart_spec.get("header_section") or header_meta.get("doc_section") or "제조공정설명서")
         _draw_6col_flowchart_vector_page(c_obj, flow_hdr, flowchart_spec)
-        _new_page(header_meta.get("doc_section", ""))
+        if non_empty_sections:
+            _new_page(header_meta.get("doc_section", ""))
 
     # 3. 본문 개정 섹션 및 표준 표
-    for sec in sections:
+    for sec in non_empty_sections:
         stitle = str(sec.get("section_title") or "").strip()
         sbody = str(sec.get("body_text") or sec.get("new_text") or "").strip()
         t_hdrs = sec.get("table_headers") or []
@@ -4220,58 +4348,65 @@ def compile_revision_target_artifact(doc_plan: Dict[str, Any], common_meta: Dict
     - PDF: 보존 지정된 기존 원본 PDF 페이지(평면도·용수공정도 등) 무손실 추출 + 신규 벡터 조판 페이지 정밀 병합
     - XLSX: 표준 OpenXML 엑셀 시트 생성
     """
-    target_name = str(doc_plan.get("new_file_name") or doc_plan.get("orig_file_name") or "개정기준서.pdf").strip()
-    is_xlsx = target_name.lower().endswith(".xlsx") or str(doc_plan.get("output_format", "")).lower() == "xlsx"
+    eff_date = str(doc_plan.get("rev_date") or common_meta.get("effective_date") or now_kst().strftime("%Y-%m-%d")).strip()
+    def_code = str(common_meta.get("default_doc_code") or "YS-HACCP(공통)").strip()
+    author_nm = str(common_meta.get("author") or "곽정혁").strip()
+    dp = _normalize_doc_plan_structure(dict(doc_plan), 1, eff_date, def_code, author_nm)
+
+    target_name = str(dp.get("new_file_name") or dp.get("orig_file_name") or "개정기준서.pdf").strip()
+    is_xlsx = target_name.lower().endswith(".xlsx") or str(dp.get("output_format", "")).lower() == "xlsx"
 
     if is_xlsx:
         sheets_to_build: List[Tuple[str, List[List[str]]]] = []
-        for idx, sec in enumerate(doc_plan.get("sections") or [], 1):
+        for idx, sec in enumerate(dp.get("sections") or [], 1):
             sh_title = str(sec.get("section_title") or f"QC공정도_{idx}")[:31]
             hdrs = [str(x) for x in (sec.get("table_headers") or ["공정번호", "공정명", "관리항목", "관리기준", "점검주기", "담당"])]
             rows = [[str(c) for c in r] for r in (sec.get("table_rows") or [])]
             sheets_to_build.append((sh_title, [hdrs] + rows))
         if not sheets_to_build:
-            sheets_to_build.append(("QC공정도", [["개정일자", "개정사유"], [common_meta.get("effective_date", ""), common_meta.get("reason_summary", "")]]))
+            sheets_to_build.append(("QC공정도", [["개정일자", "개정사유"], [eff_date, common_meta.get("reason_summary", "")]]))
         raw_xlsx = build_pure_xlsx_bytes(sheets_to_build)
         pages_txt = extract_xlsx_sheets_as_pages(raw_xlsx)
         return raw_xlsx, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", pages_txt
 
+    doc_cd = str(dp.get("doc_code") or def_code)
+    is_fssc_reg = doc_cd.upper().startswith("YS-") and "HACCP" not in doc_cd.upper()
     header_meta = {
-        "corp_name": doc_plan.get("corp_name") or "연세대학교 연세유업",
-        "doc_section": doc_plan.get("doc_section") or "HACCP 관리기준서",
-        "dept_scope": doc_plan.get("dept_scope") or "전 체",
-        "main_title_top": doc_plan.get("main_title_top") or ("FSSC 22000" if str(doc_plan.get("doc_code", "")).startswith("YS-") and "HACCP" not in str(doc_plan.get("doc_code", "")) else "HACCP"),
-        "main_title_bot": doc_plan.get("main_title_bot") or ("표준규정" if str(doc_plan.get("doc_code", "")).startswith("YS-") and "HACCP" not in str(doc_plan.get("doc_code", "")) else "관리기준서"),
-        "doc_code": doc_plan.get("doc_code") or common_meta.get("default_doc_code") or "YS-HACCP(공통)",
-        "est_date": doc_plan.get("est_date") or "2015-05-01",
-        "rev_date": common_meta.get("effective_date") or now_kst().strftime("%Y-%m-%d"),
+        "corp_name": dp.get("corp_name") or "연세대학교 연세유업",
+        "doc_section": dp.get("doc_section") or ("표준규정" if is_fssc_reg else "HACCP 관리기준서"),
+        "dept_scope": dp.get("dept_scope") or "전 체",
+        "main_title_top": dp.get("main_title_top") or ("FSSC 22000" if is_fssc_reg else "HACCP"),
+        "main_title_bot": dp.get("main_title_bot") or ("표준규정" if is_fssc_reg else "관리기준서"),
+        "doc_code": doc_cd,
+        "est_date": dp.get("est_date") or "2015-05-01",
+        "rev_date": eff_date,
     }
-    rev_rows = doc_plan.get("rev_history_rows") or [[
-        header_meta["rev_date"],
-        str(doc_plan.get("next_rev") or "개정"),
+    rev_rows = dp.get("rev_history_rows") or [[
+        eff_date,
+        str(dp.get("next_rev") or "개정"),
         common_meta.get("reason_summary") or "공정·인증 변경 사항 반영",
-        common_meta.get("author") or "곽정혁",
+        author_nm,
         common_meta.get("approver") or "이양규",
     ]]
     appr_box = {
         "dept": common_meta.get("dept") or "식품안전팀",
-        "author": common_meta.get("author") or "곽정혁",
+        "author": author_nm,
         "reviewer": common_meta.get("reviewer") or "김상원 / 오재필",
         "approver": common_meta.get("approver") or "생산본부장 이양규",
-        "effective_date": header_meta["rev_date"],
+        "effective_date": eff_date,
     }
 
     gen_pdf_bytes = _render_standard_tables_to_pdf_bytes(
         header_meta=header_meta,
         rev_history_rows=rev_rows,
-        sections=doc_plan.get("sections") or [],
-        flowchart_spec=doc_plan.get("flowchart_spec") if doc_plan.get("has_flowchart") else None,
+        sections=dp.get("sections") or [],
+        flowchart_spec=dp.get("flowchart_spec") if dp.get("has_flowchart") else None,
         approval_box=appr_box,
     )
 
-    orig_fid = str(doc_plan.get("orig_file_id") or "").strip()
-    keep_before_spec = str(doc_plan.get("keep_pages_before") or "").strip()
-    keep_after_spec = str(doc_plan.get("keep_pages_after") or "").strip()
+    orig_fid = str(dp.get("orig_file_id") or "").strip()
+    keep_before_spec = str(dp.get("keep_pages_before") or "").strip()
+    keep_after_spec = str(dp.get("keep_pages_after") or "").strip()
 
     if PYPDF_INSTALLED and PdfWriter is not None and orig_fid and (keep_before_spec or keep_after_spec):
         orig_bytes, _ = download_drive_file_bytes(orig_fid)
@@ -4282,11 +4417,14 @@ def compile_revision_target_artifact(doc_plan: Dict[str, Any], common_meta: Dict
                 tot_orig = len(orig_reader.pages)
                 writer = PdfWriter()
 
-                for p_i in _parse_page_spec_indices(keep_before_spec, tot_orig):
+                before_idxs = _parse_page_spec_indices(keep_before_spec, tot_orig)
+                after_idxs = [i for i in _parse_page_spec_indices(keep_after_spec, tot_orig) if i not in before_idxs]
+
+                for p_i in before_idxs:
                     writer.add_page(orig_reader.pages[p_i])
                 for gp in gen_reader.pages:
                     writer.add_page(gp)
-                for p_i in _parse_page_spec_indices(keep_after_spec, tot_orig):
+                for p_i in after_idxs:
                     writer.add_page(orig_reader.pages[p_i])
 
                 out_b = io.BytesIO()
@@ -4441,12 +4579,12 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
         scraped_snippets.append(f"[담당자 직접 입력 고시·공문 원문]\n{custom_notice_text.strip()[:8000]}")
     else:
         mfds_urls = [
-            "https://www.mfds.go.kr/brd/m_207/list.do",  # 식약처 입법/행정예고
-            "https://www.mfds.go.kr/brd/m_211/list.do",  # 식약처 고시/훈령/예규
+            "https://www.mfds.go.kr/brd/m_207/list.do",
+            "https://www.mfds.go.kr/brd/m_211/list.do",
         ]
         for u in mfds_urls:
             try:
-                r_w = requests.get(u, headers={"User-Agent": "Mozilla/5.0"}, timeout=7)
+                r_w = requests.get(u, headers={"User-Agent": "Mozilla/5.0"}, timeout=6)
                 if r_w.status_code == 200 and r_w.text:
                     titles = re.findall(r'title="([^"]{8,120})"', r_w.text)
                     food_hits = [
@@ -4483,7 +4621,6 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
 }}"""
 
     parsed_res: Dict[str, Any] = {}
-    # 1차: Google Search Grounding 연동 시도 -> 미지원 시 일반 JSON 호출로 즉시 폴백
     for use_search_tool in (True, False):
         try:
             payload: Dict[str, Any] = {
@@ -4497,7 +4634,7 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:generateContent?key={api_key}",
                 json=payload,
-                timeout=38,
+                timeout=36,
             )
             r.encoding = "utf-8"
             if r.status_code != 200:
@@ -4536,10 +4673,15 @@ def run_deterministic_and_ai_quality_gate(
     4) 전 문서 머리글 품목코드(YS-HACCP(...)) · 개정일자 · 개정이력표(작성자: 곽정혁) 통일성 검증
     5) 6열 공정도 도형 좌표 겹침 및 연결 끊김(고립 박스) 정밀 검사 + AI 심사원 최종 문맥 점검
     """
-    active_docs = [d for d in doc_plans if d.get("include", True) and d.get("track", "DIRECT") == "DIRECT"]
     expected_code = str(common_meta.get("default_doc_code") or "").strip()
     expected_date = str(common_meta.get("effective_date") or "").strip()
     expected_author = str(common_meta.get("author") or "곽정혁").strip()
+
+    norm_plans = [
+        _normalize_doc_plan_structure(dict(d), i + 1, expected_date, expected_code, expected_author)
+        for i, d in enumerate(doc_plans or [])
+    ]
+    active_docs = [d for d in norm_plans if d.get("include", True) and d.get("track", "DIRECT") == "DIRECT"]
 
     checks: List[Dict[str, Any]] = []
 
@@ -4587,19 +4729,19 @@ def run_deterministic_and_ai_quality_gate(
         if isolated:
             flow_issues.append(f"화살표 미연결 박스: {', '.join(isolated[:4])}")
 
-        seen_slots: Dict[Tuple[int, int], str] = {}
+        seen_slots: Dict[Tuple[int, int], Tuple[str, float, float]] = {}
         for n in nodes:
             slot_rc = (round(float(n.get("col", 1)) * 2), round(float(n.get("row", 1)) * 2))
             lbl_n = f"{n.get('step_no', '')} {n.get('name', '')}".strip()
-            if slot_rc in seen_slots and abs(float(n.get("dx", 0))) < 8 and abs(float(n.get("dy", 0))) < 8:
-                flow_issues.append(f"박스 좌표 중첩: [{seen_slots[slot_rc]}] ↔ [{lbl_n}]")
-            seen_slots[slot_rc] = lbl_n
+            cur_dx, cur_dy = float(n.get("dx", 0)), float(n.get("dy", 0))
+            if slot_rc in seen_slots:
+                prev_lbl, prev_dx, prev_dy = seen_slots[slot_rc]
+                if abs(cur_dx - prev_dx) < 12 and abs(cur_dy - prev_dy) < 12:
+                    flow_issues.append(f"박스 좌표 중첩: [{prev_lbl}] ↔ [{lbl_n}]")
+            seen_slots[slot_rc] = (lbl_n, cur_dx, cur_dy)
 
         flow_step_nos = [str(n.get("step_no", "")).strip() for n in nodes if str(n.get("step_no", "")).strip().startswith("#")]
-        all_sec_text = " ".join(
-            json.dumps(d.get("sections") or [], ensure_ascii=False)
-            for d in active_docs
-        )
+        all_sec_text = " ".join(json.dumps(d.get("sections") or [], ensure_ascii=False) for d in active_docs)
         missing_steps = [sn for sn in flow_step_nos if sn not in all_sec_text]
         if missing_steps and len(missing_steps) <= len(flow_step_nos):
             step_sync_issues.append(f"공정도 공정번호 중 하위 가공방법/위해분석 표 미반영: {', '.join(missing_steps[:6])}")
@@ -4753,7 +4895,7 @@ def api_cron_monthly_regulatory():
 
 
 @app.get("/api/revision/overview")
-def api_revision_overview(auto_scan_if_due: bool = True, _user: Dict[str, Any] = Depends(require_user)):
+def api_revision_overview(auto_scan_if_due: bool = False, _user: Dict[str, Any] = Depends(require_user)):
     all_files, subfolders_map, _ = load_entire_drive_workspace(force=False)
     std_files = [
         f for f in all_files
@@ -4775,6 +4917,7 @@ def api_revision_overview(auto_scan_if_due: bool = True, _user: Dict[str, Any] =
     if auto_scan_if_due and is_due:
         try:
             reg_state = execute_monthly_regulatory_scan("")
+            is_due = False
         except Exception:
             pass
 
@@ -4792,6 +4935,7 @@ def api_revision_overview(auto_scan_if_due: bool = True, _user: Dict[str, Any] =
         "default_author": "곽정혁",
         "haccp_products": haccp_products,
         "regulatory_state": reg_state,
+        "regulatory_scan_due": is_due,
         "revision_history": history_rows,
         "subfolders_by_cat": subfolders_map,
         "reportlab_ready": REPORTLAB_INSTALLED,
@@ -4883,7 +5027,6 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
         folder_id = (rf.get("parents") or [""])[0]
         related_context_blocks.append(f"- 파일ID: {rf['id']} | 폴더ID: {folder_id} | 경로: {rf['folder_path']} | 파일명: {rf['name']}")
 
-    # 대상 폴더 기본값 확보
     fallback_folder_id = ""
     fallback_folder_path = f"기준서 > {scope}"
     for sf in subfolders_map.get("기준서", []):
@@ -4995,9 +5138,9 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
     plan_data = json.loads(m.group(0)) if m else {}
 
     file_by_id = {f["id"]: f for f in all_files}
-    for idx, dp in enumerate(plan_data.get("doc_plans") or [], 1):
-        dp.setdefault("plan_id", f"DOC-{idx}")
-        dp.setdefault("include", dp.get("track", "DIRECT") == "DIRECT")
+    norm_list: List[Dict[str, Any]] = []
+    for idx, raw_dp in enumerate(plan_data.get("doc_plans") or [], 1):
+        dp = _normalize_doc_plan_structure(dict(raw_dp), idx, body.effective_date, default_code, body.author.strip() or "곽정혁")
         orig_id = str(dp.get("orig_file_id") or "").strip()
         if orig_id in file_by_id:
             real_f = file_by_id[orig_id]
@@ -5014,8 +5157,8 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
         base_nm = dp.get("orig_file_name") or f"{idx}. {scope} 개정기준서.pdf"
         dp["new_file_name"] = _build_revised_filename(base_nm, body.effective_date, str(dp.get("next_rev") or ""))
         dp["rev_date"] = body.effective_date
-        if not dp.get("doc_code"):
-            dp["doc_code"] = default_code
+        norm_list.append(dp)
+    plan_data["doc_plans"] = norm_list
 
     common_meta = {
         "target_scope": scope,
@@ -5089,7 +5232,12 @@ def api_revision_apply(body: RevApplyPayload, admin_user: Dict[str, Any] = Depen
     approver_nm = f"{admin_user.get('name', '')} {admin_user.get('title', '')}".strip()
 
     applied_results: List[Dict[str, Any]] = []
-    ledger_rows_to_append: List[List[str]] = []
+    db_rows_batch: List[List[str]] = []
+    scanned_rows_batch: List[List[str]] = []
+    text_idx_rows_batch: List[List[str]] = []
+    ledger_rows_batch: List[List[str]] = []
+
+    idx_obj = load_persistent_search_index(force=False)
 
     for dp in target_docs:
         folder_id = str(dp.get("folder_id") or "").strip()
@@ -5102,6 +5250,7 @@ def api_revision_apply(body: RevApplyPayload, admin_user: Dict[str, Any] = Depen
         raw_bytes, mime_t, pages_txt = compile_revision_target_artifact(dp, body.common_meta)
         new_fname = str(dp.get("new_file_name") or "개정기준서.pdf").strip()
         folder_path = str(dp.get("folder_path") or "기준서").strip()
+        eff_dt_doc = str(dp.get("rev_date") or body.common_meta.get("effective_date") or now_kst().strftime("%Y-%m-%d"))
 
         # 구버전 원본 보존: existing_file_id 를 넘기지 않고 동일 폴더에 새 버전 파일로 업로드
         up_res = upload_bytes_to_drive(raw_bytes, mime_t, new_fname, folder_id)
@@ -5109,34 +5258,35 @@ def api_revision_apply(body: RevApplyPayload, admin_user: Dict[str, Any] = Depen
         new_url = up_res["view_url"]
 
         if pages_txt and not is_excluded_from_ai_corpus(new_fname):
-            upsert_single_doc_to_search_index(new_fid, new_fname, folder_path, pages_txt)
+            idx_obj.setdefault("docs", {})[new_fid] = {
+                "name": new_fname,
+                "folder_path": folder_path,
+                "pages": pages_txt,
+                "indexed_at": approved_at,
+            }
+            text_idx_rows_batch.append(_pack_pages_to_sheet_row(new_fid, new_fname, folder_path, approved_at, pages_txt))
 
-        db_row = [
+        db_rows_batch.append([
             "매뉴얼",
             new_fname,
             str(dp.get("doc_section") or new_fname),
-            str(body.common_meta.get("effective_date") or now_kst().strftime("%Y-%m-%d")),
+            eff_dt_doc,
             "영구",
             "0",
             str(dp.get("next_rev") or "개정"),
             f"[{rev_batch_id}] {body.common_meta.get('reason_summary', '')[:90]}",
             new_fid,
             new_url,
-        ]
-        with _SHEET_LOCK:
-            sh = open_master_spreadsheet()
-            tabs = ensure_master_tabs(sh)
-            api_call_with_retry(tabs["db"].append_row, db_row, value_input_option="RAW")
-            api_call_with_retry(tabs["scanned"].append_row, [new_fid, new_fname], value_input_option="RAW")
-
-        ledger_row = [
+        ])
+        scanned_rows_batch.append([new_fid, new_fname])
+        ledger_rows_batch.append([
             rev_batch_id,
             approved_at,
             approver_emp,
             approver_nm,
             str(body.common_meta.get("target_scope") or ""),
             str(body.common_meta.get("revision_type") or "개정"),
-            str(body.common_meta.get("effective_date") or ""),
+            eff_dt_doc,
             str(body.common_meta.get("reason_summary") or ""),
             str(dp.get("doc_section") or new_fname),
             folder_path,
@@ -5147,8 +5297,7 @@ def api_revision_apply(body: RevApplyPayload, admin_user: Dict[str, Any] = Depen
             new_url,
             f"[전] {str(dp.get('old_excerpt') or '-')[:120]} ➔ [후] {str(dp.get('new_excerpt') or dp.get('change_highlight') or '-')[:160]}",
             f"PASS (경고 {qa_gate['warn_count']}건)",
-        ]
-        ledger_rows_to_append.append(ledger_row)
+        ])
         applied_results.append({
             "rev_id": rev_batch_id,
             "file_id": new_fid,
@@ -5158,14 +5307,25 @@ def api_revision_apply(body: RevApplyPayload, admin_user: Dict[str, Any] = Depen
             "pages": len(pages_txt),
         })
 
-    if ledger_rows_to_append:
-        with _SHEET_LOCK:
-            sh = open_master_spreadsheet()
-            tabs = ensure_master_tabs(sh)
-            for l_row in ledger_rows_to_append:
-                api_call_with_retry(tabs["rev_history"].append_row, l_row, value_input_option="RAW")
+    # 단일 시트 세션에서 DB + SCANNED + 텍스트인덱스 + 개정이력대장 일괄 원자적 반영 (API 쿼터 및 타임아웃 방지)
+    with _SHEET_LOCK:
+        sh = open_master_spreadsheet()
+        tabs = ensure_master_tabs(sh)
+        if db_rows_batch:
+            api_call_with_retry(tabs["db"].append_rows, db_rows_batch, value_input_option="RAW")
+        if scanned_rows_batch:
+            api_call_with_retry(tabs["scanned"].append_rows, scanned_rows_batch, value_input_option="RAW")
+        if text_idx_rows_batch:
+            api_call_with_retry(tabs["text_idx"].append_rows, text_idx_rows_batch, value_input_option="RAW")
+        if ledger_rows_batch:
+            api_call_with_retry(tabs["rev_history"].append_rows, ledger_rows_batch, value_input_option="RAW")
 
+    idx_obj["updated_at"] = approved_at
+    _MEM_CACHE["search_index"] = idx_obj
+    _MEM_CACHE["search_index_ts"] = time.time()
+    _invalidate_gemini_master_cache()
     invalidate_doc_caches(clear_index=False)
+
     return {
         "ok": True,
         "rev_id": rev_batch_id,
