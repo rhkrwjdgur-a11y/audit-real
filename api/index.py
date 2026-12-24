@@ -112,7 +112,7 @@ def now_kst() -> datetime.datetime:
     return datetime.datetime.now(KST_TZ).replace(tzinfo=None)
 
 
-GEMINI_DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
 SEARCH_INDEX_FILENAME = "_audit_search_index.json"
 
 TAB_DB = "DB"
@@ -1309,7 +1309,7 @@ def _clean_gemini_api_key() -> str:
 
 
 def _resolve_gemini_model(api_key: str, preferred_slug: str = "") -> str:
-    slug = (preferred_slug or GEMINI_DEFAULT_MODEL or "gemini-2.5-flash").replace("models/", "").strip().lower()
+    slug = (preferred_slug or GEMINI_DEFAULT_MODEL or "gemini-3.8-flash").replace("models/", "").strip().lower()
     cached = _MEM_CACHE["resolved_models"].get(slug)
     if cached:
         return cached
@@ -1321,25 +1321,24 @@ def _resolve_gemini_model(api_key: str, preferred_slug: str = "") -> str:
             for m in (r.json() or {}).get("models") or []:
                 methods = m.get("supportedGenerationMethods") or []
                 nm = str(m.get("name") or "").replace("models/", "").strip()
-                if "generateContent" in methods and nm.startswith("gemini") and not any(x in nm for x in ("tts", "image", "embedding", "veo", "imagen", "aqa")):
+                if nm.startswith(("gemini-1.", "gemini-2.0", "gemini-2.5")):
+                    continue
+                if "generateContent" in methods and nm.startswith("gemini") and not any(x in nm for x in ("tts", "image", "embedding", "veo", "imagen", "aqa", "cyber")):
                     avail.append(nm)
             if slug in avail:
                 _MEM_CACHE["resolved_models"][slug] = slug
                 return slug
-            for cand in ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"):
+            for cand in ("gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"):
                 if cand in avail:
                     _MEM_CACHE["resolved_models"][slug] = cand
                     return cand
-            flash_cands = [x for x in sorted(avail, reverse=True) if "flash" in x and "lite" not in x]
-            if flash_cands:
-                _MEM_CACHE["resolved_models"][slug] = flash_cands[0]
-                return flash_cands[0]
             if avail:
-                _MEM_CACHE["resolved_models"][slug] = avail[0]
-                return avail[0]
+                _MEM_CACHE["resolved_models"][slug] = sorted(avail, reverse=True)[0]
+                return _MEM_CACHE["resolved_models"][slug]
     except Exception:
         pass
-    return "gemini-2.5-flash"
+    return "gemini-3.8-flash"
+
 
 
 def _upload_temp_file_to_gemini(api_key: str, raw_b: bytes, mime_type: str, display_name: str = "audit_doc") -> Tuple[str, str]:
