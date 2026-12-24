@@ -1048,7 +1048,7 @@ def _drive_list_query(
         }
         if page_token:
             params["pageToken"] = page_token
-        r = requests.get("[https://www.googleapis.com/drive/v3/files](https://www.googleapis.com/drive/v3/files)", headers=headers, params=params, timeout=20)
+        r = requests.get("https://www.googleapis.com/drive/v3/files", headers=headers, params=params, timeout=20)
         if r.status_code != 200:
             break
         rj = r.json() or {}
@@ -1234,7 +1234,7 @@ def load_entire_drive_workspace(force: bool = False) -> Tuple[List[Dict[str, Any
                 "id": fid,
                 "name": nm,
                 "mimeType": f.get("mimeType", "application/pdf"),
-                "webViewLink": f.get("webViewLink", f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){fid}/view"),
+                "webViewLink": f.get("webViewLink", f"https://drive.google.com/file/d/{fid}/view"),
                 "createdTime": f.get("createdTime", ""),
                 "modifiedTime": f.get("modifiedTime") or f.get("createdTime", ""),
                 "size": int(f.get("size") or 0),
@@ -1327,7 +1327,7 @@ def create_drive_subfolder_api(parent_id: str, folder_name: str) -> Dict[str, st
         "parents": [parent_id],
     }
     r = requests.post(
-        "[https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name](https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name)",
+        "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         json=meta,
         timeout=15,
@@ -1342,7 +1342,7 @@ def upload_bytes_to_drive(raw_bytes: bytes, mime_type: str, file_name: str, fold
     token = get_drive_bearer_token()
     if existing_file_id:
         resp = requests.patch(
-            f"[https://www.googleapis.com/upload/drive/v3/files/](https://www.googleapis.com/upload/drive/v3/files/){existing_file_id}?uploadType=media&supportsAllDrives=true&fields=id,webViewLink",
+            f"https://www.googleapis.com/upload/drive/v3/files/{existing_file_id}?uploadType=media&supportsAllDrives=true&fields=id,webViewLink",
             headers={"Authorization": f"Bearer {token}", "Content-Type": mime_type or "application/octet-stream"},
             data=raw_bytes,
             timeout=30,
@@ -1360,7 +1360,7 @@ def upload_bytes_to_drive(raw_bytes: bytes, mime_type: str, file_name: str, fold
             f"Content-Type: {mime_type or 'application/octet-stream'}\r\n\r\n"
         ).encode("utf-8") + raw_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
         resp = requests.post(
-            "[https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink](https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink)",
+            "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink",
             headers={"Authorization": f"Bearer {token}", "Content-Type": f"multipart/related; boundary={boundary}"},
             data=body,
             timeout=30,
@@ -1372,7 +1372,7 @@ def upload_bytes_to_drive(raw_bytes: bytes, mime_type: str, file_name: str, fold
     fid = str(rj.get("id") or existing_file_id).strip()
     return {
         "file_id": fid,
-        "view_url": str(rj.get("webViewLink") or f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){fid}/view"),
+        "view_url": str(rj.get("webViewLink") or f"https://drive.google.com/file/d/{fid}/view"),
     }
 
 
@@ -1392,7 +1392,7 @@ def create_drive_resumable_session(file_name: str, mime_type: str, folder_id: st
         headers["Origin"] = origin_url.rstrip("/")
 
     resp = requests.post(
-        "[https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,webViewLink](https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,webViewLink)",
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,webViewLink",
         headers=headers,
         json=meta,
         timeout=15,
@@ -1410,7 +1410,7 @@ def download_drive_file_bytes(file_id: str, max_bytes: int = 46 * 1024 * 1024) -
         return None, ""
     token = get_drive_bearer_token()
     with requests.get(
-        f"[https://www.googleapis.com/drive/v3/files/](https://www.googleapis.com/drive/v3/files/){file_id}?alt=media&supportsAllDrives=true",
+        f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media&supportsAllDrives=true",
         headers={"Authorization": f"Bearer {token}"},
         stream=True,
         timeout=30,
@@ -1561,7 +1561,7 @@ def _resolve_gemini_model(api_key: str, preferred_slug: str = "") -> str:
         return cached
 
     try:
-        r = requests.get(f"[https://generativelanguage.googleapis.com/v1beta/models?key=](https://generativelanguage.googleapis.com/v1beta/models?key=){api_key}", timeout=10)
+        r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}", timeout=10)
         if r.status_code == 200:
             avail = []
             for m in (r.json() or {}).get("models") or []:
@@ -1588,7 +1588,7 @@ def _resolve_gemini_model(api_key: str, preferred_slug: str = "") -> str:
 
 def _upload_temp_file_to_gemini(api_key: str, raw_b: bytes, mime_type: str, display_name: str = "audit_doc") -> Tuple[str, str]:
     start_resp = requests.post(
-        f"[https://generativelanguage.googleapis.com/upload/v1beta/files?key=](https://generativelanguage.googleapis.com/upload/v1beta/files?key=){api_key}",
+        f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={api_key}",
         headers={
             "X-Goog-Upload-Protocol": "resumable",
             "X-Goog-Upload-Command": "start",
@@ -1618,7 +1618,7 @@ def _upload_temp_file_to_gemini(api_key: str, raw_b: bytes, mime_type: str, disp
         if state != "PROCESSING" or not f_name:
             break
         time.sleep(1.5)
-        chk = requests.get(f"[https://generativelanguage.googleapis.com/v1beta/](https://generativelanguage.googleapis.com/v1beta/){f_name}?key={api_key}", timeout=8)
+        chk = requests.get(f"https://generativelanguage.googleapis.com/v1beta/{f_name}?key={api_key}", timeout=8)
         if chk.status_code == 200:
             cj = chk.json() or {}
             state = str(cj.get("state") or "").upper()
@@ -1630,7 +1630,7 @@ def _delete_temp_file_from_gemini(api_key: str, g_name: str):
     if not g_name:
         return
     try:
-        requests.delete(f"[https://generativelanguage.googleapis.com/v1beta/](https://generativelanguage.googleapis.com/v1beta/){g_name}?key={api_key}", timeout=6)
+        requests.delete(f"https://generativelanguage.googleapis.com/v1beta/{g_name}?key={api_key}", timeout=6)
     except Exception:
         pass
 
@@ -1659,14 +1659,14 @@ def gemini_generate_json_or_text(
         payload["cachedContent"] = cached_content_name
 
     r = requests.post(
-        f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_slug}:generateContent?key={api_key}",
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:generateContent?key={api_key}",
         json=payload,
         timeout=timeout_sec,
     )
     if r.status_code != 200 and cached_content_name:
         payload.pop("cachedContent", None)
         r = requests.post(
-            f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_slug}:generateContent?key={api_key}",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:generateContent?key={api_key}",
             json=payload,
             timeout=timeout_sec,
         )
@@ -1883,7 +1883,7 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
         cyc = int(meta["주기"])
         gw_form = meta.get("gw", "")
         if gw_form and key not in db_dict:
-            gw_link = f"[https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=](https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=){urllib.parse.quote(gw_form)}"
+            gw_link = f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword={urllib.parse.quote(gw_form)}"
             rows_out.append({
                 "code": key, "label": meta["표시명"], "cycle": cyc,
                 "file_name": f"[그룹웨어 전자결재] {gw_form}", "file_id": "",
@@ -2266,7 +2266,7 @@ def resolve_citation_item_to_doc(cit: Dict[str, Any], latest_pool: List[Dict[str
         "matched_pages": matched_pages or [final_page],
         "highlight_kw": quote_kw,
         "reason": reason_txt,
-        "view_url": best_f.get("webViewLink", f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){best_f['id']}/view"),
+        "view_url": best_f.get("webViewLink", f"https://drive.google.com/file/d/{best_f['id']}/view"),
         "history_versions": best_f.get("history_versions", []),
     }
 
@@ -2553,7 +2553,7 @@ def api_quick_match(body: QuickMatchPayload, _user: Dict[str, Any] = Depends(req
     gw_links = [
         {
             "label": g_kw,
-            "url": f"[https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=](https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=){urllib.parse.quote(g_kw)}",
+            "url": f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword={urllib.parse.quote(g_kw)}",
         }
         for g_kw in gw_list
     ]
@@ -2659,7 +2659,7 @@ def api_stream_drive_document(file_id: str, auth_token: str = "", x_auth_token: 
     require_user(x_auth_token=x_auth_token, auth_token=auth_token)
     token = get_drive_bearer_token()
     r = requests.get(
-        f"[https://www.googleapis.com/drive/v3/files/](https://www.googleapis.com/drive/v3/files/){file_id}?alt=media&supportsAllDrives=true",
+        f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media&supportsAllDrives=true",
         headers={"Authorization": f"Bearer {token}"},
         stream=True,
         timeout=35,
@@ -2872,7 +2872,7 @@ def api_archive_finalize_resumable(body: ResumableFinalizePayload, _user: Dict[s
         found.sort(key=lambda x: x.get("createdTime", ""), reverse=True)
         fid = found[0]["id"]
 
-    view_url = f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){fid}/view"
+    view_url = f"https://drive.google.com/file/d/{fid}/view"
     meta = _register_uploaded_file_to_db_and_index(
         file_id=fid,
         file_name=body.file_name,
@@ -2951,7 +2951,7 @@ def api_sync_process_one(body: IndexSingleFilePayload, _user: Dict[str, Any] = D
             file_name=body.file_name,
             mime_type=body.mime_type,
             folder_path=body.folder_path,
-            view_url=body.web_view_link or f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){body.file_id}/view",
+            view_url=body.web_view_link or f"https://drive.google.com/file/d/{body.file_id}/view",
             raw_bytes=None,
         )
         return {"ok": True, "mode": "DB_AND_INDEX", "result": meta}
@@ -3013,7 +3013,7 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
         "ttl": "43200s",
     }
     r = requests.post(
-        f"[https://generativelanguage.googleapis.com/v1beta/cachedContents?key=](https://generativelanguage.googleapis.com/v1beta/cachedContents?key=){api_key}",
+        f"https://generativelanguage.googleapis.com/v1beta/cachedContents?key={api_key}",
         json=payload,
         timeout=50,
     )
@@ -3110,7 +3110,7 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
         if cache_nm:
             req_body["cachedContent"] = cache_nm
 
-        stream_url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_slug}:streamGenerateContent?alt=sse&key={api_key}"
+        stream_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:streamGenerateContent?alt=sse&key={api_key}"
         r = requests.post(stream_url, json=req_body, stream=True, timeout=55)
         if r.status_code != 200 and cache_nm:
             req_body.pop("cachedContent", None)
