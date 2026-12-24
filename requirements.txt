@@ -1,6 +1,8 @@
-fastapi>=0.110.0
-pydantic>=2.5.0
-requests>=2.31.0
-gspread>=6.0.0
-google-auth>=2.28.0
-pypdf>=4.2.0
+fastapi
+uvicorn
+gspread
+google-auth
+requests
+pydantic
+pypdf
+reportlab
