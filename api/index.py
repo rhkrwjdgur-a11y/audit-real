@@ -1224,80 +1224,108 @@ def extract_pdf_pages_text_from_bytes(raw_bytes: bytes) -> List[str]:
 
 
 # ==============================================================================
-# 5. 드라이브 영구 텍스트 인덱스 (_audit_search_index.json) 관리 엔진
-#    - 문서 등록·스캔 시 전 페이지 텍스트를 드라이브 JSON 파일로 영구 저장하여 검색 대기시간 0초화
+# 5. 영구 텍스트 인덱스 (마스터 구글 시트 [텍스트인덱스] 압축 탭 영구 저장 엔진)
+#    - 재배포(Redeploy) 및 드라이브 쓰기 권한 제약과 무관하게 검색 인덱스 영구 보존
 # ==============================================================================
+import zlib
+
+TAB_TEXT_IDX = "텍스트인덱스"
+TEXT_IDX_COLS = ["파일 ID", "파일명", "폴더경로", "색인일시", "압축본문1", "압축본문2", "압축본문3", "압축본문4", "압축본문5", "압축본문6"]
+
+
+def _get_or_create_text_index_ws(sh):
+    ws_list = api_call_with_retry(sh.worksheets)
+    for w in ws_list:
+        if w.title.strip() == TAB_TEXT_IDX:
+            return w
+    ws = api_call_with_retry(sh.add_worksheet, title=TAB_TEXT_IDX, rows=600, cols=len(TEXT_IDX_COLS) + 2)
+    safe_ws_update(ws, [TEXT_IDX_COLS])
+    return ws
+
+
+def _pack_pages_to_sheet_row(file_id: str, name: str, folder_path: str, indexed_at: str, pages_text: List[str]) -> List[str]:
+    raw = json.dumps(pages_text, ensure_ascii=False).encode("utf-8")
+    b64 = base64.b64encode(zlib.compress(raw, level=6)).decode("ascii")
+    chunk_sz = 45000
+    chunks = [b64[i:i + chunk_sz] for i in range(0, len(b64), chunk_sz)][:6]
+    padded = chunks + [""] * max(0, 6 - len(chunks))
+    return [file_id, name, folder_path, indexed_at] + padded
+
+
+def _unpack_sheet_row_to_entry(row: List[str]):
+    if len(row) < 5 or not str(row[0]).strip():
+        return None, None
+    fid = str(row[0]).strip()
+    if fid == "파일 ID":
+        return None, None
+    b64_joined = "".join(str(c).strip() for c in row[4:] if c and str(c).strip())
+    if not b64_joined:
+        return None, None
+    try:
+        pages = json.loads(zlib.decompress(base64.b64decode(b64_joined)).decode("utf-8"))
+        return fid, {
+            "name": str(row[1]) if len(row) > 1 else "",
+            "folder_path": str(row[2]) if len(row) > 2 else "",
+            "indexed_at": str(row[3]) if len(row) > 3 else "",
+            "pages": pages,
+        }
+    except Exception:
+        return None, None
+
+
 def load_persistent_search_index(force: bool = False) -> Dict[str, Any]:
     now_ts = time.time()
     if not force and _MEM_CACHE["search_index"] is not None and (now_ts - _MEM_CACHE["search_index_ts"] < 900.0):
         return _MEM_CACHE["search_index"]
 
-    top_root = os.environ.get("DRIVE_FOLDER_ID", "").strip()
-    q_parts = [f"name='{SEARCH_INDEX_FILENAME}'", "trashed=false"]
-    if top_root:
-        q_parts.append(f"'{top_root}' in parents")
-    found = _drive_list_query(" and ".join(q_parts), fields="nextPageToken, files(id, name)")
+    docs_map: Dict[str, Any] = {}
+    latest_ts_str = ""
+    try:
+        sh = open_master_spreadsheet()
+        ws_ti = _get_or_create_text_index_ws(sh)
+        raw_rows = api_call_with_retry(ws_ti.get_all_values)
+        for r in raw_rows[1:]:
+            fid, entry = _unpack_sheet_row_to_entry(r)
+            if fid and entry:
+                docs_map[fid] = entry
+                if entry.get("indexed_at", "") > latest_ts_str:
+                    latest_ts_str = entry["indexed_at"]
+    except Exception:
+        pass
 
-    if found:
-        idx_fid = found[0]["id"]
-        raw_b, _ = download_drive_file_bytes(idx_fid, max_bytes=35 * 1024 * 1024)
-        if raw_b:
-            try:
-                parsed = json.loads(raw_b.decode("utf-8"))
-                if isinstance(parsed, dict) and "docs" in parsed:
-                    _MEM_CACHE["search_index"] = parsed
-                    _MEM_CACHE["search_index_file_id"] = idx_fid
-                    _MEM_CACHE["search_index_ts"] = now_ts
-                    return parsed
-            except Exception:
-                pass
-
-    empty_idx = {"updated_at": "", "docs": {}}
-    _MEM_CACHE["search_index"] = empty_idx
+    idx_result = {"updated_at": latest_ts_str, "docs": docs_map}
+    _MEM_CACHE["search_index"] = idx_result
     _MEM_CACHE["search_index_ts"] = now_ts
-    return empty_idx
+    return idx_result
 
 
 def save_persistent_search_index(index_data: Dict[str, Any]):
     index_data["updated_at"] = now_kst().strftime("%Y-%m-%d %H:%M:%S")
-    raw_bytes = json.dumps(index_data, ensure_ascii=False).encode("utf-8")
-    top_root = os.environ.get("DRIVE_FOLDER_ID", "").strip()
-    exist_fid = _MEM_CACHE.get("search_index_file_id", "")
-
-    if not exist_fid:
-        q_parts = [f"name='{SEARCH_INDEX_FILENAME}'", "trashed=false"]
-        if top_root:
-            q_parts.append(f"'{top_root}' in parents")
-        found = _drive_list_query(" and ".join(q_parts), fields="nextPageToken, files(id, name)")
-        if found:
-            exist_fid = found[0]["id"]
-
-    up = upload_bytes_to_drive(
-        raw_bytes=raw_bytes,
-        mime_type="application/json",
-        file_name=SEARCH_INDEX_FILENAME,
-        folder_id=top_root,
-        existing_file_id=exist_fid,
-    )
     _MEM_CACHE["search_index"] = index_data
-    _MEM_CACHE["search_index_file_id"] = up["file_id"]
     _MEM_CACHE["search_index_ts"] = time.time()
 
 
 def upsert_single_doc_to_search_index(file_id: str, name: str, folder_path: str, pages_text: List[str]):
     if not pages_text:
         return
+    ts_str = now_kst().strftime("%Y-%m-%d %H:%M:%S")
     idx_obj = load_persistent_search_index(force=False)
     idx_obj.setdefault("docs", {})[file_id] = {
         "name": name,
         "folder_path": folder_path,
         "pages": pages_text,
-        "indexed_at": now_kst().strftime("%Y-%m-%d %H:%M:%S"),
+        "indexed_at": ts_str,
     }
-    try:
-        save_persistent_search_index(idx_obj)
-    except Exception:
-        pass
+    idx_obj["updated_at"] = ts_str
+    _MEM_CACHE["search_index"] = idx_obj
+    _MEM_CACHE["search_index_ts"] = time.time()
+
+    row_to_save = _pack_pages_to_sheet_row(file_id, name, folder_path, ts_str, pages_text)
+    with _SHEET_LOCK:
+        sh = open_master_spreadsheet()
+        ws_ti = _get_or_create_text_index_ws(sh)
+        api_call_with_retry(ws_ti.append_row, row_to_save, value_input_option="RAW")
+
 # ==============================================================================
 # 6. Gemini REST 엔진 (모델 자동해석 · 대용량 File API · 12시간 컨텍스트 캐시 · SSE 스트리밍)
 # ==============================================================================
@@ -2726,22 +2754,37 @@ def api_dashboard_deadlines(_user: Dict[str, Any] = Depends(require_user)):
 
 @app.get("/api/sync/pending-files")
 def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
-    """드라이브에 직접 올려둔 미스캔 문서 또는 텍스트 인덱스가 아직 생성되지 않은 PDF 목록 반환"""
+    """기등록 DB 문서는 AI 재판독에서 제외하고, 과거 구버전을 뺀 '현행 최신본'만 빠르게 인덱싱하도록 선별"""
     all_files, _, _ = load_entire_drive_workspace(force=True)
     sh = open_master_spreadsheet()
     tabs = ensure_master_tabs(sh)
+
     sc_vals = api_call_with_retry(tabs["scanned"].col_values, 1)
     scanned_ids = set(sc_vals[1:]) if len(sc_vals) > 1 else set()
+
+    db_recs = load_auto_db_records(force=True)
+    for r in db_recs:
+        fid_db = str(r.get("파일 ID", "")).strip()
+        if fid_db:
+            scanned_ids.add(fid_db)
+
     idx_docs = load_persistent_search_index(force=True).get("docs", {})
+
+    valid_pool = [f for f in all_files if not is_blacklisted(f.get("name", ""))]
+    latest_active_files = group_latest_with_history(valid_pool, infer_general_doc_slot)
 
     pending_db: List[Dict[str, Any]] = []
     pending_idx: List[Dict[str, Any]] = []
 
-    for f in all_files:
+    for f in latest_active_files:
         mime_low = str(f.get("mimeType", "")).lower()
+        fp = str(f.get("folder_path", ""))
+        is_manual_folder = fp.startswith(("기준서", "선행요건", "FSSC22000"))
+
         if not ("pdf" in mime_low or "image" in mime_low or f["name"].lower().endswith(".xlsx")):
             continue
-        if f["id"] not in scanned_ids and not f["name"].lower().endswith(".xlsx"):
+
+        if f["id"] not in scanned_ids and not f["name"].lower().endswith(".xlsx") and not is_manual_folder:
             pending_db.append(f)
         elif "pdf" in mime_low and f["id"] not in idx_docs and int(f.get("size", 0)) < 25 * 1024 * 1024:
             pending_idx.append(f)
@@ -2752,6 +2795,7 @@ def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
         "pending_db_scan": pending_db,
         "pending_text_index": pending_idx,
     }
+
 
 
 @app.post("/api/sync/process-one")
