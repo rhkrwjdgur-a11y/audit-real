@@ -1,14 +1,14 @@
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
+# - 구글 드라이브 실물 1순위 + 마스터 시트(DB) 자동 정화·보정 하이브리드 엔진
 # - 사번 + 초기 비밀번호(000) HMAC 토큰 인증 및 구글 시트 [접속계정] 동기화
 # - 구버전 원위치 보존형 최신본 자동 선별 + 이전 버전(History) 묶음 엔진
 # - 3MB 초과 대용량 Google Drive Resumable 직전송 & PDF.js 스트리밍 프록시
-# - 드라이브 영구 텍스트 인덱스(_audit_search_index.json) + Gemini 12시간 캐시 + SSE 스트리밍 챗봇
+# - 마스터 시트 영구 텍스트 인덱스([텍스트인덱스]) + Gemini 12시간 캐시 + SSE 스트리밍 챗봇
 # ==============================================================================
 import base64
 import calendar
-from concurrent.futures import ThreadPoolExecutor
 import datetime
 import hashlib
 import hmac
@@ -18,15 +18,17 @@ import os
 import re
 import threading
 import time
+import traceback
 import urllib.parse
 import uuid
+import zlib
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 import gspread
 import requests
 from fastapi import Depends, FastAPI, Header, HTTPException, Request as FastAPIRequest
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from google.auth.transport.requests import Request as GoogleAuthRequest
 from google.oauth2.credentials import Credentials as OAuthCredentials
 from google.oauth2.service_account import Credentials as ServiceAccountCredentials
@@ -65,9 +67,18 @@ except ImportError:
     )
 
 # ==============================================================================
-# 0. FastAPI 앱 & Vercel 경로 복원 미들웨어
+# 0. FastAPI 앱 & Vercel 경로 복원 미들웨어 & 전역 에러 JSON 방어막
 # ==============================================================================
 app = FastAPI(title="Yonsei Food Safety & HACCP Integrated Evidence API", version=SYSTEM_VERSION)
+
+
+@app.exception_handler(Exception)
+async def global_unhandled_exception_handler(_request: FastAPIRequest, exc: Exception):
+    err_detail = f"{type(exc).__name__}: {str(exc)}"
+    return JSONResponse(
+        status_code=500,
+        content={"ok": False, "detail": f"서버 처리 오류 — {err_detail}", "trace": traceback.format_exc()[-400:]},
+    )
 
 
 class VercelPathRestoreMiddleware:
@@ -119,10 +130,12 @@ TAB_DB = "DB"
 TAB_SCANNED = "SCANNED"
 TAB_USERS = "접속계정"
 TAB_SYS_STATE = "시스템캐시"
+TAB_TEXT_IDX = "텍스트인덱스"
 
 DB_COLS = ["키워드", "파일명", "문서_실제제목", "발급일", "만료일", "주기(개월)", "개정번호", "분류근거", "파일 ID", "뷰어 링크"]
 USER_COLS = ["사번", "성명", "직급", "부서", "권한", "비밀번호해시", "최근접속일시", "상태"]
 SYS_STATE_COLS = ["설정키", "설정값", "갱신일시"]
+TEXT_IDX_COLS = ["파일 ID", "파일명", "폴더경로", "색인일시", "압축본문1", "압축본문2", "압축본문3", "압축본문4", "압축본문5", "압축본문6"]
 
 _TOKEN_LOCK = threading.Lock()
 _OAUTH_CACHE: Dict[str, Any] = {"access_token": "", "exp_ts": 0.0}
@@ -238,6 +251,16 @@ def get_master_sheet_id() -> str:
     return m.group(1) if m else raw_id
 
 
+def get_drive_root_folder_id() -> str:
+    raw_id = os.environ.get("DRIVE_FOLDER_ID", "").strip().strip('"').strip("'")
+    if not raw_id:
+        return ""
+    m = re.search(r"/folders/([a-zA-Z0-9\-_]+)", raw_id)
+    if m:
+        return m.group(1)
+    return raw_id.split("?")[0].strip()
+
+
 def open_master_spreadsheet():
     sheet_id = get_master_sheet_id()
     creds = create_google_credentials()
@@ -284,6 +307,7 @@ def ensure_master_tabs(sh) -> Dict[str, Any]:
     ws_db = _ensure_tab(TAB_DB, DB_COLS, 1500)
     ws_sc = _ensure_tab(TAB_SCANNED, ["파일 ID", "파일명"], 2000)
     ws_st = _ensure_tab(TAB_SYS_STATE, SYS_STATE_COLS, 50)
+    ws_ti = _ensure_tab(TAB_TEXT_IDX, TEXT_IDX_COLS, 600)
 
     if TAB_USERS not in by_title:
         ws_usr = _ensure_tab(TAB_USERS, USER_COLS, 100)
@@ -303,7 +327,7 @@ def ensure_master_tabs(sh) -> Dict[str, Any]:
     else:
         ws_usr = _ensure_tab(TAB_USERS, USER_COLS, 100)
 
-    return {"db": ws_db, "scanned": ws_sc, "users": ws_usr, "state": ws_st}
+    return {"db": ws_db, "scanned": ws_sc, "users": ws_usr, "state": ws_st, "text_idx": ws_ti}
 
 
 # ==============================================================================
@@ -418,8 +442,12 @@ def load_users_from_sheet(force: bool = False) -> List[Dict[str, str]]:
 
 
 # ==============================================================================
-# 3. 날짜 정규화 · 블랙리스트 · 교육 분류 · 구버전 보존형 최신/이력 그룹핑 엔진
+# 3. 날짜 정규화 · 드라이브 실물 + 마스터 시트(DB) 정밀 결합 및 최신/구버전 슬롯 엔진
 # ==============================================================================
+def _clean_match_str(s: str) -> str:
+    return re.sub(r"[\sㆍ·•._\-]+", "", str(s or "")).lower()
+
+
 def _safe_ymd(y: Any, m: Any, d: Any) -> Optional[Tuple[int, int, int]]:
     try:
         dt = datetime.date(int(y), int(m), int(d))
@@ -428,7 +456,8 @@ def _safe_ymd(y: Any, m: Any, d: Any) -> Optional[Tuple[int, int, int]]:
         return None
 
 
-def parse_doc_date_tuple(filename: str, date_str: str = "") -> Tuple[int, int, int]:
+def parse_doc_date_tuple(filename: str, issue_date_str: str = "", fallback_time_str: str = "") -> Tuple[int, int, int]:
+    """파일명 명시 날짜 -> 마스터 시트(DB) 추출 발급일 -> 연도/반기 표기 -> 드라이브 수정일 순으로 정밀 판별"""
     fn = str(filename or "").strip()
     m_range1 = re.search(r'(20[12]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\s*[~\-]\s*20[23]\d', fn)
     if m_range1:
@@ -458,20 +487,31 @@ def parse_doc_date_tuple(filename: str, date_str: str = "") -> Tuple[int, int, i
         if res:
             return res
 
-    if date_str:
-        m_iso = re.search(r'(19\d\d|20\d\d)[.\-/](\d{1,2})[.\-/](\d{1,2})', str(date_str))
+    if issue_date_str:
+        m_iso = re.search(r'(19\d\d|20\d\d)[.\-/](\d{1,2})[.\-/](\d{1,2})', str(issue_date_str))
         if m_iso:
             res = _safe_ymd(m_iso.group(1), m_iso.group(2), m_iso.group(3))
             if res:
                 return res
 
-    m_yr = re.search(r'(?:(20[12]\d)|(2[0-9])\s*년)', fn)
+    m_yr = re.search(r'(?:(20[12]\d)|(2[0-9])\s*년|\((2[0-9])\.(1[0-2]|0?[1-9])\))', fn)
     if m_yr:
+        if m_yr.group(3) and m_yr.group(4):
+            res = _safe_ymd(2000 + int(m_yr.group(3)), m_yr.group(4), 1)
+            if res:
+                return res
         yr = int(m_yr.group(1)) if m_yr.group(1) else (2000 + int(m_yr.group(2)))
         month_guess = 10 if ("하반기" in fn or "2차" in fn) else (5 if ("상반기" in fn or "1차" in fn) else 6)
         res = _safe_ymd(yr, month_guess, 1)
         if res:
             return res
+
+    if fallback_time_str:
+        m_fb = re.search(r'(19\d\d|20\d\d)[.\-/](\d{1,2})[.\-/](\d{1,2})', str(fallback_time_str))
+        if m_fb:
+            res = _safe_ymd(m_fb.group(1), m_fb.group(2), m_fb.group(3))
+            if res:
+                return res
 
     return (1900, 1, 1)
 
@@ -510,7 +550,7 @@ def is_system_junk_file(filename: str) -> bool:
 
 def is_pest_vendor_doc(row_or_name: Any, folder_path: str = "") -> bool:
     if isinstance(row_or_name, dict):
-        combined = f"{row_or_name.get('파일명', '')} {row_or_name.get('문서_실제제목', '')} {row_or_name.get('분류근거', '')} {folder_path}"
+        combined = f"{row_or_name.get('파일명', '')} {row_or_name.get('name', '')} {row_or_name.get('문서_실제제목', '')} {row_or_name.get('rtitle', '')} {row_or_name.get('분류근거', '')} {row_or_name.get('folder_path', '')} {folder_path}"
     else:
         combined = f"{row_or_name} {folder_path}"
     pest_markers = ["삼양인터내셔날", "삼양인터네셔날", "소독,해충구제", "방제업무", "방충방서 관련 서류", "배동섭", "남정현", "권도훈"]
@@ -530,7 +570,7 @@ def is_blacklisted(filename: str, category_name: str = "") -> bool:
 
 def is_excluded_from_ai_corpus(filename: str) -> bool:
     """제품설명서 및 원·부재료 위해요소분석 문서는 AI 기억 캐시·텍스트 인덱싱·RAG에서 원천 제외 (후순위 배정 없음)"""
-    nm_compact = re.sub(r"[\s·._\-()]+", "", str(filename or "")).lower()
+    nm_compact = _clean_match_str(filename)
     if "제품설명서" in nm_compact:
         return True
     if ("원재료" in nm_compact or "원부재료" in nm_compact) and "위해요소" in nm_compact:
@@ -538,11 +578,10 @@ def is_excluded_from_ai_corpus(filename: str) -> bool:
     return False
 
 
-
 def normalize_education_key(fname: str, rtitle: str = "", reason: str = "") -> Tuple[Optional[str], Optional[str], int]:
     combined = f"{fname} {rtitle} {reason}"
-    comb_nospace = combined.replace(" ", "")
-    if "HACCP" in combined.upper():
+    comb_nospace = _clean_match_str(combined)
+    if "haccp" in comb_nospace:
         if any(x in comb_nospace for x in ["팀장", "경영자"]):
             return ("HACCP팀장및경영자교육", "식약처 HACCP 팀장·경영자과정 수료증", 0)
         if any(x in comb_nospace for x in ["정기교육", "통합과정", "정기과정"]):
@@ -555,7 +594,7 @@ def normalize_education_key(fname: str, rtitle: str = "", reason: str = "") -> T
         (["집유업"], "법정위생교육_집유업", "축산물 위생교육 (집유업)"),
         (["우유류판매업", "축산물판매"], "법정위생교육_우유류판매업", "축산물 위생교육 (우유류판매업)"),
         (["유통전문판매업"], "법정위생교육_유통전문판매업", "위생교육 (유통전문판매업)"),
-        (["일반판매업", "건강기능식품판매", "건기식"], "법정위생교육_건강기능식품판매업", "건강기능식품 보수교육 (일반판매업)"),
+        (["일반판매업", "건강기능식품", "건기식"], "법정위생교육_건강기능식품판매업", "건강기능식품 보수교육 (일반판매업)"),
         (["집단급식소"], "법정위생교육_집단급식소", "식품위생교육 (집단급식소)"),
         (["화장품책임판매"], "법정위생교육_화장품책임판매", "화장품 책임판매관리자 법정교육"),
     ]
@@ -565,47 +604,193 @@ def normalize_education_key(fname: str, rtitle: str = "", reason: str = "") -> T
     return (None, None, 0)
 
 
+def infer_canonical_keyword(f: Dict[str, Any], db_row: Optional[Dict[str, str]] = None) -> str:
+    """실제 구글 드라이브 폴더 경로와 파일명을 최우선 기준으로 삼아 마스터 시트(DB)의 오분류 키워드를 자동 교정"""
+    nm_raw = str(f.get("name", "")).strip()
+    fp_raw = str(f.get("folder_path", "")).strip()
+    root_cat = str(f.get("root_cat") or (fp_raw.split(">")[0].strip() if fp_raw else "")).strip()
+    nm_c = _clean_match_str(nm_raw)
+    fp_c = _clean_match_str(fp_raw)
+    db_kw = str((db_row or {}).get("키워드", "")).strip()
+    db_title_c = _clean_match_str((db_row or {}).get("문서_실제제목", ""))
+
+    if root_cat == "방충방서 관련 서류" or is_pest_vendor_doc(nm_raw, fp_raw):
+        return "방역업체증빙"
+
+    if root_cat in ("기준서", "선행요건", "FSSC22000"):
+        return "매뉴얼"
+
+    if root_cat == "가설건축물" or "가설건축물" in nm_c:
+        m_dong = re.search(r"\(([^)]*동)\)", nm_raw)
+        return f"가설건축물_{m_dong.group(1).strip()}" if m_dong else (db_kw if db_kw.startswith("가설건축물_") else "가설건축물_총괄")
+
+    if root_cat == "인증서":
+        if "합본" in nm_raw or "외7종" in nm_c or "외 7종" in nm_raw:
+            return "기타"
+        if "china" in nm_c or "china" in fp_c or "延世" in nm_raw or "主证" in nm_raw or "002haccp" in nm_c:
+            return "CHINA_HACCP"
+        if "fssc" in nm_c or "fssc" in fp_c:
+            return "FSSC22000"
+        if "ffr" in nm_c or "시설등록" in nm_c:
+            return "FDA_FFR"
+        if "fce" in nm_c or ("fda" in fp_c and "공장" in nm_c):
+            return "FDA_FCE"
+        if "kmilk" in nm_c or "국산우유" in nm_c:
+            return "K-MILK"
+        if "무항생제" in nm_c:
+            return "무항생제"
+        if "유기가공" in nm_c or "유기식품" in nm_c or ("유기" in fp_c and "인증" in nm_c):
+            return "유기가공식품"
+        for sub_kw, token in [
+            ("HACCP_유가공업", "유가공"),
+            ("HACCP_가공두유", "가공두유"),
+            ("HACCP_원액두유", "원액두유"),
+            ("HACCP_과채주스", "과채주스"),
+            ("HACCP_과채음료", "과채음료"),
+            ("HACCP_혼합음료", "혼합음료"),
+            ("HACCP_유산균음료", "유산균음료"),
+            ("HACCP_커피", "커피"),
+            ("HACCP_액상차", "액상차"),
+            ("HACCP_환자식", "환자"),
+            ("HACCP_환자식", "균형영양"),
+            ("HACCP_환자식", "영양조제"),
+        ]:
+            if token in nm_c or token in fp_c:
+                return sub_kw
+        if db_kw in MASTER_DOC_REQUIREMENTS and db_kw != "HACCP_유가공업":
+            return db_kw
+        return db_kw or "기타"
+
+    if root_cat == "인허가 서류":
+        comb = f"{nm_c}{db_title_c}"
+        if "사업자등록" in comb:
+            return "사업자등록"
+        if "공장등록" in comb:
+            return "공장등록"
+        if "건축물대장" in comb:
+            return "건축물대장"
+        if "지하수" in comb:
+            return "지하수개발허가"
+        if "화장품" in comb:
+            return "화장품책임판매"
+        if "집단급식소" in comb:
+            return "집단급식소"
+        if "방문판매" in comb:
+            return "방문판매업"
+        if "통신판매" in comb:
+            return "통신판매업"
+        if "건강기능식품" in comb:
+            return "건강기능식품영업"
+        if "우유류판매" in comb or ("축산물" in comb and "유통전문" in comb) or "축산물판매" in comb:
+            return "축산물판매업"
+        if "식품소분" in comb or ("유통전문" in comb and "축산물" not in comb):
+            return "식품소분업"
+        if "수입식품" in comb:
+            return "수입식품영업"
+        if "집유업" in comb:
+            return "집유업"
+        if "축산물가공" in comb or "유가공업" in comb:
+            return "축산물가공업"
+        if "식품제조가공" in comb:
+            return "식품제조가공업"
+        return db_kw if db_kw in MASTER_DOC_REQUIREMENTS else "기타"
+
+    if root_cat in ("수질검사", "물탱크청소"):
+        if any(ax in nm_raw for ax in ["청소사진", "청소 사진", "사업소 서식", "사업본부서식", "간이수질", "청소 기준", "신고증"]):
+            return "기타"
+        if root_cat == "물탱크청소" or "저수조" in nm_c or "물탱크" in nm_c:
+            return "저수조청소"
+        if "노로" in nm_c:
+            return "수질검사_노로"
+        if any(w in f"{nm_c}{fp_c}{db_title_c}" for w in ["먹는물", "상수도", "수돗물"]):
+            return "수질검사_먹는물"
+        return "수질검사_지하수"
+
+    if root_cat == "PL보험가입증명서":
+        return "책임보험"
+
+    if root_cat == "모의회수":
+        return "모의회수"
+
+    if root_cat == "교육수료증":
+        if "보건증" in nm_c or db_kw.startswith("보건증_"):
+            return db_kw if db_kw.startswith("보건증_") else f"보건증_{nm_raw[:12]}"
+        norm_k, _, _ = normalize_education_key(nm_raw, (db_row or {}).get("문서_실제제목", ""), (db_row or {}).get("분류근거", ""))
+        if norm_k:
+            return norm_k
+        return db_kw if db_kw.startswith(("법정위생교육_", "HACCP")) else "일반수료증"
+
+    return db_kw or "기타"
+
+
 def extract_leading_num(filename: str) -> int:
     m = re.match(r'^\s*(\d+)[.\s)_]', str(filename or ""))
     return int(m.group(1)) if m else 999
 
 
 def infer_general_doc_slot(f: Dict[str, Any]) -> str:
-    """동일 기준서·규정·성적서의 신버전과 구버전을 하나의 계보(Slot)로 자동 묶어주는 범용 슬롯 키"""
+    """동일 기준서·규정·인증서의 신버전과 구버전을 하나의 계보(Slot)로 묶어 항상 최신 버전만 대표 노출"""
     nm = str(f.get("name", "")).strip()
     fp = str(f.get("folder_path", "")).strip()
+    root_cat = str(f.get("root_cat") or (fp.split(">")[0].strip() if fp else "")).strip()
+    kw = str(f.get("kw", "")).strip()
+
     m_ys = re.search(r'(YS-[가-힣A-Za-z]+-[MPI]-\d+)', nm, re.IGNORECASE)
     if m_ys:
         return f"FSSC::{m_ys.group(1).upper()}"
 
-    if fp.startswith("선행요건"):
+    if root_cat == "선행요건" or fp.startswith("선행요건"):
         lead = extract_leading_num(nm)
-        base = re.sub(r'^\d+\.\s*\([^)]*\)\s*|\([^)]*\)|_.*|-.*|\.pdf$', '', nm, flags=re.IGNORECASE).replace(" ", "")
-        return f"PRP::{lead}::{base[:10]}"
+        if lead != 999:
+            return f"PRP::{lead:02d}"
+        base = re.sub(r'\([^)]*\)|_.*|-.*|\.pdf$', '', nm, flags=re.IGNORECASE).replace(" ", "")
+        return f"PRP::{base[:12]}"
 
-    if fp.startswith("기준서"):
+    if root_cat == "기준서" or fp.startswith("기준서"):
         parts = [p.strip() for p in fp.split(">")]
         prod = parts[1] if len(parts) >= 2 else "일반"
         lead = extract_leading_num(nm)
         if lead != 999:
-            return f"HACCP::{prod}::{lead}"
+            return f"HACCP::{prod}::{lead:02d}"
         clean_b = re.sub(r'\([^)]*\)|_.*|\.pdf$|\.xlsx$', '', nm, flags=re.IGNORECASE).replace(" ", "")
         return f"HACCP::{prod}::{clean_b[:14]}"
 
+    if root_cat == "인증서":
+        is_eng = ("영문" in nm or "영문인증서" in fp or "_EN" in nm.upper() or "英文" in nm)
+        sfx = "_EN" if is_eng else "_KR"
+        if kw == "HACCP_환자식":
+            nm_c = _clean_match_str(nm)
+            sub_p = "당뇨" if "당뇨" in nm_c else ("암환자" if "암환자" in nm_c else "일반환자")
+            return f"CERT::HACCP_환자식_{sub_p}{sfx}"
+        if kw and kw not in ("기타", "매뉴얼"):
+            return f"CERT::{kw}{sfx}"
+
+    if root_cat == "인허가 서류":
+        if kw == "사업자등록":
+            return "LIC::사업자_생활건강" if "생활건강" in nm.replace(" ", "") else "LIC::사업자_연세유업"
+        if kw == "축산물판매업":
+            return "LIC::우유류판매업" if "우유류판매" in nm.replace(" ", "") else "LIC::축산물유통전문"
+        if kw and kw not in ("기타", "매뉴얼"):
+            return f"LIC::{kw}"
+
     base_clean = re.sub(r'\([^)]*\)|20[12]\d[.\-/]?\d{0,2}[.\-/]?\d{0,2}|_rev\d+|_v\d+|\.pdf$|\.xlsx$', '', nm, flags=re.IGNORECASE)
     base_clean = re.sub(r'[_\-\s]+', '', base_clean).lower()
-    return f"{fp.split('>')[0].strip()}::{base_clean[:20] or nm}"
+    return f"{root_cat}::{base_clean[:22] or nm}"
 
 
 def group_latest_with_history(files: List[Dict[str, Any]], slot_fn: Callable[[Dict[str, Any]], str]) -> List[Dict[str, Any]]:
-    """구버전 파일을 삭제하지 않고 보존한 채, 최신본을 대표 항목으로 세우고 구버전들을 history_versions에 연도순 첨부"""
+    """구버전 파일을 보존한 채, 파일명 날짜·시트 발급일·개정번호·드라이브 수정일을 종합해 최신본을 대표로 선별"""
     grouped: Dict[str, List[Tuple[Tuple[int, int, int, int, str], Dict[str, Any]]]] = {}
     for f in files:
         slot = str(slot_fn(f))
-        dt_t = parse_doc_date_tuple(f.get("name", ""), f.get("createdTime", ""))
+        dt_t = parse_doc_date_tuple(
+            f.get("name", ""),
+            f.get("issue_date", ""),
+            f.get("modifiedTime") or f.get("createdTime", ""),
+        )
         rev_n = parse_rev_number(f.get("name", ""), f.get("rev", ""))
-        created_s = str(f.get("createdTime", ""))
-        score = (dt_t[0], dt_t[1], dt_t[2], rev_n, created_s)
+        mod_s = str(f.get("modifiedTime") or f.get("createdTime", ""))
+        score = (dt_t[0], dt_t[1], dt_t[2], rev_n, mod_s)
         f_copy = dict(f)
         f_copy["doc_date"] = format_iso_from_tuple(dt_t)
         grouped.setdefault(slot, []).append((score, f_copy))
@@ -620,7 +805,7 @@ def group_latest_with_history(files: List[Dict[str, Any]], slot_fn: Callable[[Di
                 "id": ver_doc["id"],
                 "name": ver_doc["name"],
                 "doc_date": ver_doc.get("doc_date", "일자 미기재"),
-                "createdTime": str(ver_doc.get("createdTime", ""))[:10],
+                "createdTime": str(ver_doc.get("modifiedTime") or ver_doc.get("createdTime", ""))[:10],
                 "webViewLink": ver_doc.get("webViewLink", f"https://drive.google.com/file/d/{ver_doc['id']}/view"),
                 "mimeType": ver_doc.get("mimeType", "application/pdf"),
                 "folder_path": ver_doc.get("folder_path", ""),
@@ -636,67 +821,34 @@ def group_latest_with_history(files: List[Dict[str, Any]], slot_fn: Callable[[Di
 
 def sort_by_priority_patterns(files: List[Dict[str, Any]], patterns: List[Any]) -> List[Dict[str, Any]]:
     def rank_key(f: Dict[str, Any]):
-        nm = f"{f.get('kw', '')} {f.get('name', '')} {f.get('rtitle', '')}".replace(" ", "").lower()
-        dt_neg = tuple(-x for x in parse_doc_date_tuple(f.get("name", ""), f.get("createdTime", "")))
+        nm = _clean_match_str(f"{f.get('kw', '')} {f.get('name', '')} {f.get('rtitle', '')}")
+        dt_neg = tuple(-x for x in parse_doc_date_tuple(f.get("name", ""), f.get("issue_date", ""), f.get("modifiedTime") or f.get("createdTime", "")))
         for idx, pat in enumerate(patterns):
             if isinstance(pat, tuple):
                 inc, exc = pat
-                if inc.replace(" ", "").lower() in nm and not any(e.replace(" ", "").lower() in nm for e in exc):
+                if _clean_match_str(inc) in nm and not any(_clean_match_str(e) in nm for e in exc):
                     return (idx, dt_neg)
             else:
-                if str(pat).replace(" ", "").lower() in nm:
+                if _clean_match_str(str(pat)) in nm:
                     return (idx, dt_neg)
         return (999, dt_neg)
     return sorted(files, key=rank_key)
 
 
 def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
-    """기존 13종 심사 카테고리별 세부 분류 탭 + 각 문서별 구버전 이력(history_versions) 자동 보존"""
+    """실제 드라이브 실물 + 정규화 키워드를 기반으로 20개 버튼별 세부 분류 탭 및 최신본 정렬"""
     if category_key == "인허가":
-        def lic_slot(f):
-            nm = f["name"].replace(" ", "")
-            kw = str(f.get("kw", ""))
-            if "사업자등록" in nm or kw == "사업자등록":
-                return "사업자_생활건강" if "생활건강" in nm else "사업자_연세유업"
-            if "공장등록" in nm or kw == "공장등록":
-                return "공장등록"
-            if "건축물대장" in nm or kw == "건축물대장":
-                return "건축물대장"
-            if "가설건축물" in nm or kw.startswith("가설건축물"):
-                m_dong = re.search(r'\(([^)]*동)\)', nm)
-                return f"가설_{m_dong.group(1)}" if m_dong else f"가설_{nm[:16]}"
-            if "우유류판매" in nm:
-                return "우유류판매업"
-            if "유통전문" in nm and "축산물" in nm:
-                return "축산물유통전문판매업"
-            for k_cand, markers in [
-                ("축산물가공업", ["축산물가공업", "유가공업"]),
-                ("집유업", ["집유업"]),
-                ("식품제조가공업", ["식품제조가공업"]),
-                ("수입식품영업", ["수입식품"]),
-                ("식품소분업", ["식품소분"]),
-                ("건강기능식품영업", ["건강기능식품"]),
-                ("지하수개발허가", ["지하수개발", "지하수이용"]),
-                ("통신판매업", ["통신판매"]),
-                ("방문판매업", ["방문판매"]),
-                ("집단급식소", ["집단급식소"]),
-                ("화장품책임판매", ["화장품책임판매"]),
-            ]:
-                if kw == k_cand or any(mk in nm for mk in markers):
-                    return k_cand
-            return kw or nm[:18]
-
-        deduped = group_latest_with_history(files, lic_slot)
+        deduped = group_latest_with_history(files, infer_general_doc_slot)
         t_biz, t_dairy, t_food, t_bldg, t_etc = [], [], [], [], []
         for f in deduped:
-            sl = lic_slot(f)
-            if sl in ("사업자_연세유업", "사업자_생활건강", "공장등록"):
+            kw = str(f.get("kw", ""))
+            if kw in ("사업자등록", "공장등록"):
                 t_biz.append(f)
-            elif sl in ("축산물가공업", "집유업", "우유류판매업", "축산물유통전문판매업", "축산물판매업"):
+            elif kw in ("축산물가공업", "집유업", "축산물판매업"):
                 t_dairy.append(f)
-            elif sl in ("식품제조가공업", "수입식품영업", "식품소분업", "건강기능식품영업"):
+            elif kw in ("식품제조가공업", "수입식품영업", "식품소분업", "건강기능식품영업"):
                 t_food.append(f)
-            elif sl == "건축물대장" or sl.startswith("가설_"):
+            elif kw == "건축물대장" or kw.startswith("가설건축물"):
                 t_bldg.append(f)
             else:
                 t_etc.append(f)
@@ -709,47 +861,38 @@ def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> 
         }
 
     elif category_key == "인증서":
-        def cert_slot(f):
-            kw = str(f.get("kw", ""))
-            nm = f["name"].upper()
-            if kw and kw not in ("매뉴얼", "기타"):
-                return kw
-            if "CHINA" in nm or "延世" in nm or "主证" in nm:
-                return "CHINA_HACCP"
-            if "FSSC" in nm:
-                return "FSSC22000"
-            if "FFR" in nm:
-                return "FDA_FFR"
-            if "FCE" in nm:
-                return "FDA_FCE"
-            for sub_k in ["유가공", "가공두유", "원액두유", "과채주스", "과채음료", "혼합음료", "유산균음료", "커피", "액상차", "환자", "균형영양"]:
-                if sub_k in f["name"]:
-                    return f"HACCP_{sub_k}"
-            return re.sub(r'\(.*?\)', '', f["name"]).strip()
-
-        deduped = group_latest_with_history(files, cert_slot)
-        t_main_haccp, t_bev_haccp, t_fssc, t_global = [], [], [], []
+        valid_certs = [f for f in files if f.get("kw") not in ("K-MILK", "무항생제", "유기가공식품", "기타")]
+        deduped = group_latest_with_history(valid_certs, infer_general_doc_slot)
+        t_main_haccp, t_bev_haccp, t_eng_haccp, t_fssc, t_global = [], [], [], [], []
         for f in deduped:
-            sl = cert_slot(f)
-            if sl == "FSSC22000":
+            kw = str(f.get("kw", ""))
+            nm = f.get("name", "")
+            fp = f.get("folder_path", "")
+            is_eng_domestic = kw.startswith("HACCP_") and ("영문" in nm or "영문인증서" in fp)
+            if kw == "FSSC22000":
                 t_fssc.append(f)
-            elif sl in ("CHINA_HACCP", "FDA_FFR", "FDA_FCE"):
+            elif kw in ("CHINA_HACCP", "FDA_FFR", "FDA_FCE"):
                 t_global.append(f)
-            elif any(k in f"{sl} {f['name']}" for k in ["유가공", "우유", "가공두유", "원액두유"]):
+            elif is_eng_domestic:
+                t_eng_haccp.append(f)
+            elif kw in ("HACCP_유가공업", "HACCP_가공두유", "HACCP_원액두유"):
                 t_main_haccp.append(f)
             else:
                 t_bev_haccp.append(f)
-        return {
+        out_tabs = {
             "🥇 식약처 HACCP (유제품·두유)": sort_by_priority_patterns(t_main_haccp, ["유가공", "가공두유", "원액두유"]),
-            "🥤 식약처 HACCP (음료·환자식)": sort_by_priority_patterns(t_bev_haccp, ["과채주스", "과채음료", "혼합음료", "유산균음료", "커피", "액상차", "환자"]),
+            "🥤 식약처 HACCP (음료·환자식)": sort_by_priority_patterns(t_bev_haccp, ["과채주스", "과채음료", "혼합음료", "유산균음료", "커피", "액상차", "일반환자", "당뇨", "암환자", "환자"]),
             "🌐 FSSC 22000 인증서": t_fssc,
-            "🚢 해외 인증·등록 (China·FDA)": sort_by_priority_patterns(t_global, ["CHINA", "延世", "FFR", "FCE"]),
+            "🚢 해외 인증·등록 (China·FDA)": sort_by_priority_patterns(t_global, ["主证中文", "主证英文", "CHINA", "延世", "FFR", "FCE"]),
         }
+        if t_eng_haccp:
+            out_tabs["🔤 국내 HACCP (영문본)"] = sort_by_priority_patterns(t_eng_haccp, ["유가공", "가공두유", "원액두유", "과채주스", "과채음료", "혼합음료", "유산균음료", "커피", "액상차", "환자"])
+        return out_tabs
 
     elif category_key == "특수 인증":
-        t1 = [f for f in files if f.get("kw") == "K-MILK" or "MILK" in f["name"].upper() or "국산우유" in f["name"]]
-        t2 = [f for f in files if f.get("kw") == "무항생제" or "무항생제" in f["name"]]
-        t3 = [f for f in files if f.get("kw") == "유기가공식품" or "유기" in f["name"]]
+        t1 = [f for f in files if f.get("kw") == "K-MILK"]
+        t2 = [f for f in files if f.get("kw") == "무항생제"]
+        t3 = [f for f in files if f.get("kw") == "유기가공식품"]
         return {
             "🥛 K-MILK 인증서": group_latest_with_history(t1, lambda _: "KMILK"),
             "🌿 무항생제 인증서": group_latest_with_history(t2, lambda _: "무항생제"),
@@ -782,13 +925,12 @@ def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> 
         }
 
     elif category_key == "기준서":
-        prp_keywords = ["작업장기준서", "제조시설", "위생관리기준서", "이물관리기준서", "장갑관리", "냉장냉동", "해동관리", "검사관리", "알러겐", "보관 및 운반", "용수관리", "제품회수", "문서관리기준서"]
         deduped = group_latest_with_history(files, infer_general_doc_slot)
         t_prp, t_dairy_h, t_soy_h = [], [], []
         for f in deduped:
             fp = str(f.get("folder_path", ""))
             nm = f["name"]
-            if "선행요건" in fp or any(pk in nm for pk in prp_keywords):
+            if fp.startswith("선행요건"):
                 t_prp.append(f)
             elif any(dk in f"{fp} {nm}" for dk in ["우유", "멸균유", "발효유", "집유장"]):
                 t_dairy_h.append(f)
@@ -825,19 +967,10 @@ def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> 
         }
 
     elif category_key == "수질검사":
-        t_tap, t_gw, t_noro, t_tank = [], [], [], []
-        for f in files:
-            comb = f"{f['name']} {f.get('folder_path', '')} {f.get('kw', '')}"
-            if any(aux in comb for aux in ["청소사진", "청소 사진", "사업소 서식", "사업본부서식", "간이수질", "청소 기준", "신고증"]):
-                continue
-            if "노로" in comb:
-                t_noro.append(f)
-            elif any(x in comb for x in ["저수조", "물탱크"]):
-                t_tank.append(f)
-            elif any(x in comb for x in ["먹는물", "상수도", "수돗물"]):
-                t_tap.append(f)
-            else:
-                t_gw.append(f)
+        t_tap = [f for f in files if f.get("kw") == "수질검사_먹는물"]
+        t_gw = [f for f in files if f.get("kw") == "수질검사_지하수"]
+        t_noro = [f for f in files if f.get("kw") == "수질검사_노로"]
+        t_tank = [f for f in files if f.get("kw") == "저수조청소"]
         return {
             "🚰 먹는물(상수도) 수질검사": group_latest_with_history(t_tap, lambda _: "먹는물"),
             "💧 지하수 수질검사 (최신)": group_latest_with_history(t_gw, lambda _: "지하수"),
@@ -848,7 +981,7 @@ def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> 
     elif category_key == "방제 레포트":
         t_map = [f for f in files if any(x in f["name"] for x in ["도면", "배치도"])]
         t_con = [f for f in files if "계약서" in f["name"]]
-        t_ven = [f for f in files if any(x in f["name"] for x in ["인허가", "보험", "삼양"])]
+        t_ven = [f for f in files if any(x in f["name"] for x in ["인허가", "보험", "삼양"]) and f not in t_con]
         t_hc = [f for f in files if "보건증" in f["name"]]
         return {
             "🗺️ 방역 도면·배치도": group_latest_with_history(t_map, lambda _: "방역도면"),
@@ -860,30 +993,24 @@ def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> 
     elif category_key == "보건증/교육":
         t_dairy_edu, t_food_edu, t_haccp, t_hc = [], [], [], []
         for f in files:
-            if is_pest_vendor_doc(f, f.get("folder_path", "")):
-                continue
-            norm_k, _, _ = normalize_education_key(f["name"], f.get("rtitle", ""), f.get("reason", ""))
-            if "보건증" in f["name"] or str(f.get("kw", "")).startswith("보건증"):
+            kw = str(f.get("kw", ""))
+            if kw.startswith("보건증"):
                 t_hc.append(f)
-            elif norm_k in ("HACCP정기교육", "HACCP팀장및경영자교육"):
+            elif kw in ("HACCP정기교육", "HACCP팀장및경영자교육"):
                 t_haccp.append(f)
-            elif norm_k in ("법정위생교육_축산물가공업", "법정위생교육_집유업", "법정위생교육_우유류판매업", "법정위생교육_책임수의사"):
-                f = dict(f)
-                f["_norm_edu"] = norm_k
+            elif kw in ("법정위생교육_축산물가공업", "법정위생교육_집유업", "법정위생교육_우유류판매업", "법정위생교육_책임수의사"):
                 t_dairy_edu.append(f)
-            elif norm_k and norm_k.startswith("법정위생교육_"):
-                f = dict(f)
-                f["_norm_edu"] = norm_k
+            elif kw.startswith("법정위생교육_"):
                 t_food_edu.append(f)
         return {
-            "🥛 유제품·축산·수의사 법정교육": sort_by_priority_patterns(group_latest_with_history(t_dairy_edu, lambda x: x.get("_norm_edu", x["name"])), ["축산물가공업", "유가공업", "집유업", "우유류판매", "수의사"]),
-            "🍱 식품·건기식·기타 법정교육": sort_by_priority_patterns(group_latest_with_history(t_food_edu, lambda x: x.get("_norm_edu", x["name"])), ["식품제조가공업", "수입식품", "유통전문", "일반판매", "건기식", "집단급식소", "화장품"]),
-            "🛡️ HACCP 정기·팀장·경영자 교육": sort_by_priority_patterns(group_latest_with_history(t_haccp, lambda x: "정기" if "정기" in x["name"] else x["name"]), ["정기", "팀장", "경영자"]),
+            "🥛 유제품·축산·수의사 법정교육": sort_by_priority_patterns(group_latest_with_history(t_dairy_edu, lambda x: x.get("kw", x["name"])), ["축산물가공업", "유가공업", "집유업", "우유류판매", "수의사"]),
+            "🍱 식품·건기식·기타 법정교육": sort_by_priority_patterns(group_latest_with_history(t_food_edu, lambda x: x.get("kw", x["name"])), ["식품제조가공업", "수입식품", "유통전문", "일반판매", "건기식", "집단급식소", "화장품"]),
+            "🛡️ HACCP 정기·팀장·경영자 교육": sort_by_priority_patterns(group_latest_with_history(t_haccp, lambda x: "정기" if x.get("kw") == "HACCP정기교육" else x["name"]), ["정기", "팀장", "경영자"]),
             "🪪 자사 종사자 보건증": group_latest_with_history(t_hc, lambda x: x["name"]),
         }
 
     elif category_key == "설비이력":
-        t_hist = [f for f in files if "설비이력" in str(f.get("folder_path", ""))]
+        t_hist = [f for f in files if str(f.get("folder_path", "")).startswith("설비이력")]
         t_std = [f for f in files if f not in t_hist]
         return {
             "🔧 설비 유지보수 이력 문서": group_latest_with_history(t_hist, infer_general_doc_slot),
@@ -900,11 +1027,13 @@ def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> 
 
     return {f"📄 {category_key} 최신 증빙": group_latest_with_history(files, infer_general_doc_slot)}
 
-
 # ==============================================================================
-# 4. Google Drive 폴더 트리 자동 탐색 · 파일 업로드 · Resumable 직전송 · PDF 추출
+# 4. Google Drive 실물 폴더 스캔 · 마스터 시트(DB) 양방향 결합(Reconciliation) · 업로드
 # ==============================================================================
-def _drive_list_query(q_str: str, fields: str = "nextPageToken, files(id, name, mimeType, webViewLink, createdTime, parents, size)") -> List[Dict[str, Any]]:
+def _drive_list_query(
+    q_str: str,
+    fields: str = "nextPageToken, files(id, name, mimeType, webViewLink, createdTime, modifiedTime, parents, size)",
+) -> List[Dict[str, Any]]:
     token = get_drive_bearer_token()
     headers = {"Authorization": f"Bearer {token}"}
     out: List[Dict[str, Any]] = []
@@ -919,7 +1048,7 @@ def _drive_list_query(q_str: str, fields: str = "nextPageToken, files(id, name, 
         }
         if page_token:
             params["pageToken"] = page_token
-        r = requests.get("https://www.googleapis.com/drive/v3/files", headers=headers, params=params, timeout=20)
+        r = requests.get("[https://www.googleapis.com/drive/v3/files](https://www.googleapis.com/drive/v3/files)", headers=headers, params=params, timeout=20)
         if r.status_code != 200:
             break
         rj = r.json() or {}
@@ -931,7 +1060,7 @@ def _drive_list_query(q_str: str, fields: str = "nextPageToken, files(id, name, 
 
 
 def resolve_category_root_folders(force: bool = False) -> Dict[str, str]:
-    """최상위 DRIVE_FOLDER_ID 아래의 하위 폴더 및 드라이브 전체 폴더명으로 15대 보관함 폴더 ID를 동적 매핑"""
+    """최상위 DRIVE_FOLDER_ID(URL 형식 자동 정제 포함) 산하 15대 보관함 폴더를 정확히 매핑"""
     now_ts = time.time()
     if not force and _MEM_CACHE["folder_roots"] and (now_ts - _MEM_CACHE["folder_roots_ts"] < 1800.0):
         return _MEM_CACHE["folder_roots"]
@@ -944,7 +1073,7 @@ def resolve_category_root_folders(force: bool = False) -> Dict[str, str]:
         except Exception:
             pass
 
-    top_root = os.environ.get("DRIVE_FOLDER_ID", "").strip()
+    top_root = get_drive_root_folder_id()
     child_folders: List[Dict[str, Any]] = []
     if top_root:
         child_folders.extend(_drive_list_query(
@@ -956,25 +1085,32 @@ def resolve_category_root_folders(force: bool = False) -> Dict[str, str]:
         ckey = cat["key"]
         if ckey in mapping:
             continue
-        hint = cat["folder_hint"].replace(" ", "").lower()
-        hit = next((f for f in child_folders if f.get("name", "").replace(" ", "").lower() == hint), None)
+        hint = _clean_match_str(cat["folder_hint"])
+        hit = next((f for f in child_folders if _clean_match_str(f.get("name", "")) == hint), None)
         if not hit:
-            hit = next((f for f in child_folders if hint in f.get("name", "").replace(" ", "").lower()), None)
+            hit = next((f for f in child_folders if hint in _clean_match_str(f.get("name", ""))), None)
         if hit:
             mapping[ckey] = hit["id"]
 
     missing_cats = [c for c in ARCHIVE_CATEGORIES if c["key"] not in mapping]
     if missing_cats:
-        or_clauses = " or ".join([f"name contains '{c['folder_hint'].split('_')[0]}'" for c in missing_cats])
+        search_tokens = set()
+        for c in missing_cats:
+            fh = c["folder_hint"].split("_")[0].strip()
+            search_tokens.add("FSSC" if "FSSC" in fh.upper() else fh)
+        or_clauses = " or ".join([f"name contains '{tk}'" for tk in search_tokens if tk])
         found_global = _drive_list_query(
             f"({or_clauses}) and mimeType='application/vnd.google-apps.folder' and trashed=false",
             fields="nextPageToken, files(id, name, parents)",
         )
+        fssc_ids = {f["id"] for f in found_global if "fssc" in _clean_match_str(f.get("name", ""))}
         for cat in missing_cats:
             ckey = cat["key"]
-            hint = cat["folder_hint"].replace(" ", "").lower()
-            exact = [f for f in found_global if f.get("name", "").replace(" ", "").lower() == hint]
-            partial = [f for f in found_global if hint in f.get("name", "").replace(" ", "").lower()]
+            hint = _clean_match_str(cat["folder_hint"])
+            exact = [f for f in found_global if _clean_match_str(f.get("name", "")) == hint]
+            if ckey == "기준서":
+                exact = [f for f in exact if not any(p in fssc_ids for p in (f.get("parents") or []))] or exact
+            partial = [f for f in found_global if hint in _clean_match_str(f.get("name", ""))]
             candidates = exact or partial
             if top_root:
                 in_root = [f for f in candidates if top_root in (f.get("parents") or [])]
@@ -988,8 +1124,21 @@ def resolve_category_root_folders(force: bool = False) -> Dict[str, str]:
     return mapping
 
 
+def load_auto_db_records(force: bool = False) -> List[Dict[str, str]]:
+    now_ts = time.time()
+    if not force and _MEM_CACHE["auto_db"] is not None and (now_ts - _MEM_CACHE["auto_db_ts"] < 300.0):
+        return _MEM_CACHE["auto_db"]
+    sh = open_master_spreadsheet()
+    tabs = ensure_master_tabs(sh)
+    raw = api_call_with_retry(tabs["db"].get_all_values)
+    recs = rows_to_records(raw)
+    _MEM_CACHE["auto_db"] = recs
+    _MEM_CACHE["auto_db_ts"] = now_ts
+    return recs
+
+
 def load_entire_drive_workspace(force: bool = False) -> Tuple[List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]], Dict[str, str]]:
-    """15대 보관함 전체의 하위 폴더 트리와 파일 목록을 고속 일괄 스캔하여 메모리에 캐싱"""
+    """15대 보관함 실물 파일을 스캔하고 마스터 시트(DB) 메타데이터를 결합하며 유령 행 배제 및 오분류 키워드를 자동 교정"""
     now_ts = time.time()
     if (
         not force
@@ -999,6 +1148,13 @@ def load_entire_drive_workspace(force: bool = False) -> Tuple[List[Dict[str, Any
         return _MEM_CACHE["tree_files"], _MEM_CACHE["tree_subfolders"], _MEM_CACHE["tree_map"]
 
     roots = resolve_category_root_folders(force=force)
+    auto_db = load_auto_db_records(force=force)
+    db_by_fid: Dict[str, Dict[str, str]] = {}
+    for r in auto_db:
+        fid_r = str(r.get("파일 ID", "")).strip()
+        if fid_r:
+            db_by_fid[fid_r] = r
+
     folder_path_map: Dict[str, str] = {}
     folder_cat_map: Dict[str, str] = {}
     subfolders_by_cat: Dict[str, List[Dict[str, Any]]] = {}
@@ -1072,19 +1228,37 @@ def load_entire_drive_workspace(force: bool = False) -> Tuple[List[Dict[str, Any
             p_hit = next((p for p in (f.get("parents") or []) if p in folder_path_map), "")
             f_path = folder_path_map.get(p_hit, "문서 보관함")
             c_key = folder_cat_map.get(p_hit, "")
-            dt_t = parse_doc_date_tuple(nm, f.get("createdTime", ""))
-            all_files.append({
+
+            db_r = db_by_fid.get(fid, {})
+            base_obj = {
                 "id": fid,
                 "name": nm,
                 "mimeType": f.get("mimeType", "application/pdf"),
-                "webViewLink": f.get("webViewLink", f"https://drive.google.com/file/d/{fid}/view"),
+                "webViewLink": f.get("webViewLink", f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){fid}/view"),
                 "createdTime": f.get("createdTime", ""),
+                "modifiedTime": f.get("modifiedTime") or f.get("createdTime", ""),
                 "size": int(f.get("size") or 0),
                 "parents": f.get("parents") or [],
                 "folder_path": f_path,
                 "root_cat": c_key,
+            }
+            canon_kw = infer_canonical_keyword(base_obj, db_r)
+            iss_str = str(db_r.get("발급일", "")).strip()
+            exp_str = str(db_r.get("만료일", "")).strip()
+            rev_str = str(db_r.get("개정번호", "")).strip()
+            dt_t = parse_doc_date_tuple(nm, iss_str, base_obj["modifiedTime"])
+
+            base_obj.update({
+                "kw": canon_kw,
+                "rtitle": str(db_r.get("문서_실제제목", "")).strip() or nm,
+                "reason": str(db_r.get("분류근거", "")).strip(),
+                "issue_date": iss_str,
+                "expire_date": exp_str,
+                "rev": rev_str,
                 "doc_date": format_iso_from_tuple(dt_t),
+                "in_master_db": bool(db_r),
             })
+            all_files.append(base_obj)
 
     _MEM_CACHE["tree_files"] = all_files
     _MEM_CACHE["tree_subfolders"] = subfolders_by_cat
@@ -1093,17 +1267,56 @@ def load_entire_drive_workspace(force: bool = False) -> Tuple[List[Dict[str, Any
     return all_files, subfolders_by_cat, folder_path_map
 
 
-def load_auto_db_records(force: bool = False) -> List[Dict[str, str]]:
-    now_ts = time.time()
-    if not force and _MEM_CACHE["auto_db"] is not None and (now_ts - _MEM_CACHE["auto_db_ts"] < 300.0):
-        return _MEM_CACHE["auto_db"]
-    sh = open_master_spreadsheet()
-    tabs = ensure_master_tabs(sh)
-    raw = api_call_with_retry(tabs["db"].get_all_values)
-    recs = rows_to_records(raw)
-    _MEM_CACHE["auto_db"] = recs
-    _MEM_CACHE["auto_db_ts"] = now_ts
-    return recs
+def reconcile_and_clean_master_db_sheet() -> Dict[str, int]:
+    """마스터 시트 [DB] 탭에서 삭제된 유령 파일 행 제거, 중복 압축, 오분류 키워드 일괄 교정"""
+    all_files, _, _ = load_entire_drive_workspace(force=True)
+    live_by_id = {f["id"]: f for f in all_files}
+
+    with _SHEET_LOCK:
+        sh = open_master_spreadsheet()
+        tabs = ensure_master_tabs(sh)
+        raw_db = api_call_with_retry(tabs["db"].get_all_values)
+        recs = rows_to_records(raw_db)
+
+        kept_by_fid: Dict[str, Dict[str, str]] = {}
+        removed_orphans = 0
+        fixed_keywords = 0
+
+        for r in recs:
+            fid = str(r.get("파일 ID", "")).strip()
+            if not fid or fid not in live_by_id:
+                removed_orphans += 1
+                continue
+            live_f = live_by_id[fid]
+            canon_kw = live_f["kw"]
+            old_kw = str(r.get("키워드", "")).strip()
+            if canon_kw and canon_kw != old_kw:
+                r["키워드"] = canon_kw
+                cyc = MASTER_DOC_REQUIREMENTS.get(canon_kw, {}).get("주기", 0)
+                if canon_kw.startswith("법정위생교육_") or canon_kw == "HACCP정기교육":
+                    cyc = 12
+                r["주기(개월)"] = str(cyc)
+                fixed_keywords += 1
+            r["파일명"] = live_f["name"]
+            r["뷰어 링크"] = live_f["webViewLink"]
+            kept_by_fid[fid] = r
+
+        clean_list = list(kept_by_fid.values())
+        pad_rows = max(0, len(raw_db) - (len(clean_list) + 1))
+        matrix = (
+            [DB_COLS]
+            + [[row.get(c, "") for c in DB_COLS] for row in clean_list]
+            + [[""] * len(DB_COLS) for _ in range(pad_rows)]
+        )
+        safe_ws_update(tabs["db"], matrix)
+
+    invalidate_doc_caches(clear_index=False)
+    return {
+        "live_drive_files": len(all_files),
+        "kept_db_rows": len(clean_list),
+        "removed_orphan_rows": removed_orphans,
+        "fixed_keyword_rows": fixed_keywords,
+    }
 
 
 def create_drive_subfolder_api(parent_id: str, folder_name: str) -> Dict[str, str]:
@@ -1114,7 +1327,7 @@ def create_drive_subfolder_api(parent_id: str, folder_name: str) -> Dict[str, st
         "parents": [parent_id],
     }
     r = requests.post(
-        "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name",
+        "[https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name](https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name)",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         json=meta,
         timeout=15,
@@ -1129,7 +1342,7 @@ def upload_bytes_to_drive(raw_bytes: bytes, mime_type: str, file_name: str, fold
     token = get_drive_bearer_token()
     if existing_file_id:
         resp = requests.patch(
-            f"https://www.googleapis.com/upload/drive/v3/files/{existing_file_id}?uploadType=media&supportsAllDrives=true&fields=id,webViewLink",
+            f"[https://www.googleapis.com/upload/drive/v3/files/](https://www.googleapis.com/upload/drive/v3/files/){existing_file_id}?uploadType=media&supportsAllDrives=true&fields=id,webViewLink",
             headers={"Authorization": f"Bearer {token}", "Content-Type": mime_type or "application/octet-stream"},
             data=raw_bytes,
             timeout=30,
@@ -1147,7 +1360,7 @@ def upload_bytes_to_drive(raw_bytes: bytes, mime_type: str, file_name: str, fold
             f"Content-Type: {mime_type or 'application/octet-stream'}\r\n\r\n"
         ).encode("utf-8") + raw_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
         resp = requests.post(
-            "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink",
+            "[https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink](https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,webViewLink)",
             headers={"Authorization": f"Bearer {token}", "Content-Type": f"multipart/related; boundary={boundary}"},
             data=body,
             timeout=30,
@@ -1159,7 +1372,7 @@ def upload_bytes_to_drive(raw_bytes: bytes, mime_type: str, file_name: str, fold
     fid = str(rj.get("id") or existing_file_id).strip()
     return {
         "file_id": fid,
-        "view_url": str(rj.get("webViewLink") or f"https://drive.google.com/file/d/{fid}/view"),
+        "view_url": str(rj.get("webViewLink") or f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){fid}/view"),
     }
 
 
@@ -1179,7 +1392,7 @@ def create_drive_resumable_session(file_name: str, mime_type: str, folder_id: st
         headers["Origin"] = origin_url.rstrip("/")
 
     resp = requests.post(
-        "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,webViewLink",
+        "[https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,webViewLink](https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,webViewLink)",
         headers=headers,
         json=meta,
         timeout=15,
@@ -1197,7 +1410,7 @@ def download_drive_file_bytes(file_id: str, max_bytes: int = 46 * 1024 * 1024) -
         return None, ""
     token = get_drive_bearer_token()
     with requests.get(
-        f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media&supportsAllDrives=true",
+        f"[https://www.googleapis.com/drive/v3/files/](https://www.googleapis.com/drive/v3/files/){file_id}?alt=media&supportsAllDrives=true",
         headers={"Authorization": f"Bearer {token}"},
         stream=True,
         timeout=30,
@@ -1236,14 +1449,7 @@ def extract_pdf_pages_text_from_bytes(raw_bytes: bytes) -> List[str]:
 
 # ==============================================================================
 # 5. 영구 텍스트 인덱스 (마스터 구글 시트 [텍스트인덱스] 압축 탭 영구 저장 엔진)
-#    - 재배포(Redeploy) 및 드라이브 쓰기 권한 제약과 무관하게 검색 인덱스 영구 보존
 # ==============================================================================
-import zlib
-
-TAB_TEXT_IDX = "텍스트인덱스"
-TEXT_IDX_COLS = ["파일 ID", "파일명", "폴더경로", "색인일시", "압축본문1", "압축본문2", "압축본문3", "압축본문4", "압축본문5", "압축본문6"]
-
-
 def _get_or_create_text_index_ws(sh):
     ws_list = api_call_with_retry(sh.worksheets)
     for w in ws_list:
@@ -1317,7 +1523,7 @@ def save_persistent_search_index(index_data: Dict[str, Any]):
 
 
 def upsert_single_doc_to_search_index(file_id: str, name: str, folder_path: str, pages_text: List[str]):
-    if not pages_text:
+    if not pages_text or is_excluded_from_ai_corpus(name):
         return
     ts_str = now_kst().strftime("%Y-%m-%d %H:%M:%S")
     idx_obj = load_persistent_search_index(force=False)
@@ -1337,8 +1543,9 @@ def upsert_single_doc_to_search_index(file_id: str, name: str, folder_path: str,
         ws_ti = _get_or_create_text_index_ws(sh)
         api_call_with_retry(ws_ti.append_row, row_to_save, value_input_option="RAW")
 
+
 # ==============================================================================
-# 6. Gemini REST 엔진 (모델 자동해석 · 대용량 File API · 12시간 컨텍스트 캐시 · SSE 스트리밍)
+# 6. Gemini REST 엔진 (gemini-3.8-flash 기본 · UTF-8 SSE 무결성 · 12시간 캐시)
 # ==============================================================================
 def _clean_gemini_api_key() -> str:
     raw_k = os.environ.get("GEMINI_API_KEY", "").strip().strip('"').strip("'")
@@ -1354,7 +1561,7 @@ def _resolve_gemini_model(api_key: str, preferred_slug: str = "") -> str:
         return cached
 
     try:
-        r = requests.get(f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}", timeout=10)
+        r = requests.get(f"[https://generativelanguage.googleapis.com/v1beta/models?key=](https://generativelanguage.googleapis.com/v1beta/models?key=){api_key}", timeout=10)
         if r.status_code == 200:
             avail = []
             for m in (r.json() or {}).get("models") or []:
@@ -1379,10 +1586,9 @@ def _resolve_gemini_model(api_key: str, preferred_slug: str = "") -> str:
     return "gemini-3.8-flash"
 
 
-
 def _upload_temp_file_to_gemini(api_key: str, raw_b: bytes, mime_type: str, display_name: str = "audit_doc") -> Tuple[str, str]:
     start_resp = requests.post(
-        f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={api_key}",
+        f"[https://generativelanguage.googleapis.com/upload/v1beta/files?key=](https://generativelanguage.googleapis.com/upload/v1beta/files?key=){api_key}",
         headers={
             "X-Goog-Upload-Protocol": "resumable",
             "X-Goog-Upload-Command": "start",
@@ -1412,7 +1618,7 @@ def _upload_temp_file_to_gemini(api_key: str, raw_b: bytes, mime_type: str, disp
         if state != "PROCESSING" or not f_name:
             break
         time.sleep(1.5)
-        chk = requests.get(f"https://generativelanguage.googleapis.com/v1beta/{f_name}?key={api_key}", timeout=8)
+        chk = requests.get(f"[https://generativelanguage.googleapis.com/v1beta/](https://generativelanguage.googleapis.com/v1beta/){f_name}?key={api_key}", timeout=8)
         if chk.status_code == 200:
             cj = chk.json() or {}
             state = str(cj.get("state") or "").upper()
@@ -1424,7 +1630,7 @@ def _delete_temp_file_from_gemini(api_key: str, g_name: str):
     if not g_name:
         return
     try:
-        requests.delete(f"https://generativelanguage.googleapis.com/v1beta/{g_name}?key={api_key}", timeout=6)
+        requests.delete(f"[https://generativelanguage.googleapis.com/v1beta/](https://generativelanguage.googleapis.com/v1beta/){g_name}?key={api_key}", timeout=6)
     except Exception:
         pass
 
@@ -1443,29 +1649,28 @@ def gemini_generate_json_or_text(
     gen_cfg: Dict[str, Any] = {}
     if not any(model_slug.startswith(p) for p in ("gemini-3.6", "gemini-3.7", "gemini-3.8", "gemini-4")):
         gen_cfg["temperature"] = temperature
-    payload: Dict[str, Any] = {
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": gen_cfg,
-    }
-
     if json_mode:
-        payload["generationConfig"]["responseMimeType"] = "application/json"
+        gen_cfg["responseMimeType"] = "application/json"
+
+    payload: Dict[str, Any] = {"contents": [{"role": "user", "parts": parts}]}
+    if gen_cfg:
+        payload["generationConfig"] = gen_cfg
     if cached_content_name:
         payload["cachedContent"] = cached_content_name
 
-
     r = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:generateContent?key={api_key}",
+        f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_slug}:generateContent?key={api_key}",
         json=payload,
         timeout=timeout_sec,
     )
     if r.status_code != 200 and cached_content_name:
         payload.pop("cachedContent", None)
         r = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:generateContent?key={api_key}",
+            f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_slug}:generateContent?key={api_key}",
             json=payload,
             timeout=timeout_sec,
         )
+    r.encoding = "utf-8"
     if r.status_code != 200:
         raise RuntimeError(f"Gemini 호출 실패 (HTTP {r.status_code}): {r.text[:220]}")
     cands = (r.json() or {}).get("candidates") or []
@@ -1474,19 +1679,18 @@ def gemini_generate_json_or_text(
     return "".join(str(p.get("text") or "") for p in (cands[0].get("content", {}).get("parts") or []))
 
 
-def scan_document_metadata_with_ai(raw_bytes: bytes, mime_type: str, file_name: str) -> Dict[str, str]:
-    """업로드 또는 동기화된 단일 문서를 MASTER_SCAN_PROMPT 규칙으로 판독하여 키워드·발급일·만료일 추출"""
+def scan_document_metadata_with_ai(raw_bytes: bytes, mime_type: str, file_name: str, folder_path: str = "") -> Dict[str, str]:
     api_key = _clean_gemini_api_key()
     eff_mime = mime_type or ("application/pdf" if file_name.lower().endswith(".pdf") else "image/jpeg")
-    if file_name.lower().endswith((".xlsx", ".xls")):
+    if file_name.lower().endswith((".xlsx", ".xls")) or folder_path.startswith(("기준서", "선행요건", "FSSC22000")):
         dt_t = parse_doc_date_tuple(file_name)
         return {
             "키워드": "매뉴얼",
             "문서_실제제목": file_name,
             "발급일": format_iso_from_tuple(dt_t),
             "만료일": "영구",
-            "개정번호": "-",
-            "분류근거": "제품설명서/규격 엑셀 원본 등록",
+            "개정번호": f"Rev.{parse_rev_number(file_name)}" if parse_rev_number(file_name) else "-",
+            "분류근거": "사내 기준서/규정 문서 직접 등록",
         }
 
     temp_gname = ""
@@ -1515,15 +1719,9 @@ def scan_document_metadata_with_ai(raw_bytes: bytes, mime_type: str, file_name: 
         if temp_gname:
             _delete_temp_file_from_gemini(api_key, temp_gname)
 
-    allowed_dyn = ("가설건축물_", "수질검사_", "보건증_", "법정위생교육_", "HACCP교육_", "HACCP팀장")
-    kw = str(parsed.get("키워드", "기타")).strip()
-    if (
-        kw not in ("PASS", "기타", "매뉴얼", "일반수료증", "HACCP정기교육", "HACCP팀장및경영자교육")
-        and kw not in MASTER_DOC_REQUIREMENTS
-        and not kw.startswith(allowed_dyn)
-    ):
-        kw = "기타"
-    parsed["키워드"] = kw
+    root_cat = folder_path.split(">")[0].strip() if folder_path else ""
+    canon_kw = infer_canonical_keyword({"name": file_name, "folder_path": folder_path, "root_cat": root_cat}, parsed)
+    parsed["키워드"] = canon_kw
     return parsed
 
 
@@ -1548,7 +1746,7 @@ def get_active_gemini_cache_name() -> str:
 
 
 # ==============================================================================
-# 7. 통합 본문 검색 · 법정 기한 대시보드 계산 · 전 유형 RAG 검색 엔진
+# 7. 통합 본문 검색 · 법정 기한 대시보드 계산(실물 기반) · 전 유형 RAG 검색 엔진
 # ==============================================================================
 def expand_related_title_terms(keyword: str) -> List[str]:
     kw_comp = keyword.replace(" ", "").lower()
@@ -1591,101 +1789,62 @@ def search_pages_in_index_entry(pages: List[str], keyword: str) -> Tuple[List[in
 
 def build_legal_deadline_dashboard() -> Dict[str, Any]:
     all_files, _, _ = load_entire_drive_workspace(force=False)
-    auto_db = load_auto_db_records(force=False)
     today = now_kst().date()
-
     latest_dash: Dict[str, Dict[str, Any]] = {}
 
-    def _reg_cand(norm_kw: str, entry: Dict[str, Any], score_t: Tuple[int, int, int]):
-        if norm_kw not in latest_dash or score_t >= latest_dash[norm_kw]["score"]:
-            latest_dash[norm_kw] = {"entry": entry, "score": score_t}
-
-    for row in auto_db:
-        kw = str(row.get("키워드", "")).strip()
-        fname = str(row.get("파일명", "")).strip()
-        rtitle = str(row.get("문서_실제제목", "")).strip()
-        reason = str(row.get("분류근거", "")).strip()
-        if not kw or kw in ("PASS", "기타", "매뉴얼", "일반수료증") or is_system_junk_file(fname) or is_pest_vendor_doc(row):
-            continue
-
-        if kw in ("수질검사_반기", "수질검사_음용수"):
-            comb_w = f"{fname} {rtitle} {reason}"
-            kw = "수질검사_먹는물" if any(w in comb_w for w in ["먹는물", "상수도", "수돗물"]) else "수질검사_지하수"
-        elif kw == "수질검사_노로바이러스":
-            kw = "수질검사_노로"
-        elif kw in ("수질검사_간이", "수질검사_저수조"):
-            continue
-
-        row_c = dict(row)
-        if kw.startswith(("교육_", "법정위생교육", "HACCP정기교육", "HACCP교육")):
-            norm_edu_kw, disp_edu, edu_cyc = normalize_education_key(fname, rtitle, reason)
-            if not norm_edu_kw:
-                continue
-            kw = norm_edu_kw
-            row_c["_disp_title"] = disp_edu
-            row_c["주기(개월)"] = str(edu_cyc)
-
-        _reg_cand(kw, row_c, parse_doc_date_tuple(fname, row_c.get("발급일", "")))
-
     for f in all_files:
-        fn, fp = f.get("name", ""), f.get("folder_path", "")
-        if is_pest_vendor_doc(fn, fp) or is_blacklisted(fn):
+        fn = f.get("name", "")
+        fp = f.get("folder_path", "")
+        kw = str(f.get("kw", "")).strip()
+        if not kw or kw in ("PASS", "기타", "매뉴얼", "일반수료증", "방역업체증빙") or is_blacklisted(fn):
             continue
-        dt_t = parse_doc_date_tuple(fn, f.get("createdTime", ""))
-        iso_issue = format_iso_from_tuple(dt_t)
-
-        if fp.startswith("가설건축물"):
-            m_dong = re.search(r"\(([^)]*동)\)", fn)
-            dong_key = f"가설건축물_{m_dong.group(1)}" if m_dong else f"가설건축물_{fn[:12]}"
-            m_exp8 = re.search(r"(20[23]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])", fn.replace(" ", ""))
-            exp_val = f"{m_exp8.group(1)}-{m_exp8.group(2)}-{m_exp8.group(3)}" if m_exp8 else "영구"
-            _reg_cand(dong_key, {
-                "키워드": dong_key, "파일명": fn,
-                "문서_실제제목": f"가설건축물 축조·존치기간 증빙 ({m_dong.group(1) if m_dong else '총괄'})",
-                "발급일": "-", "만료일": exp_val, "주기(개월)": "36" if m_exp8 else "0",
-                "파일 ID": f["id"], "뷰어 링크": f["webViewLink"],
-                "_disp_title": f"가설건축물 축조·연장 증빙 ({m_dong.group(1) if m_dong else '총괄'})",
-            }, dt_t)
+        if kw == "사업자등록" and "생활건강" in fn.replace(" ", "") and any(x.get("kw") == "사업자등록" and "연세유업" in x.get("name", "").replace(" ", "") for x in all_files):
+            continue
+        if kw.startswith("HACCP_") and ("영문" in fn or "영문인증서" in fp):
             continue
 
-        inferred_kw, inferred_exp, inferred_disp, inferred_cyc = None, "", "", "12"
-        if "인허가" in fp and "사업자등록" in fn and "연세유업" in fn:
-            inferred_kw, inferred_exp, inferred_cyc = "사업자등록", "영구", "0"
-        elif "인증서" in fp and ("CHINA" in fn.upper() or "延世" in fn or "主证" in fn):
-            inferred_kw = "CHINA_HACCP"
-            m_exp = re.search(r"20[12]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\s*[~\-]\s*(20[23]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])", fn)
-            inferred_exp = f"{m_exp.group(1)}-{m_exp.group(2)}-{m_exp.group(3)}" if m_exp else ""
-        elif "모의회수" in fp or "모의회수" in fn:
-            inferred_kw = "모의회수"
-        elif ("물탱크청소" in fp or "저수조" in fn) and any(x in fn for x in ["필증", "Report", "결과"]):
-            if not any(ax in fn for ax in ["사진", "서식", "간이", "기준"]):
-                inferred_kw, inferred_cyc = "저수조청소", "6"
-        elif "수질검사" in fp and not any(ax in fn for ax in ["사진", "서식", "간이", "기준"]):
-            if "노로" in fn:
-                inferred_kw = "수질검사_노로"
-            elif any(w in f"{fn} {fp}" for w in ["먹는물", "상수도", "수돗물"]):
-                inferred_kw = "수질검사_먹는물"
-            elif "성적서" in fn:
-                inferred_kw, inferred_cyc = "수질검사_지하수", "6"
-        elif "교육수료증" in fp:
-            norm_k, disp_l, cyc_m = normalize_education_key(fn)
-            if norm_k:
-                inferred_kw, inferred_disp, inferred_cyc = norm_k, disp_l, str(cyc_m)
+        dt_t = parse_doc_date_tuple(fn, f.get("issue_date", ""), f.get("modifiedTime") or f.get("createdTime", ""))
+        score_t = (dt_t[0], dt_t[1], dt_t[2], str(f.get("modifiedTime", "")))
 
-        if inferred_kw:
-            _reg_cand(inferred_kw, {
-                "키워드": inferred_kw, "파일명": fn, "문서_실제제목": inferred_disp or fn,
-                "발급일": iso_issue, "만료일": inferred_exp, "주기(개월)": inferred_cyc,
-                "파일 ID": f["id"], "뷰어 링크": f["webViewLink"], "_disp_title": inferred_disp,
-            }, dt_t)
+        exp_str = f.get("expire_date", "")
+        if not exp_str:
+            m_rng = re.search(r"20?[12]\d[.\-/]?\d{1,2}[.\-/]?\d{1,2}\s*[~\-]\s*(?:20)?([23]\d)[.\-/]?(\d{2})[.\-/]?(\d{2})", fn.replace(" ", ""))
+            if m_rng:
+                exp_str = f"20{m_rng.group(1)}-{m_rng.group(2)}-{m_rng.group(3)}"
+            elif kw.startswith("가설건축물_"):
+                m_exp8 = re.search(r"(20[23]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])", fn.replace(" ", ""))
+                exp_str = f"{m_exp8.group(1)}-{m_exp8.group(2)}-{m_exp8.group(3)}" if m_exp8 else "영구"
+
+        disp_title = f.get("rtitle") or fn
+        if kw.startswith(("법정위생교육_", "HACCP정기교육", "HACCP팀장")):
+            _, edu_disp, _ = normalize_education_key(fn, f.get("rtitle", ""), f.get("reason", ""))
+            if edu_disp:
+                disp_title = edu_disp
+        elif kw.startswith("가설건축물_"):
+            dong_lbl = kw.split("_", 1)[1]
+            disp_title = f"가설건축물 축조·연장 증빙 ({dong_lbl})"
+
+        entry = {
+            "키워드": kw,
+            "파일명": fn,
+            "문서_실제제목": disp_title,
+            "발급일": f.get("issue_date") or format_iso_from_tuple(dt_t),
+            "만료일": exp_str,
+            "파일 ID": f["id"],
+            "뷰어 링크": f["webViewLink"],
+            "_disp_title": disp_title,
+            "_dt_tuple": dt_t,
+        }
+        if kw not in latest_dash or score_t >= latest_dash[kw]["score"]:
+            latest_dash[kw] = {"entry": entry, "score": score_t}
 
     db_dict = {k: v["entry"] for k, v in latest_dash.items()}
 
     def _calc_status(doc: Dict[str, Any], cyc_m: int, is_edu: bool = False):
         iss_raw = str(doc.get("발급일", "")).strip()
         exp_raw = str(doc.get("만료일", "")).strip()
-        dt_t = parse_doc_date_tuple(doc.get("파일명", ""), iss_raw)
-        iss_clean = iss_raw if re.match(r"^\d{4}-\d{2}-\d{2}$", iss_raw) else (iss_raw if iss_raw == "-" else format_iso_from_tuple(dt_t))
+        dt_t = doc.get("_dt_tuple") or parse_doc_date_tuple(doc.get("파일명", ""), iss_raw)
+        iss_clean = iss_raw if re.match(r"^\d{4}-\d{2}-\d{2}$", iss_raw) else format_iso_from_tuple(dt_t)
 
         if int(cyc_m) == 0 or exp_raw == "영구":
             return iss_clean, "영구", "-", "PERMANENT", "✅ 영구보존 (갱신불필요)", 99999
@@ -1724,7 +1883,7 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
         cyc = int(meta["주기"])
         gw_form = meta.get("gw", "")
         if gw_form and key not in db_dict:
-            gw_link = f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword={urllib.parse.quote(gw_form)}"
+            gw_link = f"[https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=](https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=){urllib.parse.quote(gw_form)}"
             rows_out.append({
                 "code": key, "label": meta["표시명"], "cycle": cyc,
                 "file_name": f"[그룹웨어 전자결재] {gw_form}", "file_id": "",
@@ -1758,9 +1917,9 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
     for key, doc in sorted(db_dict.items()):
         if key not in processed and key.startswith(allowed_dyn):
             is_edu = key.startswith("법정위생교육_") or key == "HACCP정기교육"
-            cyc = 0 if key == "HACCP팀장및경영자교육" else int(doc.get("주기(개월)", 12) or 0)
-            if key.startswith("가설건축물_") and str(doc.get("만료일", "")) not in ("", "영구", "미상"):
-                cyc = 36
+            cyc = 0 if key == "HACCP팀장및경영자교육" else 12
+            if key.startswith("가설건축물_"):
+                cyc = 36 if str(doc.get("만료일", "")) not in ("", "영구", "미상") else 0
             iss_c, exp_c, d_s, st_c, st_t, d_n = _calc_status(doc, cyc, is_edu)
             rows_out.append({
                 "code": key, "label": doc.get("_disp_title") or doc.get("문서_실제제목", key), "cycle": cyc,
@@ -1817,7 +1976,7 @@ def _extract_korean_stems(tokens: List[str]) -> List[str]:
 
 
 def universal_rag_search_from_index(user_q: str, history_context: str = "", max_excerpts: int = 30) -> Tuple[str, str, List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
-    """영구 텍스트 인덱스에서 최신 현행본(Latest)만 대상으로 고속 전수 탐색 (제품설명서·원재료위해요소분석 원천 제외)"""
+    """영구 텍스트 인덱스에서 최신 현행본만 대상으로 고속 전수 탐색 (제품설명서·원재료위해요소분석 원천 제외)"""
     all_files, _, _ = load_entire_drive_workspace(force=False)
     target_pool = [
         f for f in all_files
@@ -1825,16 +1984,15 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
         and not is_blacklisted(f.get("name", ""))
         and not is_excluded_from_ai_corpus(f.get("name", ""))
     ]
-
     latest_only_docs = group_latest_with_history(target_pool, infer_general_doc_slot)
     file_by_name_map = {d["name"]: d for d in latest_only_docs}
-
     idx_store = load_persistent_search_index(force=False).get("docs", {})
 
     stop_words = {
         "현재", "우리", "회사", "공장", "아산공장", "연세유업", "내용", "있는지", "있나요", "있어", "없어",
         "알려줘", "설명", "검토", "확인", "대해", "관련", "어떻게", "무엇", "뭐야", "따로", "정리", "정리한게",
-        "해당", "기준", "기준서", "선행요건", "규정", "절차", "여부", "얼마", "언제", "어디", "모두", "전체", "거기", "그럼"
+        "해당", "기준", "기준서", "선행요건", "규정", "절차", "여부", "얼마", "언제", "어디", "모두", "전체",
+        "거기", "그럼", "해서", "하려고", "하는데", "받아야", "하나", "되나", "할까", "haccp", "fssc"
     }
     combined_q = f"{user_q} {history_context}".strip() if len(user_q.strip()) < 14 else user_q
     raw_tokens = [t.strip("?.!,\"'()[]") for t in re.split(r"[\s,./()·~\-]+", combined_q) if len(t.strip("?.!,\"'()[]")) >= 2]
@@ -1856,7 +2014,6 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
 
     explicitly_named_groups = {g for g in known_haccp_groups if g.replace(" ", "").lower() in q_nospace}
 
-    # 인덱스에 아직 없는 최신 제목 매칭 PDF 최대 6건은 즉석 추출 후 인덱스에 보강
     unindexed_candidates = []
     for d in latest_only_docs:
         if d["id"] not in idx_store and "pdf" in str(d.get("mimeType", "")).lower() and int(d.get("size", 0)) < 15 * 1024 * 1024:
@@ -1865,21 +2022,13 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
             if t_sc > 0:
                 unindexed_candidates.append((t_sc, d))
     unindexed_candidates.sort(key=lambda x: x[0], reverse=True)
-    new_indexed_any = False
-    for _, d_cand in unindexed_candidates[:6]:
+    for _, d_cand in unindexed_candidates[:4]:
         raw_b, _ = download_drive_file_bytes(d_cand["id"])
         if raw_b:
             p_txts = extract_pdf_pages_text_from_bytes(raw_b)
             if p_txts:
+                upsert_single_doc_to_search_index(d_cand["id"], d_cand["name"], d_cand.get("folder_path", ""), p_txts)
                 idx_store[d_cand["id"]] = {"name": d_cand["name"], "folder_path": d_cand.get("folder_path", ""), "pages": p_txts}
-                new_indexed_any = True
-    if new_indexed_any:
-        try:
-            full_idx = load_persistent_search_index(force=False)
-            full_idx["docs"] = idx_store
-            save_persistent_search_index(full_idx)
-        except Exception:
-            pass
 
     doc_best_hits = []
     group_coverage: Dict[str, Dict[str, Any]] = {}
@@ -1944,7 +2093,8 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
             "pages": scored_pages,
         })
 
-        if best_p["p_score"] >= 18:
+        min_grp_threshold = 28 if explicitly_named_groups else 18
+        if best_p["p_score"] >= min_grp_threshold:
             prev_g = group_coverage.setdefault(sys_type, {}).get(grp_name)
             if prev_g is None or best_p["p_score"] > prev_g["score"]:
                 s_i = max(0, best_p["pos"] - 80)
@@ -1979,34 +2129,26 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
                 f"- [체계: {item['sys_type']} ({item['grp_name']}) | 파일명: {d['name']} | p.{pg['page']}] {pg['text'][s_p:e_p]}"
             )
 
-    for sys_t, grp_dict in group_coverage.items():
-        for g_nm, g_info in sorted(grp_dict.items()):
-            if len(excerpts) >= max_excerpts + 10:
-                break
-            dp_k = (g_info["doc"]["id"], g_info["page"])
-            if dp_k not in used_dp:
-                used_dp.add(dp_k)
-                excerpts.append(
-                    f"- [체계: {sys_t} ({g_nm}) | 파일명: {g_info['doc']['name']} | p.{g_info['page']}] {g_info['preview']}"
-                )
-
     coverage_lines: List[str] = []
     related_group_docs: List[Dict[str, Any]] = []
     for sys_t in ("FSSC 22000 전사 규정", "유형별 HACCP 기준서", "선행요건 관리기준서", "국내외 인증서"):
         if sys_t not in group_coverage:
             continue
+        if explicitly_named_groups and sys_t in ("FSSC 22000 전사 규정", "선행요건 관리기준서"):
+            continue
         g_map = group_coverage[sys_t]
-        g_names = sorted(g_map.keys())
+        sorted_g = sorted(g_map.values(), key=lambda x: x["score"], reverse=True)[:12]
+        g_names = [x["grp_name"] for x in sorted_g]
         if sys_t == "유형별 HACCP 기준서" and not explicitly_named_groups:
             coverage_lines.append(
                 f"• {sys_t}: 사내 보유 총 {len(known_haccp_groups)}개 유형 중 {len(g_names)}개 유형({', '.join(g_names)}) 최신 현행본에서 관련 조항 직접 검출됨"
             )
         else:
             coverage_lines.append(
-                f"• {sys_t}: 총 {len(g_names)}개 문서 그룹({', '.join(g_names[:14])}) 최신 현행본에서 관련 조항 직접 검출됨"
+                f"• {sys_t}: 총 {len(g_names)}개 문서 그룹({', '.join(g_names)}) 최신 현행본에서 관련 조항 직접 검출됨"
             )
-        for g_nm in g_names:
-            inf = g_map[g_nm]
+        for inf in sorted_g:
+            g_nm = inf["grp_name"]
             coverage_lines.append(f"  - [{g_nm}] {inf['doc']['name']} (p.{inf['page']}) ➔ {inf['preview']}")
             related_group_docs.append({
                 "sys_type": sys_t,
@@ -2024,6 +2166,35 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
     return "\n".join(excerpts), "\n".join(coverage_lines), related_group_docs, file_by_name_map
 
 
+def _parse_citations_from_full_text(full_acc: str) -> Tuple[str, List[Dict[str, Any]]]:
+    m_cit = re.search(
+        r"<\s*CITATIONS\s*>\s*(?:```(?:json)?\s*)?(\[.*?\])\s*(?:```\s*)?(?:<\s*/\s*CITATIONS\s*>|$)",
+        full_acc,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if m_cit:
+        clean_body = full_acc[:m_cit.start()].strip()
+        try:
+            return clean_body, json.loads(m_cit.group(1))
+        except Exception:
+            return clean_body, []
+
+    m_raw_arr = re.search(
+        r"(?:```(?:json)?\s*)?(\[\s*\{\s*\"번호\"\s*:.*?\}\s*\])\s*(?:```\s*)?$",
+        full_acc,
+        re.DOTALL,
+    )
+    if m_raw_arr:
+        clean_body = full_acc[:m_raw_arr.start()].strip()
+        try:
+            return clean_body, json.loads(m_raw_arr.group(1))
+        except Exception:
+            return clean_body, []
+
+    clean_body = re.split(r"<\s*CITATIONS\s*>", full_acc, flags=re.IGNORECASE)[0].strip()
+    return clean_body, []
+
+
 def resolve_citation_item_to_doc(cit: Dict[str, Any], latest_pool: List[Dict[str, Any]]) -> Dict[str, Any]:
     doc_title = str(cit.get("문서명", "")).strip()
     quote_kw = str(cit.get("핵심구절", "")).strip()
@@ -2033,16 +2204,16 @@ def resolve_citation_item_to_doc(cit: Dict[str, Any], latest_pool: List[Dict[str
     except Exception:
         cited_page = 1
 
-    target_clean = re.sub(r"\.pdf$", "", doc_title, flags=re.IGNORECASE).replace(" ", "").lower()
-    m_ys = re.search(r"(ys-[가-힣a-z]+-[mpi]-\d+)", target_clean, re.IGNORECASE)
-    ys_code = m_ys.group(1).lower() if m_ys else ""
+    target_clean = _clean_match_str(re.sub(r"\.pdf$", "", doc_title, flags=re.IGNORECASE))
+    m_ys = re.search(r"(ys-[가-힣a-z]+-[mpi]-\d+)", doc_title.replace(" ", ""), re.IGNORECASE)
+    ys_code = _clean_match_str(m_ys.group(1)) if m_ys else ""
     tokens = [t.lower() for t in re.split(r"[\s_(),/\-]+", re.sub(r"\.pdf$", "", doc_title, flags=re.IGNORECASE)) if len(t) >= 2]
 
     scored = []
     for f in latest_pool:
         fn = f.get("name", "")
-        fn_comp = re.sub(r"\.pdf$", "", fn, flags=re.IGNORECASE).replace(" ", "").lower()
-        full_comp = f"{f.get('folder_path', '')} {fn}".replace(" ", "").lower()
+        fn_comp = _clean_match_str(re.sub(r"\.pdf$", "", fn, flags=re.IGNORECASE))
+        full_comp = _clean_match_str(f"{f.get('folder_path', '')} {fn}")
         sc = 0
         if target_clean and target_clean == fn_comp:
             sc += 180
@@ -2051,10 +2222,10 @@ def resolve_citation_item_to_doc(cit: Dict[str, Any], latest_pool: List[Dict[str
         if ys_code and ys_code in fn_comp:
             sc += 135
         for tk in tokens:
-            if tk in full_comp:
+            if _clean_match_str(tk) in full_comp:
                 sc += 12
         if sc > 0:
-            scored.append((sc, parse_doc_date_tuple(fn, f.get("createdTime", "")), f))
+            scored.append((sc, parse_doc_date_tuple(fn, f.get("issue_date", ""), f.get("modifiedTime", "")), f))
 
     if not scored:
         return {
@@ -2078,10 +2249,10 @@ def resolve_citation_item_to_doc(cit: Dict[str, Any], latest_pool: List[Dict[str
     if pages_txt and quote_kw:
         matched_pages, _ = search_pages_in_index_entry(pages_txt, quote_kw)
         if not matched_pages:
-            q_norm = re.sub(r"[\s.,()/·~\-:]+", "", quote_kw).lower()
+            q_norm = _clean_match_str(quote_kw)
             if len(q_norm) >= 3:
                 for p_i, p_t in enumerate(pages_txt):
-                    if q_norm in re.sub(r"[\s.,()/·~\-:]+", "", p_t).lower():
+                    if q_norm in _clean_match_str(p_t):
                         matched_pages.append(p_i + 1)
 
     final_page = cited_page if (not matched_pages or cited_page in matched_pages) else matched_pages[0]
@@ -2095,7 +2266,7 @@ def resolve_citation_item_to_doc(cit: Dict[str, Any], latest_pool: List[Dict[str
         "matched_pages": matched_pages or [final_page],
         "highlight_kw": quote_kw,
         "reason": reason_txt,
-        "view_url": best_f.get("webViewLink", f"https://drive.google.com/file/d/{best_f['id']}/view"),
+        "view_url": best_f.get("webViewLink", f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){best_f['id']}/view"),
         "history_versions": best_f.get("history_versions", []),
     }
 
@@ -2114,7 +2285,7 @@ class ChangePwPayload(BaseModel):
 
 
 class AdminUserManagePayload(BaseModel):
-    action: str  # ADD | RESET_PW | DELETE
+    action: str
     emp_id: str
     name: Optional[str] = ""
     title: Optional[str] = ""
@@ -2305,7 +2476,6 @@ def api_admin_manage_user(body: AdminUserManagePayload, _adm: Dict[str, Any] = D
 
 @app.get("/api/bootstrap")
 def api_bootstrap(refresh: bool = False, user: Dict[str, Any] = Depends(require_user)):
-    """로그인 직후 폴더 트리·표준 카탈로그·인덱스 상태·활성 AI 캐시 상태를 한 번에 선적재"""
     all_files, subfolders_map, _ = load_entire_drive_workspace(force=refresh)
     idx_data = load_persistent_search_index(force=refresh)
     cache_nm = get_active_gemini_cache_name()
@@ -2343,94 +2513,51 @@ def api_quick_match(body: QuickMatchPayload, _user: Dict[str, Any] = Depends(req
     filter_folder = bool(btn_cfg.get("filter_folder_files"))
 
     all_files, _, _ = load_entire_drive_workspace(force=False)
-    auto_db = load_auto_db_records(force=False)
-    drive_by_id = {f["id"]: f for f in all_files}
 
     matched_files: List[Dict[str, Any]] = []
     aux_files: List[Dict[str, Any]] = []
-    seen_fids = set()
-    strict_cats = {"인허가", "인증서", "특수 인증", "책임보험"}
-
-    if auto_db and prio_kws:
-        for row in auto_db:
-            fid = row.get("파일 ID", "").strip()
-            if not fid or fid in seen_fids:
-                continue
-            kw = str(row.get("키워드", "")).strip()
-            fname = str(row.get("파일명", "")).strip()
-            rtitle = str(row.get("문서_실제제목", "")).strip()
-            reason = str(row.get("분류근거", "")).strip()
-
-            if is_blacklisted(fname, display_kw):
-                continue
-            if display_kw in ("책임보험", "인허가", "보건증/교육") and is_pest_vendor_doc(row):
-                continue
-
-            is_match = False
-            if display_kw in strict_cats:
-                for req_kw in prio_kws:
-                    if kw == req_kw or (req_kw == "가설건축물" and kw.startswith("가설건축물")):
-                        is_match = True
-                        break
-            else:
-                comb_t = f"{kw} {fname} {rtitle}".replace(" ", "").lower()
-                for req_kw in prio_kws:
-                    if req_kw.replace(" ", "").lower() in comb_t:
-                        if display_kw not in ("인증서", "특수 인증") and kw.startswith("HACCP_"):
-                            continue
-                        is_match = True
-                        break
-
-            if is_match:
-                seen_fids.add(fid)
-                drv_f = drive_by_id.get(fid, {})
-                matched_files.append({
-                    "id": fid,
-                    "name": drv_f.get("name") or fname or rtitle,
-                    "kw": kw,
-                    "rtitle": rtitle,
-                    "reason": reason,
-                    "rev": row.get("개정번호", ""),
-                    "webViewLink": drv_f.get("webViewLink") or row.get("뷰어 링크", f"https://drive.google.com/file/d/{fid}/view"),
-                    "createdTime": row.get("발급일") or drv_f.get("createdTime", ""),
-                    "mimeType": drv_f.get("mimeType", "application/pdf"),
-                    "folder_path": drv_f.get("folder_path") or kw,
-                })
 
     for f in all_files:
-        if f["id"] in seen_fids:
-            continue
         fp = f.get("folder_path", "")
-        if not any(fp.startswith(fk) for fk in folders):
+        root_cat = f.get("root_cat", "")
+        nm = f.get("name", "")
+        kw = str(f.get("kw", ""))
+
+        if not (root_cat in folders or any(fp.startswith(fk) for fk in folders)):
             continue
-        if is_blacklisted(f["name"], display_kw):
+        if is_blacklisted(nm, display_kw):
             continue
-        if display_kw in ("책임보험", "인허가", "보건증/교육") and is_pest_vendor_doc(f["name"], fp):
-            continue
-        fn_clean = f["name"].replace(" ", "").lower()
-        if display_kw == "특수 인증" and not any(rk in fn_clean for rk in ["milk", "국산우유", "무항생제", "유기"]):
-            continue
-        if display_kw == "인증서" and any(rk in fn_clean for rk in ["milk", "국산우유", "무항생제", "유기"]):
-            continue
-        if filter_folder and prio_kws and not any(rk.replace(" ", "").lower() in fn_clean for rk in prio_kws):
+        if display_kw in ("책임보험", "인허가", "보건증/교육") and (kw == "방역업체증빙" or is_pest_vendor_doc(f)):
             continue
 
-        seen_fids.add(f["id"])
-        if display_kw == "수질검사" and any(ax in f["name"] for ax in ["청소사진", "청소 사진", "사업소 서식", "사업본부서식", "간이수질", "청소 기준", "신고증"]):
-            aux_files.append(dict(f))
-        else:
-            matched_files.append(dict(f))
+        if display_kw == "특수 인증":
+            if kw not in ("K-MILK", "무항생제", "유기가공식품"):
+                continue
+        elif display_kw == "인증서":
+            if kw in ("K-MILK", "무항생제", "유기가공식품", "기타"):
+                continue
+        elif display_kw == "수질검사":
+            if kw == "기타":
+                aux_files.append(dict(f))
+                continue
+
+        if filter_folder and prio_kws:
+            target_c = _clean_match_str(f"{nm} {f.get('rtitle', '')}")
+            if not any(_clean_match_str(rk) in target_c for rk in prio_kws):
+                continue
+
+        matched_files.append(dict(f))
 
     subtabs = get_subtabs_for_category(display_kw, matched_files)
     non_empty_subtabs = {k: v for k, v in subtabs.items() if v} or subtabs
     gw_links = [
         {
             "label": g_kw,
-            "url": f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword={urllib.parse.quote(g_kw)}",
+            "url": f"[https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=](https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=){urllib.parse.quote(g_kw)}",
         }
         for g_kw in gw_list
     ]
-    aux_sorted = sorted(aux_files, key=lambda x: parse_doc_date_tuple(x["name"]), reverse=True)
+    aux_sorted = sorted(aux_files, key=lambda x: parse_doc_date_tuple(x["name"], x.get("issue_date", ""), x.get("modifiedTime", "")), reverse=True)
 
     return {
         "ok": True,
@@ -2449,28 +2576,26 @@ def api_deep_search(body: DeepSearchPayload, _user: Dict[str, Any] = Depends(req
         raise HTTPException(status_code=400, detail="검색어를 입력해 주세요.")
 
     tokens = [t.lower() for t in re.split(r"\s+", keyword) if t]
-    compact_kw = keyword.replace(" ", "").lower()
+    compact_kw = _clean_match_str(keyword)
     related_terms = expand_related_title_terms(keyword)
 
     all_files, _, _ = load_entire_drive_workspace(force=False)
     latest_files = group_latest_with_history([f for f in all_files if not is_blacklisted(f["name"])], infer_general_doc_slot)
-    auto_db = load_auto_db_records(force=False)
-    db_by_fid = {r.get("파일 ID", ""): r for r in auto_db if r.get("파일 ID")}
     idx_store = load_persistent_search_index(force=False).get("docs", {})
 
     results: List[Dict[str, Any]] = []
     for f in latest_files:
         fid = f["id"]
         nm = f["name"]
-        db_r = db_by_fid.get(fid, {})
-        title_comp = f"{nm} {db_r.get('문서_실제제목', '')}".replace(" ", "").lower()
-        meta_comp = f"{db_r.get('키워드', '')} {db_r.get('분류근거', '')}".replace(" ", "").lower()
+        title_comp = _clean_match_str(f"{nm} {f.get('rtitle', '')}")
+        meta_comp = _clean_match_str(f"{f.get('kw', '')} {f.get('reason', '')}")
 
-        direct_t = (compact_kw in title_comp) or (tokens and all(tk in title_comp for tk in tokens))
+        direct_t = (compact_kw in title_comp) or (tokens and all(_clean_match_str(tk) in title_comp for tk in tokens))
         related_t, matched_syn = False, ""
         if not direct_t:
             for rt in related_terms:
-                if rt in title_comp or (db_r.get("키워드") not in ("", "매뉴얼", "기타") and rt in meta_comp):
+                rt_c = _clean_match_str(rt)
+                if rt_c in title_comp or (f.get("kw") not in ("", "매뉴얼", "기타") and rt_c in meta_comp):
                     related_t, matched_syn = True, rt
                     break
 
@@ -2480,6 +2605,7 @@ def api_deep_search(body: DeepSearchPayload, _user: Dict[str, Any] = Depends(req
         if not m_pages and related_t and matched_syn and pages:
             m_pages, snip_txt = search_pages_in_index_entry(pages, matched_syn)
 
+        dt_rank = parse_doc_date_tuple(nm, f.get("issue_date", ""), f.get("modifiedTime", ""))
         if m_pages and not related_t:
             results.append({
                 **f,
@@ -2487,25 +2613,22 @@ def api_deep_search(body: DeepSearchPayload, _user: Dict[str, Any] = Depends(req
                 "matched_pages": m_pages,
                 "snippet": snip_txt,
                 "highlight_term": keyword,
-                "_rank": (3 if direct_t else 2, len(m_pages), parse_doc_date_tuple(nm, f.get("createdTime", ""))),
+                "_rank": (3 if direct_t else 2, len(m_pages), dt_rank),
             })
         elif direct_t:
-            snip = (
-                f"[문서명 일치] {db_r.get('문서_실제제목', nm)} | 발급일: {db_r.get('발급일', '-')} | 만료일: {db_r.get('만료일', '-')}"
-                if db_r else f"[문서명 일치] {nm}"
-            )
+            snip = f"[문서명 일치] {f.get('rtitle', nm)} | 기준일: {f.get('doc_date', '-')} | 만료일: {f.get('expire_date') or '-'}"
             results.append({
                 **f,
                 "match_tier": "direct",
                 "matched_pages": [1],
                 "snippet": snip,
                 "highlight_term": keyword,
-                "_rank": (3, 1, parse_doc_date_tuple(nm, f.get("createdTime", ""))),
+                "_rank": (3, 1, dt_rank),
             })
         elif related_t:
             snip = (
                 f"[연관 항목 '{matched_syn}' 포함] {snip_txt}"
-                if snip_txt else f"[연관 증빙 ('{matched_syn}')] {db_r.get('문서_실제제목', nm)}"
+                if snip_txt else f"[연관 증빙 ('{matched_syn}')] {f.get('rtitle', nm)}"
             )
             results.append({
                 **f,
@@ -2513,7 +2636,7 @@ def api_deep_search(body: DeepSearchPayload, _user: Dict[str, Any] = Depends(req
                 "matched_pages": m_pages or [1],
                 "snippet": snip,
                 "highlight_term": matched_syn or keyword,
-                "_rank": (1, len(m_pages), parse_doc_date_tuple(nm, f.get("createdTime", ""))),
+                "_rank": (1, len(m_pages), dt_rank),
             })
 
     results.sort(key=lambda x: x["_rank"], reverse=True)
@@ -2533,11 +2656,10 @@ def api_deep_search(body: DeepSearchPayload, _user: Dict[str, Any] = Depends(req
 
 @app.get("/api/doc/stream/{file_id}")
 def api_stream_drive_document(file_id: str, auth_token: str = "", x_auth_token: Optional[str] = Header(default=None)):
-    """브라우저 내장 PDF.js 뷰어가 CORS/방화벽 막힘 없이 고해상도 원문을 렌더링하기 위한 스트리밍 엔드포인트"""
     require_user(x_auth_token=x_auth_token, auth_token=auth_token)
     token = get_drive_bearer_token()
     r = requests.get(
-        f"https://www.googleapis.com/drive/v3/files/{file_id}?alt=media&supportsAllDrives=true",
+        f"[https://www.googleapis.com/drive/v3/files/](https://www.googleapis.com/drive/v3/files/){file_id}?alt=media&supportsAllDrives=true",
         headers={"Authorization": f"Bearer {token}"},
         stream=True,
         timeout=35,
@@ -2606,16 +2728,15 @@ def api_generate_doc_briefing(body: BriefingPayload, _user: Dict[str, Any] = Dep
 def api_archive_list_category(category: str, refresh: bool = False, _user: Dict[str, Any] = Depends(require_user)):
     all_files, subfolders_map, _ = load_entire_drive_workspace(force=refresh)
     subfolders = subfolders_map.get(category, [])
-    cat_files = [f for f in all_files if f.get("root_cat") == category]
-    cat_files.sort(key=lambda x: parse_doc_date_tuple(x.get("name", ""), x.get("createdTime", "")), reverse=True)
+    cat_files = [dict(f) for f in all_files if f.get("root_cat") == category]
+    cat_files.sort(key=lambda x: parse_doc_date_tuple(x.get("name", ""), x.get("issue_date", ""), x.get("modifiedTime", "")), reverse=True)
 
-    # 동일 폴더 내 각 문서별 최신본 여부 및 구버전 이력 정보 태깅
     slot_groups: Dict[str, List[Dict[str, Any]]] = {}
     for f in cat_files:
         sl = infer_general_doc_slot(f)
         slot_groups.setdefault(sl, []).append(f)
     for sl, grp in slot_groups.items():
-        grp.sort(key=lambda x: (parse_doc_date_tuple(x["name"], x.get("createdTime", "")), parse_rev_number(x["name"])), reverse=True)
+        grp.sort(key=lambda x: (parse_doc_date_tuple(x["name"], x.get("issue_date", ""), x.get("modifiedTime", "")), parse_rev_number(x["name"])), reverse=True)
         for i, item in enumerate(grp):
             item["is_latest_in_slot"] = (i == 0)
             item["slot_version_total"] = len(grp)
@@ -2650,22 +2771,26 @@ def _register_uploaded_file_to_db_and_index(
             mime_type = dl_mime
 
     pages_txt: List[str] = []
-    if raw_bytes and ("pdf" in mime_type.lower() or file_name.lower().endswith(".pdf")):
+    if (
+        raw_bytes
+        and not is_excluded_from_ai_corpus(file_name)
+        and ("pdf" in mime_type.lower() or file_name.lower().endswith(".pdf"))
+    ):
         pages_txt = extract_pdf_pages_text_from_bytes(raw_bytes)
         if pages_txt:
             upsert_single_doc_to_search_index(file_id, file_name, folder_path, pages_txt)
 
-    if raw_bytes:
-        parsed = scan_document_metadata_with_ai(raw_bytes, mime_type, file_name)
+    if raw_bytes and not is_excluded_from_ai_corpus(file_name):
+        parsed = scan_document_metadata_with_ai(raw_bytes, mime_type, file_name, folder_path=folder_path)
     else:
         dt_t = parse_doc_date_tuple(file_name)
         parsed = {
-            "키워드": "매뉴얼",
+            "키워드": infer_canonical_keyword({"name": file_name, "folder_path": folder_path, "root_cat": folder_path.split(">")[0].strip()}),
             "문서_실제제목": file_name,
             "발급일": format_iso_from_tuple(dt_t),
             "만료일": "영구",
             "개정번호": "-",
-            "분류근거": "대용량 문서 직접 등록 (45MB 초과)",
+            "분류근거": "문서 보관함 직접 등록",
         }
 
     kw = parsed.get("키워드", "기타")
@@ -2747,7 +2872,7 @@ def api_archive_finalize_resumable(body: ResumableFinalizePayload, _user: Dict[s
         found.sort(key=lambda x: x.get("createdTime", ""), reverse=True)
         fid = found[0]["id"]
 
-    view_url = f"https://drive.google.com/file/d/{fid}/view"
+    view_url = f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){fid}/view"
     meta = _register_uploaded_file_to_db_and_index(
         file_id=fid,
         file_name=body.file_name,
@@ -2767,7 +2892,7 @@ def api_dashboard_deadlines(_user: Dict[str, Any] = Depends(require_user)):
 
 @app.get("/api/sync/pending-files")
 def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
-    """기등록 DB 문서 및 제품설명서·원재료위해요소분석을 원천 제외하고 현행 최신본만 선별"""
+    clean_stats = reconcile_and_clean_master_db_sheet()
     all_files, _, _ = load_entire_drive_workspace(force=True)
     sh = open_master_spreadsheet()
     tabs = ensure_master_tabs(sh)
@@ -2809,6 +2934,7 @@ def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
     return {
         "ok": True,
         "total_files": len(all_files),
+        "clean_stats": clean_stats,
         "pending_db_scan": pending_db,
         "pending_text_index": pending_idx,
     }
@@ -2816,7 +2942,6 @@ def api_sync_pending_files(_user: Dict[str, Any] = Depends(require_user)):
 
 @app.post("/api/sync/process-one")
 def api_sync_process_one(body: IndexSingleFilePayload, _user: Dict[str, Any] = Depends(require_user)):
-    """Vercel 60초 타임아웃 방지를 위해 프론트엔드 진행 게이지에서 1건씩 순차 호출하는 판독·인덱싱 엔드포인트"""
     if is_excluded_from_ai_corpus(body.file_name):
         return {"ok": True, "mode": "SKIPPED_EXCLUDED", "indexed_pages": 0}
 
@@ -2826,7 +2951,7 @@ def api_sync_process_one(body: IndexSingleFilePayload, _user: Dict[str, Any] = D
             file_name=body.file_name,
             mime_type=body.mime_type,
             folder_path=body.folder_path,
-            view_url=body.web_view_link or f"https://drive.google.com/file/d/{body.file_id}/view",
+            view_url=body.web_view_link or f"[https://drive.google.com/file/d/](https://drive.google.com/file/d/){body.file_id}/view",
             raw_bytes=None,
         )
         return {"ok": True, "mode": "DB_AND_INDEX", "result": meta}
@@ -2840,7 +2965,6 @@ def api_sync_process_one(body: IndexSingleFilePayload, _user: Dict[str, Any] = D
 
 @app.post("/api/ai/warm-cache")
 def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
-    """제품설명서·원재료위해요소분석을 원천 제외하고 핵심 기준서·선행요건·FSSC 규정만 12시간 활성 캐시에 적재"""
     api_key = _clean_gemini_api_key()
     if not api_key:
         raise HTTPException(status_code=500, detail="GEMINI_API_KEY 가 설정되지 않았습니다.")
@@ -2889,7 +3013,7 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
         "ttl": "43200s",
     }
     r = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/cachedContents?key={api_key}",
+        f"[https://generativelanguage.googleapis.com/v1beta/cachedContents?key=](https://generativelanguage.googleapis.com/v1beta/cachedContents?key=){api_key}",
         json=payload,
         timeout=50,
     )
@@ -2914,11 +3038,8 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
     return {"ok": True, "cache_name": cname, "included_docs": included_docs}
 
 
-
-
 @app.post("/api/chat/stream")
 def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(require_user)):
-    """멀티턴 맥락 유지 + 전 유형 기준서 동적 스캔 + 실시간 타이핑(SSE) + 클릭 즉시 열리는 정밀 음영 출처 반환"""
     user_q = body.message.strip()
     if not user_q:
         raise HTTPException(status_code=400, detail="질문을 입력해 주세요.")
@@ -2936,6 +3057,7 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
             f for f in all_files
             if any(str(f.get("folder_path", "")).startswith(k) for k in ("FSSC22000", "선행요건", "기준서", "인증서", "인허가 서류", "가설건축물", "수질검사", "물탱크청소", "모의회수"))
             and not is_blacklisted(f.get("name", ""))
+            and not is_excluded_from_ai_corpus(f.get("name", ""))
         ],
         infer_general_doc_slot,
     )
@@ -2984,29 +3106,31 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
     def _sse_generator() -> Generator[str, None, None]:
         yield f"data: {json.dumps({'type': 'status', 'text': '사내 최신 기준서 원문 대조 완료 — 답변 작성 중...'}, ensure_ascii=False)}\n\n"
 
-        req_body: Dict[str, Any] = {
-            "contents": contents_payload,
-        }
+        req_body: Dict[str, Any] = {"contents": contents_payload}
         if cache_nm:
             req_body["cachedContent"] = cache_nm
 
-        stream_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:streamGenerateContent?alt=sse&key={api_key}"
+        stream_url = f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){model_slug}:streamGenerateContent?alt=sse&key={api_key}"
         r = requests.post(stream_url, json=req_body, stream=True, timeout=55)
         if r.status_code != 200 and cache_nm:
             req_body.pop("cachedContent", None)
             r = requests.post(stream_url, json=req_body, stream=True, timeout=55)
 
         if r.status_code != 200:
+            r.encoding = "utf-8"
             err_t = f"AI 응답 생성 오류 (HTTP {r.status_code})"
             yield f"data: {json.dumps({'type': 'error', 'message': err_t}, ensure_ascii=False)}\n\n"
             return
 
         full_acc = ""
         sent_len = 0
-        cit_tag = "<CITATIONS>"
 
-        for raw_line in r.iter_lines(decode_unicode=True):
-            if not raw_line or not raw_line.startswith("data:"):
+        # requests 기본 ISO-8859-1 인코딩으로 인한 한글 깨짐 방지를 위해 UTF-8 바이트 직접 디코딩
+        for raw_bytes in r.iter_lines(decode_unicode=False):
+            if not raw_bytes:
+                continue
+            raw_line = raw_bytes.decode("utf-8", errors="replace").strip()
+            if not raw_line.startswith("data:"):
                 continue
             data_str = raw_line[5:].strip()
             if not data_str or data_str == "[DONE]":
@@ -3024,30 +3148,20 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
                 continue
             full_acc += delta
 
-            tag_idx = full_acc.find(cit_tag)
-            if tag_idx >= 0:
-                safe_end = tag_idx
+            m_tag = re.search(r"<\s*CITATIONS|\[\s*\{\s*\"번호\"", full_acc, re.IGNORECASE)
+            if m_tag:
+                safe_end = m_tag.start()
             else:
-                # '<CITATIONS>' 태그 조각이 화면에 잠깐 노출되는 현상 방지용 안전 버퍼
-                safe_end = max(sent_len, len(full_acc) - 14)
+                safe_end = max(sent_len, len(full_acc) - 24)
 
             if safe_end > sent_len:
                 out_piece = full_acc[sent_len:safe_end]
                 sent_len = safe_end
                 yield f"data: {json.dumps({'type': 'delta', 'text': out_piece}, ensure_ascii=False)}\n\n"
 
-        # 스트림 종료 후 남은 본문 및 <CITATIONS> 파싱
-        m_cit = re.search(r"<CITATIONS>\s*(\[.*?\])\s*</CITATIONS>", full_acc, re.DOTALL)
-        clean_body = full_acc[:m_cit.start()].strip() if m_cit else full_acc.split(cit_tag)[0].strip()
+        clean_body, raw_cits = _parse_citations_from_full_text(full_acc)
         if len(clean_body) > sent_len:
             yield f"data: {json.dumps({'type': 'delta', 'text': clean_body[sent_len:]}, ensure_ascii=False)}\n\n"
-
-        raw_cits: List[Dict[str, Any]] = []
-        if m_cit:
-            try:
-                raw_cits = json.loads(m_cit.group(1))
-            except Exception:
-                raw_cits = []
 
         resolved_cits = [resolve_citation_item_to_doc(c, latest_catalog_pool) for c in raw_cits]
         cited_fids = {c.get("file_id") for c in resolved_cits if c.get("file_id")}
@@ -3058,7 +3172,7 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
 
         yield f"data: {json.dumps({'type': 'done', 'clean_answer': clean_body, 'citations': resolved_cits, 'group_docs': extra_groups}, ensure_ascii=False)}\n\n"
 
-    return StreamingResponse(_sse_generator(), media_type="text/event-stream")
+    return StreamingResponse(_sse_generator(), media_type="text/event-stream; charset=utf-8")
 
 
 @app.get("/{full_path:path}")
