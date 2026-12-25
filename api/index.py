@@ -1,4 +1,4 @@
-# Build: 2026-12-25 17:18 KST — 원본 벡터격자(여백) 0.1pt 계승 · 무침범 개정일자 스탬프 · HWP 흑백 표준조판 · 고시 본문직결 · 롤백 검증본
+# Build: 2026-12-26 00:08 KST — pypdf 7.0.0+ 호환(PdfWriter 선등록 후 스탬프 병합) · 원본 벡터격자 계승 · HWP 흑백 1:1 교체 패치본
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -39,12 +39,10 @@ from pydantic import BaseModel
 
 try:
     from pypdf import PdfReader, PdfWriter
-    from pypdf.generic import ContentStream as PypdfContentStream
     PYPDF_INSTALLED = True
 except ImportError:
     PdfReader = None
     PdfWriter = None
-    PypdfContentStream = None
     PYPDF_INSTALLED = False
 
 try:
@@ -4725,63 +4723,41 @@ def _wrap_rl_text(c_obj, text: str, font_name: str, font_size: float, max_w: flo
 
 def _extract_exact_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, float]]:
     """
-    원본 HWP 변환 PDF 페이지의 벡터 선분(ContentStream m/l/re/cm)을 직접 해석하여
-    문서별 고유 여백(예: 팀의구성 51.4~543.9pt vs 중요관리점 30.5~564.8pt)과 상단 4분할 머리글 격자 좌표를 0.1pt 단위로 정밀 추출
+    pypdf 공식 공개 API(extract_text visitor_operand_before)로 페이지 상단 벡터 선분(m/l/re + CTM)을 해석하여
+    문서별 고유 여백(예: 51.4~543.9pt vs 30.5~564.8pt)과 4분할 머리글 격자 좌표를 pypdf 3.x~7.x+ 호환으로 정밀 추출
     """
-    if PypdfContentStream is None or orig_page is None:
+    if not PYPDF_INSTALLED or orig_page is None:
         return None
     try:
         pw = float(orig_page.mediabox.width)
         ph = float(orig_page.mediabox.height)
-        contents = orig_page.get_contents()
-        if not contents:
-            return None
-        cs = PypdfContentStream(contents, orig_page.pdf)
-        ctm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
-        ctm_stack: List[List[float]] = []
-        cur_pt = (0.0, 0.0)
+        cur_pt = [0.0, 0.0]
         h_segs: List[Tuple[float, float, float]] = []
         v_segs: List[Tuple[float, float, float]] = []
 
-        def _tx(x: float, y: float, m: List[float]) -> Tuple[float, float]:
-            return (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+        def _tx(x: float, y: float, m: Any) -> Tuple[float, float]:
+            return (float(m[0]) * x + float(m[2]) * y + float(m[4]), float(m[1]) * x + float(m[3]) * y + float(m[5]))
 
-        def _mul(m1: List[float], m2: List[float]) -> List[float]:
-            return [
-                m1[0] * m2[0] + m1[1] * m2[2],
-                m1[0] * m2[1] + m1[1] * m2[3],
-                m1[2] * m2[0] + m1[3] * m2[2],
-                m1[2] * m2[1] + m1[3] * m2[3],
-                m1[4] * m2[0] + m1[5] * m2[2] + m2[4],
-                m1[4] * m2[1] + m1[5] * m2[3] + m2[5],
-            ]
-
-        for operands, op in cs.operations:
-            if op == b"q":
-                ctm_stack.append(list(ctm))
-            elif op == b"Q" and ctm_stack:
-                ctm = ctm_stack.pop()
-            elif op == b"cm" and len(operands) == 6:
-                ctm = _mul([float(v) for v in operands], ctm)
-            elif op == b"m" and len(operands) == 2:
-                cur_pt = _tx(float(operands[0]), float(operands[1]), ctm)
+        def _vop(op: Any, operands: Any, cm: Any, _tm: Any):
+            if op == b"m" and len(operands) == 2:
+                px, py = _tx(float(operands[0]), float(operands[1]), cm)
+                cur_pt[0], cur_pt[1] = px, py
             elif op == b"l" and len(operands) == 2:
-                nxt_pt = _tx(float(operands[0]), float(operands[1]), ctm)
-                x1, y1 = cur_pt
-                x2, y2 = nxt_pt
-                if abs(y1 - y2) < 1.8 and abs(x2 - x1) > 30.0:
-                    ym = (y1 + y2) / 2.0
+                nx, ny = _tx(float(operands[0]), float(operands[1]), cm)
+                x1, y1 = cur_pt[0], cur_pt[1]
+                if abs(y1 - ny) < 1.8 and abs(nx - x1) > 30.0:
+                    ym = (y1 + ny) / 2.0
                     if ym > ph * 0.76:
-                        h_segs.append((ym, min(x1, x2), max(x1, x2)))
-                elif abs(x1 - x2) < 1.8 and abs(y2 - y1) > 14.0:
-                    xm = (x1 + x2) / 2.0
-                    if max(y1, y2) > ph * 0.76:
-                        v_segs.append((xm, min(y1, y2), max(y1, y2)))
-                cur_pt = nxt_pt
+                        h_segs.append((ym, min(x1, nx), max(x1, nx)))
+                elif abs(x1 - nx) < 1.8 and abs(ny - y1) > 14.0:
+                    xm = (x1 + nx) / 2.0
+                    if max(y1, ny) > ph * 0.76:
+                        v_segs.append((xm, min(y1, ny), max(y1, ny)))
+                cur_pt[0], cur_pt[1] = nx, ny
             elif op == b"re" and len(operands) == 4:
                 rx, ry, rw, rh = [float(v) for v in operands]
-                p1 = _tx(rx, ry, ctm)
-                p2 = _tx(rx + rw, ry + rh, ctm)
+                p1 = _tx(rx, ry, cm)
+                p2 = _tx(rx + rw, ry + rh, cm)
                 xa, xb = min(p1[0], p2[0]), max(p1[0], p2[0])
                 ya, yb = min(p1[1], p2[1]), max(p1[1], p2[1])
                 if yb > ph * 0.76:
@@ -4795,6 +4771,8 @@ def _extract_exact_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, f
                         v_segs.append((xa, ya, yb))
                         v_segs.append((xb, ya, yb))
 
+        orig_page.extract_text(visitor_operand_before=_vop)
+
         def _cluster_1d(vals: List[float], tol: float = 2.4) -> List[float]:
             if not vals:
                 return []
@@ -4807,20 +4785,17 @@ def _extract_exact_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, f
                     groups.append([v])
             return [sum(g) / len(g) for g in groups]
 
-        # 상단 전체 폭 가로선(폭 > pw * 0.65) 중에서 가장 위쪽 2개 이상을 머리글 상·하단 테두리로 식별
         wide_h = [s for s in h_segs if (s[2] - s[1]) > pw * 0.65 and s[0] > ph * 0.80]
         if len(wide_h) < 2:
             return None
         y_tops_sorted = sorted(_cluster_1d([s[0] for s in wide_h]), reverse=True)
         y_top = y_tops_sorted[0]
-        # y_top 아래로 48~98pt 사이에 위치한 전체 폭 가로선이 머리글 하단 테두리(y_bot)
         y_bot_cands = [y for y in y_tops_sorted[1:] if 45.0 <= (y_top - y) <= 105.0]
         if not y_bot_cands:
             return None
         y_bot = y_bot_cands[0]
         hdr_h = y_top - y_bot
 
-        # 머리글 세로 영역(y_bot - 3 .. y_top + 3) 안의 가로·세로 구분선 추출
         in_hdr_h = _cluster_1d([
             s[0] for s in h_segs
             if (y_bot + 8.0) < s[0] < (y_top - 8.0) and (s[2] - s[1]) > 45.0
@@ -4845,7 +4820,6 @@ def _extract_exact_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, f
             return None
         x1, x2 = mid_vs[0], mid_vs[-1]
 
-        # 우측 하단 2행('제정일자'/'개정일자') 세로 구분선 x2_sub
         sub_v = _cluster_1d([
             s[0] for s in v_segs
             if (x2 + 25.0) < s[0] < (x3 - 45.0)
@@ -5461,35 +5435,37 @@ def _render_standard_tables_to_pdf_bytes(
     return out_io.getvalue()
 
 
-def _detect_rev_date_cell_bbox_on_page(orig_page, page_w: float, page_h: float, fallback_grid: Optional[Dict[str, float]] = None) -> Tuple[float, float, float, float]:
+def _detect_rev_date_cell_bbox_on_page(orig_page, page_w: float, page_h: float) -> Optional[Tuple[float, float, float, float]]:
     """
-    1순위: 해당 페이지의 실제 PDF 벡터 테두리 격자(x2_sub..x3, y_bot..y_row2)에서 내부 여백 1.8pt를 둔 무결성 셀 영역 반환 (테두리 침범 0px)
-    2순위: 문서 1면에서 추출된 fallback_grid 계승
-    3순위: visitor_text 텍스트 좌표 탐지 (우측 외곽선 침범 방지 캡 적용)
+    해당 원본 페이지 상단에 실제 머리글 '개정일자' 칸이 존재할 때만 정확한 셀 내부 마스킹 좌표(mx, my, mw, mh)를 반환.
+    머리글이 없는 본문 연속표·별첨 페이지(예: 제품설명서 하위 면 등)에서는 None 을 반환해 본문 침범을 원천 방지.
     """
-    g = _extract_exact_header_grid_from_orig_page(orig_page) or fallback_grid
-    if g and g.get("x2_sub") and g.get("x3") and g.get("y_bot") and g.get("y_row2"):
+    page_grid = _extract_exact_header_grid_from_orig_page(orig_page)
+    if page_grid and page_grid.get("x2_sub") and page_grid.get("x3") and page_grid.get("y_bot") and page_grid.get("y_row2"):
         inset = 1.8
-        mx = g["x2_sub"] + inset
-        my = g["y_bot"] + inset
-        mw = max(40.0, (g["x3"] - g["x2_sub"]) - inset * 2.0)
-        mh = max(11.0, (g["y_row2"] - g["y_bot"]) - inset * 2.0)
+        mx = page_grid["x2_sub"] + inset
+        my = page_grid["y_bot"] + inset
+        mw = max(40.0, (page_grid["x3"] - page_grid["x2_sub"]) - inset * 2.0)
+        mh = max(11.0, (page_grid["y_row2"] - page_grid["y_bot"]) - inset * 2.0)
         return (mx, my, mw, mh)
 
     rev_lbl_xy: Optional[Tuple[float, float]] = None
+    has_est_lbl = False
     year_hits: List[Tuple[float, float]] = []
     try:
         def _vis(text, _cm, tm, _fd, _fs):
-            nonlocal rev_lbl_xy
+            nonlocal rev_lbl_xy, has_est_lbl
             t = (text or "").strip()
             if not t:
                 return
             tx, ty = float(tm[4]), float(tm[5])
-            if ty < page_h * 0.78 or tx < page_w * 0.50:
+            if ty < page_h * 0.78 or tx < page_w * 0.45:
                 return
             tc = t.replace(" ", "")
             if "개정일자" in tc:
                 rev_lbl_xy = (tx, ty)
+            if "제정일자" in tc:
+                has_est_lbl = True
             if re.search(r"20[0-3]\d", tc):
                 year_hits.append((tx, ty))
 
@@ -5498,44 +5474,60 @@ def _detect_rev_date_cell_bbox_on_page(orig_page, page_w: float, page_h: float, 
         pass
 
     if rev_lbl_xy and year_hits:
-        near = [d for d in year_hits if abs(d[1] - rev_lbl_xy[1]) <= 7.0 and d[0] > rev_lbl_xy[0] + 15.0]
+        near = [d for d in year_hits if abs(d[1] - rev_lbl_xy[1]) <= 7.5 and d[0] > rev_lbl_xy[0] + 15.0]
         if near:
             dx0, dy0 = near[0]
             return (dx0 - 4.0, dy0 - 2.6, 86.0, 13.8)
+        return (rev_lbl_xy[0] + 48.0, rev_lbl_xy[1] - 2.6, 86.0, 13.8)
 
-    if len(year_hits) >= 2:
+    if has_est_lbl and len(year_hits) >= 2:
         year_hits.sort(key=lambda x: x[1])
         dx0, dy0 = year_hits[0]
         return (dx0 - 4.0, dy0 - 2.6, 86.0, 13.8)
 
-    return (page_w * 0.745, page_h * 0.876, page_w * 0.165, 14.0)
+    return None
 
 
-def _stamp_rev_date_on_orig_page(orig_page, new_rev_date_iso: str, stamp_opts: Dict[str, Any], fallback_grid: Optional[Dict[str, float]] = None):
-    """미수정 원본 PDF 페이지의 우측 상단 머리글 '개정일자' 셀 내부만 테두리 손상 없이 마스킹하고 굵은 새 개정일자를 정중앙 오버레이"""
-    if not REPORTLAB_INSTALLED or not stamp_opts.get("enable_stamp", True):
-        return orig_page
-    global FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF
-    FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF = ensure_embedded_korean_pdf_fonts()
-
+def _attach_and_stamp_rev_date_on_writer(
+    writer_obj,
+    orig_page,
+    new_rev_date_iso: str,
+    stamp_opts: Dict[str, Any],
+) -> bool:
+    """
+    pypdf 7.0.0+ 호환 무결성 스탬프:
+    1) 먼저 원본 페이지에서 머리글 '개정일자' 칸 존재 여부와 좌표를 판별하고,
+    2) 반드시 PdfWriter 에 페이지를 먼저 등록(writer.add_page)한 뒤,
+    3) 등록된 writer 소속 PageObject 에 오버레이를 병합(merge_page)하여 DeprecationError 를 원천 차단.
+    """
     mb = orig_page.mediabox
     pw = float(mb.width)
     ph = float(mb.height)
 
-    mx, my, mw, mh = _detect_rev_date_cell_bbox_on_page(orig_page, pw, ph, fallback_grid=fallback_grid)
+    can_stamp = REPORTLAB_INSTALLED and bool(stamp_opts.get("enable_stamp", True))
+    bbox = _detect_rev_date_cell_bbox_on_page(orig_page, pw, ph) if can_stamp else None
+
+    attached_page = writer_obj.add_page(orig_page)
+    if attached_page is None:
+        attached_page = writer_obj.pages[-1]
+
+    if not can_stamp or bbox is None:
+        return False
+
+    global FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF
+    FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF = ensure_embedded_korean_pdf_fonts()
+
+    mx, my, mw, mh = bbox
     dx_pt = float(stamp_opts.get("dx_pt") or 0.0)
     dy_pt = float(stamp_opts.get("dy_pt") or 0.0)
     fs = float(stamp_opts.get("font_size") or 9.5)
-
     date_txt = _fmt_kr_header_date(new_rev_date_iso)
 
     ov_buf = io.BytesIO()
     oc = rl_canvas.Canvas(ov_buf, pagesize=(pw, ph))
-    # 1) 흰색 마스킹은 원본 테두리 안쪽(mx, my, mw, mh)에 고정해 글자 위치(dx/dy)를 미세 조정해도 외곽 테두리 선이 지워지지 않도록 보호
     oc.setFillColorRGB(1.0, 1.0, 1.0)
     oc.rect(mx, my, mw, mh, stroke=0, fill=1)
 
-    # 2) 셀 폭이 좁은 문서(18mm 여백 등)에서도 글자가 테두리에 닿지 않도록 자동 자간/크기 피팅
     fit_fs = fs
     while fit_fs > 7.4 and oc.stringWidth(_safe_pdf_text(date_txt, FONT_KR_BOLD), FONT_KR_BOLD, fit_fs) > (mw - 4.0):
         fit_fs -= 0.3
@@ -5547,8 +5539,8 @@ def _stamp_rev_date_on_orig_page(orig_page, new_rev_date_iso: str, stamp_opts: D
     oc.save()
 
     ov_reader = PdfReader(io.BytesIO(ov_buf.getvalue()))
-    orig_page.merge_page(ov_reader.pages[0])
-    return orig_page
+    attached_page.merge_page(ov_reader.pages[0])
+    return True
 
 
 def _sanitize_stamped_page_text(raw_txt: str, new_rev_date_iso: str) -> str:
@@ -5778,15 +5770,14 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
 
         if not replaced_here:
             orig_p_obj = orig_reader.pages[p_no - 1]
-            stamped_p = _stamp_rev_date_on_orig_page(orig_p_obj, eff_date, dp["stamp_opts"], fallback_grid=page_grid)
-            writer.add_page(stamped_p)
+            was_stamped = _attach_and_stamp_rev_date_on_writer(writer, orig_p_obj, eff_date, dp["stamp_opts"])
             np_no = len(writer.pages)
             page_map.append({
                 "new_page": np_no,
                 "orig_page": p_no,
-                "kind": "STAMPED_ORIG",
+                "kind": "STAMPED_ORIG" if was_stamped else "KEPT_ORIG",
                 "changed": False,
-                "label": f"원본 p.{p_no} 유지 (개정일자 갱신)",
+                "label": f"원본 p.{p_no} 유지 ({'개정일자 갱신' if was_stamped else '원본 그대로 보존'})",
             })
 
     if dp.get("has_flowchart") and (dp.get("flowchart_spec") or {}).get("nodes") and flow_target_p == 0:
