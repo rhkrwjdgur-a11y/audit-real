@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-25 17:02 KST — HWP 흑백 1:1 페이지 교체 · 원본:개정본 나란히 비교 뷰어 · 스탬프 미세보정 · 고시 본문직결 · 임시저장 · 롤백 통합본 -->
+<!-- Build: 2026-12-26 00:50 KST — 최대화 창 스크롤바 무한깜빡임(ResizeObserver 루프) 완전해결 · 원자적 좌우비교 렌더링 패치본 -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -557,6 +557,7 @@
       flex: 1;
       min-height: 0;
       overflow: auto;
+      scrollbar-gutter: stable;
       padding: 12px;
       display: flex;
       flex-direction: column;
@@ -1718,26 +1719,26 @@ function bindViewerResizer() {
 
 function attachViewerResizeObserver() {
   detachViewerResizeObserver();
-  const stage = document.getElementById('viewerStageContainer');
-  if (!stage || typeof ResizeObserver === 'undefined') return;
-  let lastW = stage.clientWidth;
-  let lastH = stage.clientHeight;
+  const pane = document.getElementById('rightViewerPane');
+  if (!pane || typeof ResizeObserver === 'undefined') return;
+  const initRect = pane.getBoundingClientRect();
+  let lastW = Math.round(initRect.width);
+  let lastH = Math.round(initRect.height);
 
-  _viewerResizeObserver = new ResizeObserver((entries) => {
-    for (const ent of entries) {
-      const w = Math.round(ent.contentRect.width);
-      const h = Math.round(ent.contentRect.height);
-      if (Math.abs(w - lastW) > 12 || Math.abs(h - lastH) > 12) {
-        lastW = w;
-        lastH = h;
-        if ((VIEWER_STATE.isGwDoc && VIEWER_STATE.gwActiveTab === 'BODY') || VIEWER_STATE.zoomMode === 'fit-page' || VIEWER_STATE.zoomMode === 'fit-width') {
-          clearTimeout(_resizeTimer);
-          _resizeTimer = setTimeout(() => paintActiveDocumentInViewer(), 110);
-        }
+  _viewerResizeObserver = new ResizeObserver(() => {
+    const rect = pane.getBoundingClientRect();
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    if (Math.abs(w - lastW) > 10 || Math.abs(h - lastH) > 10) {
+      lastW = w;
+      lastH = h;
+      if ((VIEWER_STATE.isGwDoc && VIEWER_STATE.gwActiveTab === 'BODY') || VIEWER_STATE.zoomMode === 'fit-page' || VIEWER_STATE.zoomMode === 'fit-width') {
+        clearTimeout(_resizeTimer);
+        _resizeTimer = setTimeout(() => paintActiveDocumentInViewer(), 120);
       }
     }
   });
-  _viewerResizeObserver.observe(stage);
+  _viewerResizeObserver.observe(pane);
 }
 
 function detachViewerResizeObserver() {
@@ -3774,13 +3775,16 @@ async function paintActiveDocumentInViewer() {
     const rc = VIEWER_STATE.revCompare;
     const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2.0), 2.75);
 
-    // [신규] 개정 좌(기존 원본) : 우(개정 완성본) 나란히 동기화 비교 렌더링
+    // [신규] 개정 좌(기존 원본) : 우(개정 완성본) 나란히 동기화 비교 렌더링 (무깜빡임 원자적 교체)
     if (rc && rc.active && rc.origFileId && (rc.mode === 'split' || rc.mode === 'orig')) {
-      stage.innerHTML = `<div style="padding:40px; color:#334155; font-weight:800; margin:auto;">⏳ 기존 원본 PDF와 개정 완성본 PDF를 나란히 대조 로딩 중입니다...</div>`;
+      const origCacheKey = `ORIG_${rc.origFileId}`;
+      if (!VIEWER_STATE.pdfDocCache[fid] || !VIEWER_STATE.pdfDocCache[origCacheKey]) {
+        stage.innerHTML = `<div style="padding:40px; color:#334155; font-weight:800; margin:auto;">⏳ 기존 원본 PDF와 개정 완성본 PDF를 나란히 대조 로딩 중입니다...</div>`;
+      }
       const origUrl = `/api/doc/stream/${encodeURIComponent(rc.origFileId)}?auth_token=${encodeURIComponent(AUTH_TOKEN)}`;
       const [newPdfDoc, origPdfDoc] = await Promise.all([
         _loadPdfJsDocCached(fid, { base64: VIEWER_STATE.previewBase64, url: streamUrl }),
-        _loadPdfJsDocCached(`ORIG_${rc.origFileId}`, { url: origUrl })
+        _loadPdfJsDocCached(origCacheKey, { url: origUrl })
       ]);
       if (seq !== VIEWER_STATE.renderSeq) return;
 
@@ -3797,18 +3801,18 @@ async function paintActiveDocumentInViewer() {
         label: `p.${VIEWER_STATE.page}`
       };
 
-      const availW = Math.max(240, stage.clientWidth - 28);
-      const availH = Math.max(240, stage.clientHeight - 54);
-      stage.innerHTML = '';
+      const availW = Math.max(240, stage.clientWidth - 32);
+      const availH = Math.max(220, stage.clientHeight - 68);
 
       if (rc.mode === 'orig') {
         const targetOrigP = mapEntry.orig_page > 0 ? Math.min(origPdfDoc.numPages, mapEntry.orig_page) : 1;
         const origWrap = await _buildSinglePdfPageCanvasWrap(origPdfDoc, targetOrigP, availW, availH, VIEWER_STATE.zoomMode, false, dpr, '');
+        if (seq !== VIEWER_STATE.renderSeq) return;
         const colBox = document.createElement('div');
         colBox.className = 'split-col-box';
         colBox.innerHTML = `<div class="split-col-tag orig">🕒 기존 원본 (${esc(rc.origFileName)}) — p.${targetOrigP} / ${origPdfDoc.numPages}</div>`;
         colBox.appendChild(origWrap);
-        stage.appendChild(colBox);
+        stage.replaceChildren(colBox);
         return;
       }
 
@@ -3842,9 +3846,10 @@ async function paintActiveDocumentInViewer() {
       const newWrap = await _buildSinglePdfPageCanvasWrap(newPdfDoc, VIEWER_STATE.page, colAvailW, availH, VIEWER_STATE.zoomMode, false, dpr, '');
       rightCol.appendChild(newWrap);
 
+      if (seq !== VIEWER_STATE.renderSeq) return;
       grid.appendChild(leftCol);
       grid.appendChild(rightCol);
-      stage.appendChild(grid);
+      stage.replaceChildren(grid);
       return;
     }
 
