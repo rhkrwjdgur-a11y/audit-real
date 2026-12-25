@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-26 01:32 KST — 좌우 비교 변경·추가 오버레이(빨간박스·연두형광펜 ON/OFF) + 한글/워드식 방향키 위치이동·표 세로선 드래그·새 표 삽입·개별 글자크기 조작 패치본 -->
+<!-- Build: 2026-12-26 02:35 KST — 무깜빡임(오프스크린 캔버스 원자교체) + 표 하단 세로폭(⇕)/행높이 마우스 드래그 + 하이브리드 원본셀 덮어쓰기 & 3-Pass 감사로그 패치본 -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -1384,6 +1384,85 @@
       font-weight: 800;
       text-align: center;
       color: var(--navy);
+    }
+
+    .pdf-tbl-bottom-resizer {
+      position: absolute;
+      height: 11px;
+      margin-top: -5.5px;
+      cursor: ns-resize;
+      pointer-events: auto;
+      z-index: 11;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pdf-tbl-bottom-resizer::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: rgba(37, 99, 235, 0.32);
+      transition: background 0.12s, height 0.12s;
+    }
+    .pdf-tbl-bottom-resizer:hover::before,
+    .pdf-tbl-bottom-resizer.dragging::before {
+      height: 3px;
+      background: #DC2626;
+    }
+    .pdf-tbl-bottom-resizer::after {
+      content: '⇕ 표 세로폭 드래그 조절';
+      position: relative;
+      font-size: 9.5px;
+      font-weight: 900;
+      background: #1E40AF;
+      color: #FFFFFF;
+      padding: 2px 7px;
+      border-radius: 99px;
+      line-height: 1.1;
+      box-shadow: 0 2px 5px rgba(0, 0, 0, 0.28);
+      white-space: nowrap;
+    }
+    .pdf-tbl-bottom-resizer:hover::after,
+    .pdf-tbl-bottom-resizer.dragging::after {
+      background: #DC2626;
+    }
+    .pdf-row-resizer {
+      position: absolute;
+      height: 6px;
+      margin-top: -3px;
+      cursor: row-resize;
+      pointer-events: auto;
+      z-index: 8;
+    }
+    .pdf-row-resizer:hover,
+    .pdf-row-resizer.dragging {
+      background: rgba(220, 38, 38, 0.42);
+    }
+    .rev-live-sync-pill {
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 99px;
+      background: #FEF08A;
+      color: #854D0E;
+      font-size: 10.8px;
+      font-weight: 900;
+    }
+    .rev-live-sync-pill.show {
+      display: inline-flex;
+    }
+    .pass3-log-box {
+      margin-bottom: 8px;
+      padding: 8px 11px;
+      background: #F0FDF4;
+      border: 1px solid #86EFAC;
+      border-left: 4px solid #16A34A;
+      border-radius: 8px;
+      font-size: 11.7px;
+      color: #14532D;
     }
   </style>
 </head>
@@ -3715,7 +3794,16 @@ function selectManipTarget(docIdx, targetType, sectionIdx = -1, nodeId = '', lab
     nodeId: String(nodeId || ''),
     label: String(label || targetType)
   };
-  renderMainShell();
+  // 전체 화면 재렌더링(깜빡임) 없이 우측 비교바 및 선택 테두리만 즉시 갱신!
+  const rcBar = document.querySelector('.rev-compare-bar');
+  if (rcBar && VIEWER_STATE.revCompare && VIEWER_STATE.revCompare.active) {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = renderRevCompareHeaderBarHtml(VIEWER_STATE.revCompare).trim();
+    if (tmp.firstElementChild) rcBar.replaceWith(tmp.firstElementChild);
+    paintActiveDocumentInViewerSilentOverlayOnly();
+  } else {
+    renderMainShell();
+  }
 }
 
 function renderRevCompareHeaderBarHtml(rc) {
@@ -3734,7 +3822,7 @@ function renderRevCompareHeaderBarHtml(rc) {
     <div class="rev-compare-bar">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
         <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-          <span style="font-weight:900; color:#38BDF8;">🔍 비교 모드:</span>
+          <span style="font-weight:900; color:#38BDF8;">🔍 비교 모드:</span><span id="revLiveSyncPill" class="rev-live-sync-pill">⏳ 무깜빡임 조판 반영 중...</span>
           ${hasOrig ? `
             <button type="button" class="btn btn-sm ${rc.mode === 'split' ? 'btn-ok' : 'btn-ghost-light'}"
               onclick="setRevCompareMode('split')">◫ 좌(원본) : 우(개정본)</button>
@@ -4134,6 +4222,7 @@ function attachDirectManipOverlaysToPageWrap(wrap, viewport, docIdx, layoutBoxes
     boxEl.title = shortLbl;
 
     if (isSelected) {
+      boxEl.setAttribute('data-manip-selected', '1');
       const tagEl = document.createElement('div');
       tagEl.className = 'pdf-manip-tag';
       tagEl.textContent = shortLbl;
@@ -4228,7 +4317,9 @@ function attachDirectManipOverlaysToPageWrap(wrap, viewport, docIdx, layoutBoxes
         const pxPerPt = vb.w / curTablePt;
 
         const onMove = (mv) => {
-          tblHandle.style.left = `${Math.round(rightEdgeVp[0] + (mv.clientX - startClientX))}px`;
+          const dxPx = mv.clientX - startClientX;
+          tblHandle.style.left = `${Math.round(rightEdgeVp[0] + dxPx)}px`;
+          boxEl.style.width = `${Math.max(40, Math.round(vb.w + dxPx))}px`;
         };
         const onUp = (upEv) => {
           window.removeEventListener('mousemove', onMove);
@@ -4238,12 +4329,104 @@ function attachDirectManipOverlaysToPageWrap(wrap, viewport, docIdx, layoutBoxes
           const dxPt = dxPx / Math.max(0.2, pxPerPt);
           const nextPt = curTablePt + dxPt;
           const nextPct = Math.max(35, Math.min(100, Math.round((nextPt / baseUsablePt) * 100)));
-          updateSectionLayoutOpt(docIdx, secIdx, 'table_width_pct', nextPct, true);
+          const secRefW = ((REVISION_STATE.docPlans[docIdx] || {}).sections || [])[secIdx];
+          if (secRefW) {
+            const loRefW = ensureSectionLayoutStructs(secRefW);
+            if (loRefW.patch_mode === 'inplace') loRefW.patch_mode = 'rebuild';
+          }
+          updateSectionLayoutOpt(docIdx, secIdx, 'table_width_pct', nextPct, true, true);
         };
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
       });
       layer.appendChild(tblHandle);
+
+      // [신규 1] 표 하단 외곽선 드래그 ➔ 표 전체 세로폭(⇕ target_table_height_pt) 아래·위로 자유롭게 늘리기/줄이기!
+      const curTableHeightPt = Math.max(36, Number(box.table_height_pt || (Number(box.pdf_rect[3]) - Number(box.pdf_rect[1]))));
+      const maxAvailHeightPt = Math.max(curTableHeightPt, Number(box.max_avail_height_pt || (Number(box.pdf_rect[3]) - 18)));
+      const botHandle = document.createElement('div');
+      botHandle.className = 'pdf-tbl-bottom-resizer';
+      botHandle.style.left = `${Math.round(vb.x)}px`;
+      botHandle.style.top = `${Math.round(vb.y + vb.h)}px`;
+      botHandle.style.width = `${Math.round(vb.w)}px`;
+      botHandle.title = '마우스로 위·아래로 드래그하여 표 전체 세로폭(세로 길이)을 좌측 원본 표 높이에 딱 맞게 조절합니다';
+
+      botHandle.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        botHandle.classList.add('dragging');
+        const startClientY = ev.clientY;
+        const pxPerPtY = vb.h / curTableHeightPt;
+
+        const onMove = (mv) => {
+          const dyPx = mv.clientY - startClientY;
+          const previewH = Math.max(36, vb.h + dyPx);
+          botHandle.style.top = `${Math.round(vb.y + previewH)}px`;
+          boxEl.style.height = `${Math.round(previewH)}px`;
+        };
+        const onUp = (upEv) => {
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          botHandle.classList.remove('dragging');
+          const dyPx = upEv.clientY - startClientY;
+          if (Math.abs(dyPx) < 2) return;
+          const dyPt = dyPx / Math.max(0.2, pxPerPtY);
+          const nextHeightPt = Math.max(45, Math.min(Math.round(maxAvailHeightPt), Math.round(curTableHeightPt + dyPt)));
+          const secRef = ((REVISION_STATE.docPlans[docIdx] || {}).sections || [])[secIdx];
+          if (secRef) {
+            const loRef = ensureSectionLayoutStructs(secRef);
+            if (loRef.patch_mode === 'inplace') loRef.patch_mode = 'rebuild';
+          }
+          updateSectionLayoutOpt(docIdx, secIdx, 'target_table_height_pt', nextHeightPt, true, true);
+          showToast(`⇕ 표 세로폭 ${nextHeightPt}pt 반영 중...`, 1400);
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+      layer.appendChild(botHandle);
+
+      // [신규 2] 표 각 행 하단 가로선 드래그 ➔ 개별 행 세로 높이(row_heights_override) 미세 조절!
+      if (Array.isArray(box.row_y_ranges) && box.row_y_ranges.length > 0) {
+        const pxPerPtRow = vb.h / curTableHeightPt;
+        box.row_y_ranges.forEach((rr) => {
+          const rIdxNum = Number(rr.row_idx);
+          const rTopPt = Number(rr.y_top);
+          const rBotPt = Number(rr.y_bot);
+          const origRowHPt = Math.max(8, rTopPt - rBotPt);
+          const rowBotVp = viewport.convertToViewportPoint(Number(box.pdf_rect[0]), rBotPt);
+          // 마지막 행 하단선은 전체 표 세로폭 핸들(botHandle)이 담당하므로 중복 방지
+          if (Math.abs(rowBotVp[1] - (vb.y + vb.h)) < 5) return;
+
+          const rHandle = document.createElement('div');
+          rHandle.className = 'pdf-row-resizer';
+          rHandle.style.left = `${Math.round(vb.x + 2)}px`;
+          rHandle.style.top = `${Math.round(rowBotVp[1])}px`;
+          rHandle.style.width = `${Math.max(20, Math.round(vb.w - 4))}px`;
+          rHandle.title = `${rIdxNum + 1}행 아래 가로선 드래그: 이 행의 세로폭만 개별 조절`;
+
+          rHandle.addEventListener('mousedown', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            rHandle.classList.add('dragging');
+            const startY = ev.clientY;
+            const onMove = (mv) => {
+              rHandle.style.top = `${Math.round(rowBotVp[1] + (mv.clientY - startY))}px`;
+            };
+            const onUp = (upEv) => {
+              window.removeEventListener('mousemove', onMove);
+              window.removeEventListener('mouseup', onUp);
+              rHandle.classList.remove('dragging');
+              const dyPx = upEv.clientY - startY;
+              if (Math.abs(dyPx) < 2) return;
+              const nextRhPt = Math.max(8.5, Math.min(240, Math.round((origRowHPt + dyPx / Math.max(0.2, pxPerPtRow)) * 10) / 10));
+              updateSectionSingleRowHeight(docIdx, secIdx, rIdxNum, nextRhPt);
+            };
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
+          });
+          layer.appendChild(rHandle);
+        });
+      }
     }
   });
 
@@ -4413,6 +4596,7 @@ async function paintActiveDocumentInViewer() {
       // 좌측 컬럼 (기존 원본 대응 페이지)
       const leftCol = document.createElement('div');
       leftCol.className = 'split-col-box';
+      leftCol.id = 'revSplitLeftCol';
       if (mapEntry.orig_page > 0 && mapEntry.orig_page <= origPdfDoc.numPages) {
         leftCol.innerHTML = `<div class="split-col-tag orig">🕒 [변경 전 원본] p.${mapEntry.orig_page} / ${origPdfDoc.numPages}</div>`;
         const origWrap = await _buildSinglePdfPageCanvasWrap(origPdfDoc, mapEntry.orig_page, colAvailW, availH, VIEWER_STATE.zoomMode, false, dpr, '', origOverlay);
@@ -4431,6 +4615,7 @@ async function paintActiveDocumentInViewer() {
       // 우측 컬럼 (개정 완성본 페이지)
       const rightCol = document.createElement('div');
       rightCol.className = 'split-col-box';
+      rightCol.id = 'revSplitRightCol';
       const pageAnns = revOverlay.diffAnns || [];
       const pModCnt = pageAnns.filter(a => a.kind === 'MODIFIED').length;
       const pAddCnt = pageAnns.filter(a => a.kind === 'ADDED').length;
@@ -5208,11 +5393,136 @@ async function loadOrigPageIntoDocPlan(docIdx, useAiTable = true) {
 
 // --- [신규] 원클릭 스탬프 위치 및 흑백 표 양식 미세 보정 핸들러 (즉시 우측 뷰어 재조판 연동) ---
 let _TUNE_PREVIEW_TIMER = null;
+let _SILENT_PREVIEW_SEQ = 0;
+
+function _setLiveSyncIndicator(on) {
+  const el = document.getElementById('revLiveSyncPill');
+  if (el) el.classList.toggle('show', Boolean(on));
+}
+
+function paintActiveDocumentInViewerSilentOverlayOnly() {
+  if (VIEWER_STATE.open && VIEWER_STATE.revCompare && VIEWER_STATE.revCompare.active) {
+    refreshRevPreviewSilently(Number(VIEWER_STATE.revCompare.docIdx || 0), true);
+  }
+}
+
+async function refreshRevPreviewSilently(docIdx, reuseCurrentBase64 = false) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  const stage = document.getElementById('viewerStageContainer');
+  const rc = VIEWER_STATE.revCompare;
+  if (!dp || !REVISION_STATE.commonMeta) return;
+  if (!VIEWER_STATE.open || !stage || !rc || !rc.active || Number(rc.docIdx) !== Number(docIdx)) {
+    return previewDraftDocInRightViewer(docIdx, VIEWER_STATE.open ? VIEWER_STATE.page : 0, true);
+  }
+
+  const mySeq = ++_SILENT_PREVIEW_SEQ;
+  _setLiveSyncIndicator(true);
+  try {
+    let b64Data = VIEWER_STATE.previewBase64;
+    if (!reuseCurrentBase64 || !b64Data) {
+      const res = await apiCall('/api/revision/preview-file', {
+        method: 'POST',
+        body: JSON.stringify({
+          common_meta: REVISION_STATE.commonMeta,
+          doc_plan: dp
+        })
+      });
+      if (mySeq !== _SILENT_PREVIEW_SEQ) return;
+      b64Data = res.base64_data;
+      VIEWER_STATE.previewBase64 = b64Data;
+      rc.pageMap = res.page_map || rc.pageMap;
+      rc.changedNewPages = res.changed_new_pages || rc.changedNewPages;
+      rc.revAnnotationsByPage = res.rev_annotations_by_page || {};
+      rc.origAnnotationsByPage = res.orig_annotations_by_page || {};
+      rc.origAnchorsByPage = res.orig_anchors_by_page || {};
+      rc.layoutBoxesByPage = res.layout_boxes_by_page || {};
+      rc.diffSummary = res.diff_summary || rc.diffSummary;
+    }
+
+    // 새 PDF 문서를 오프스크린 메모리에서만 렌더링 (기존 화면 캔버스는 절대 회색 로딩으로 지우지 않음!)
+    const tempKey = `SILENT_${dp.plan_id}_${mySeq}`;
+    const newPdfDoc = await _loadPdfJsDocCached(tempKey, { base64: b64Data });
+    if (mySeq !== _SILENT_PREVIEW_SEQ) {
+      delete VIEWER_STATE.pdfDocCache[tempKey];
+      return;
+    }
+    const prevFid = VIEWER_STATE.fileId;
+    VIEWER_STATE.fileId = tempKey;
+    if (prevFid && prevFid.startsWith('SILENT_') && prevFid !== tempKey) {
+      delete VIEWER_STATE.pdfDocCache[prevFid];
+    }
+
+    VIEWER_STATE.totalPages = newPdfDoc.numPages;
+    if (VIEWER_STATE.page > newPdfDoc.numPages) VIEWER_STATE.page = newPdfDoc.numPages;
+    const curP = VIEWER_STATE.page;
+    const pKey = String(curP);
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2.0), 2.75);
+    const mapEntry = (rc.pageMap || []).find(m => Number(m.new_page) === Number(curP)) || {
+      new_page: curP, orig_page: curP, label: `p.${curP}`
+    };
+
+    const revOverlay = {
+      side: 'rev',
+      docIdx: Number(docIdx),
+      showDiff: Boolean(REVISION_STATE.showDiffOverlay),
+      diffAnns: (rc.revAnnotationsByPage && rc.revAnnotationsByPage[pKey]) || [],
+      enableManip: Boolean(REVISION_STATE.directEditMode),
+      layoutBoxes: (rc.layoutBoxesByPage && rc.layoutBoxesByPage[pKey]) || []
+    };
+
+    const rightColEl = document.getElementById('revSplitRightCol');
+    if (rc.mode === 'split' && rc.origFileId && rightColEl) {
+      const availW = Math.max(240, stage.clientWidth - 32);
+      const availH = Math.max(220, stage.clientHeight - 68);
+      const colAvailW = Math.max(160, Math.floor((availW - 18) / 2));
+      const newWrap = await _buildSinglePdfPageCanvasWrap(
+        newPdfDoc, curP, colAvailW, availH, VIEWER_STATE.zoomMode, false, dpr, '', revOverlay
+      );
+      if (mySeq !== _SILENT_PREVIEW_SEQ) return;
+
+      const pageAnns = revOverlay.diffAnns || [];
+      const pModCnt = pageAnns.filter(a => a.kind === 'MODIFIED').length;
+      const pAddCnt = pageAnns.filter(a => a.kind === 'ADDED').length;
+      const pBadgeTxt = (REVISION_STATE.showDiffOverlay && (pModCnt || pAddCnt))
+        ? ` · 🟥수정 ${pModCnt} / 🟩추가 ${pAddCnt}`
+        : '';
+      const tagDiv = document.createElement('div');
+      tagDiv.className = 'split-col-tag rev';
+      tagDiv.textContent = `✅ [개정 완성본] p.${curP} / ${newPdfDoc.numPages} — ${mapEntry.label || ''}${pBadgeTxt}`;
+      // 좌측 [변경 전 원본] 캔버스는 전혀 건드리지 않고 우측 완성본만 1프레임 원자 교체!
+      rightColEl.replaceChildren(tagDiv, newWrap);
+    } else if (rc.mode === 'new') {
+      const availW = Math.max(240, stage.clientWidth - 28);
+      const availH = Math.max(240, stage.clientHeight - 28);
+      const newWrap = await _buildSinglePdfPageCanvasWrap(
+        newPdfDoc, curP, availW, availH, VIEWER_STATE.zoomMode, false, dpr, '', revOverlay
+      );
+      if (mySeq !== _SILENT_PREVIEW_SEQ) return;
+      stage.replaceChildren(newWrap);
+    } else {
+      await paintActiveDocumentInViewer();
+    }
+
+    const lbl = document.getElementById('viewerPageLabel');
+    if (lbl) lbl.textContent = `${curP} / ${newPdfDoc.numPages} 면`;
+    const rcBar = document.querySelector('.rev-compare-bar');
+    if (rcBar) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = renderRevCompareHeaderBarHtml(rc).trim();
+      if (tmp.firstElementChild) rcBar.replaceWith(tmp.firstElementChild);
+    }
+  } catch (_e) {
+  } finally {
+    if (mySeq === _SILENT_PREVIEW_SEQ) _setLiveSyncIndicator(false);
+  }
+}
+
 function scheduleLiveTunePreview(docIdx) {
+  _setLiveSyncIndicator(true);
   clearTimeout(_TUNE_PREVIEW_TIMER);
   _TUNE_PREVIEW_TIMER = setTimeout(() => {
-    previewDraftDocInRightViewer(docIdx, VIEWER_STATE.open ? VIEWER_STATE.page : 0, true);
-  }, 260);
+    refreshRevPreviewSilently(docIdx, false);
+  }, 200);
 }
 
 function ensureDocTuneStructs(dp) {
@@ -5223,10 +5533,13 @@ function ensureDocTuneStructs(dp) {
 function ensureSectionLayoutStructs(sec) {
   if (!sec) return {};
   sec.layout_opts = Object.assign({
+    patch_mode: 'auto',
     offset_x_pt: 0,
     offset_y_pt: 0,
     table_offset_y_pt: 0,
     table_width_pct: 100,
+    target_table_height_pt: 0,
+    row_heights_override: {},
     table_h_align: 'left',
     title_font_size: 0,
     body_font_size: 0,
@@ -5236,16 +5549,21 @@ function ensureSectionLayoutStructs(sec) {
     table_align: '',
     enable_vmerge: true
   }, sec.layout_opts || {});
+  sec.layout_opts.row_heights_override = sec.layout_opts.row_heights_override || {};
   const ncols = Array.isArray(sec.table_headers) ? sec.table_headers.length : 0;
   if (ncols > 0) {
     if (!Array.isArray(sec.col_weights) || sec.col_weights.length !== ncols) {
-      sec.col_weights = sec.table_headers.map(h => {
-        const hc = cleanCompactStr(h);
-        if (['no', '번호', '순번', '구분'].includes(hc)) return 0.55;
-        if (['개정번호', '작성자', '승인자', '담당', '보관기간', 'ccp', '주기', '기타', '비고'].includes(hc)) return 0.65;
-        if (['사유', '변경내용', '한계기준', '가공방법', '개선조치', '업무분장', '법적규격', '규격'].some(k => hc.includes(k))) return 2.3;
-        return 1.0;
-      });
+      if (Array.isArray(sec.orig_col_weights) && sec.orig_col_weights.length === ncols) {
+        sec.col_weights = sec.orig_col_weights.slice();
+      } else {
+        sec.col_weights = sec.table_headers.map(h => {
+          const hc = cleanCompactStr(h);
+          if (['no', '번호', '순번', '구분'].includes(hc)) return 0.55;
+          if (['개정번호', '작성자', '승인자', '담당', '보관기간', 'ccp', '주기', '기타', '비고'].includes(hc)) return 0.65;
+          if (['사유', '변경내용', '한계기준', '가공방법', '개선조치', '업무분장', '법적규격', '규격'].some(k => hc.includes(k))) return 2.3;
+          return 1.0;
+        });
+      }
     }
     if (!Array.isArray(sec.col_aligns) || sec.col_aligns.length !== ncols) {
       sec.col_aligns = Array(ncols).fill('auto');
@@ -5254,15 +5572,75 @@ function ensureSectionLayoutStructs(sec) {
   return sec.layout_opts;
 }
 
-function updateSectionLayoutOpt(docIdx, secIdx, key, val, triggerPreview = true) {
+function _syncStep3SectionReadoutsDom(docIdx, secIdx) {
+  const sec = ((REVISION_STATE.docPlans[docIdx] || {}).sections || [])[secIdx];
+  if (!sec || !sec.layout_opts) return;
+  const lo = sec.layout_opts;
+  const posLbl = document.getElementById(`lblSecPos_${docIdx}_${secIdx}`);
+  if (posLbl) posLbl.textContent = `✥ 위치(X:${lo.offset_x_pt} / Y:${lo.offset_y_pt}pt):`;
+  const thInp = document.getElementById(`inpSecTblH_${docIdx}_${secIdx}`);
+  if (thInp && document.activeElement !== thInp) thInp.value = Number(lo.target_table_height_pt || 0);
+  const twInp = document.getElementById(`inpSecTblW_${docIdx}_${secIdx}`);
+  if (twInp && document.activeElement !== twInp) twInp.value = Number(lo.table_width_pct || 100);
+  const rhLbl = document.getElementById(`lblSecRh_${docIdx}_${secIdx}`);
+  if (rhLbl) rhLbl.textContent = `행여백(${lo.row_height_delta >= 0 ? '+' : ''}${lo.row_height_delta}):`;
+  const tyLbl = document.getElementById(`lblSecTblY_${docIdx}_${secIdx}`);
+  if (tyLbl) tyLbl.textContent = `표상하(${lo.table_offset_y_pt}pt):`;
+  const pmSel = document.getElementById(`selPatchMode_${docIdx}_${secIdx}`);
+  if (pmSel && document.activeElement !== pmSel) pmSel.value = lo.patch_mode || 'auto';
+}
+
+function updateSectionLayoutOpt(docIdx, secIdx, key, val, triggerPreview = true, skipFullShellRender = true) {
   const dp = REVISION_STATE.docPlans[docIdx];
   const sec = dp && dp.sections && dp.sections[secIdx];
   if (!sec) return;
   const lo = ensureSectionLayoutStructs(sec);
   lo[key] = val;
   markRevisionDraftDirty();
-  renderMainShell();
+  if (skipFullShellRender) {
+    _syncStep3SectionReadoutsDom(docIdx, secIdx);
+  } else {
+    renderMainShell();
+  }
   if (triggerPreview) scheduleLiveTunePreview(docIdx);
+}
+
+function updateSectionSingleRowHeight(docIdx, secIdx, rowIdx, heightPt) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  const sec = dp && dp.sections && dp.sections[secIdx];
+  if (!sec) return;
+  const lo = ensureSectionLayoutStructs(sec);
+  lo.row_heights_override = lo.row_heights_override || {};
+  lo.row_heights_override[String(rowIdx)] = Number(heightPt);
+  if (lo.patch_mode === 'inplace') lo.patch_mode = 'rebuild';
+  markRevisionDraftDirty();
+  _syncStep3SectionReadoutsDom(docIdx, secIdx);
+  scheduleLiveTunePreview(docIdx);
+  showToast(`⇕ ${rowIdx + 1}행 세로폭 ${heightPt}pt 적용`, 1300);
+}
+
+function fitSectionTableHeightToOrigOrPage(docIdx, secIdx, mode = 'orig') {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  const sec = dp && dp.sections && dp.sections[secIdx];
+  if (!sec) return;
+  const lo = ensureSectionLayoutStructs(sec);
+  if (lo.patch_mode === 'inplace') lo.patch_mode = 'rebuild';
+  let targetH = 0;
+  if (mode === 'orig' && Number(sec.orig_table_height_pt || 0) >= 60) {
+    targetH = Math.round(Number(sec.orig_table_height_pt));
+  } else {
+    const rc = VIEWER_STATE.revCompare;
+    const boxes = (rc && rc.layoutBoxesByPage && rc.layoutBoxesByPage[String(VIEWER_STATE.page)]) || [];
+    const hitB = boxes.find(b => b.box_type === 'SEC_TABLE' && Number(b.section_idx) === Number(secIdx));
+    targetH = hitB && Number(hitB.max_avail_height_pt) > 80
+      ? Math.round(Number(hitB.max_avail_height_pt) - 8)
+      : (Number(sec.orig_table_height_pt || 0) >= 60 ? Math.round(Number(sec.orig_table_height_pt)) : 680);
+  }
+  lo.target_table_height_pt = targetH;
+  markRevisionDraftDirty();
+  _syncStep3SectionReadoutsDom(docIdx, secIdx);
+  scheduleLiveTunePreview(docIdx);
+  showToast(`⇕ 표 전체 세로폭을 ${targetH}pt (원본·용지 하단선)에 맞췄습니다.`);
 }
 
 function nudgeSectionOffset(docIdx, secIdx, dX, dY, isTableOnly = false) {
@@ -5270,6 +5648,7 @@ function nudgeSectionOffset(docIdx, secIdx, dX, dY, isTableOnly = false) {
   const sec = dp && dp.sections && dp.sections[secIdx];
   if (!sec) return;
   const lo = ensureSectionLayoutStructs(sec);
+  if (lo.patch_mode === 'inplace') lo.patch_mode = 'rebuild';
   if (dX !== 0) {
     lo.offset_x_pt = Math.max(-160, Math.min(160, Math.round((Number(lo.offset_x_pt || 0) + dX) * 10) / 10));
   }
@@ -5281,7 +5660,7 @@ function nudgeSectionOffset(docIdx, secIdx, dX, dY, isTableOnly = false) {
     }
   }
   markRevisionDraftDirty();
-  renderMainShell();
+  _syncStep3SectionReadoutsDom(docIdx, secIdx);
   scheduleLiveTunePreview(docIdx);
 }
 
@@ -5290,10 +5669,13 @@ function resetSectionLayoutOpts(docIdx, secIdx) {
   const sec = dp && dp.sections && dp.sections[secIdx];
   if (!sec) return;
   sec.layout_opts = {
+    patch_mode: 'auto',
     offset_x_pt: 0,
     offset_y_pt: 0,
     table_offset_y_pt: 0,
     table_width_pct: 100,
+    target_table_height_pt: 0,
+    row_heights_override: {},
     table_h_align: 'left',
     title_font_size: 0,
     body_font_size: 0,
@@ -5303,21 +5685,29 @@ function resetSectionLayoutOpts(docIdx, secIdx) {
     table_align: '',
     enable_vmerge: true
   };
-  sec.col_weights = [];
+  sec.col_weights = (Array.isArray(sec.orig_col_weights) && sec.orig_col_weights.length === (sec.table_headers || []).length)
+    ? sec.orig_col_weights.slice()
+    : [];
   ensureSectionLayoutStructs(sec);
   markRevisionDraftDirty();
-  renderMainShell();
+  _syncStep3SectionReadoutsDom(docIdx, secIdx);
   scheduleLiveTunePreview(docIdx);
+  showToast('↺ 표 크기·세로폭·위치 설정을 원본 기본값으로 초기화했습니다.', 1600);
 }
 
 function applyDraggedTableColWeights(docIdx, secIdx, nextWeights) {
   const dp = REVISION_STATE.docPlans[docIdx];
   const sec = dp && dp.sections && dp.sections[secIdx];
   if (!sec || !Array.isArray(nextWeights)) return;
-  ensureSectionLayoutStructs(sec);
+  const lo = ensureSectionLayoutStructs(sec);
+  if (lo.patch_mode === 'inplace') lo.patch_mode = 'rebuild';
   sec.col_weights = nextWeights.map(w => Math.max(0.15, Math.min(12, Math.round(Number(w || 1) * 1000) / 1000)));
   markRevisionDraftDirty();
-  renderMainShell();
+  nextWeights.forEach((w, ci) => {
+    const cwInp = document.getElementById(`inpColW_${docIdx}_${secIdx}_${ci}`);
+    if (cwInp && document.activeElement !== cwInp) cwInp.value = Math.round(Number(w) * 100) / 100;
+  });
+  _syncStep3SectionReadoutsDom(docIdx, secIdx);
   scheduleLiveTunePreview(docIdx);
 }
 
@@ -5380,8 +5770,14 @@ function nudgeSelectedManipTargetByKey(dX, dY) {
     } else {
       lo.offset_y_pt = Math.max(-220, Math.min(220, Math.round((Number(lo.offset_y_pt || 0) + dY) * 10) / 10));
     }
+    if (lo.patch_mode === 'inplace') lo.patch_mode = 'rebuild';
+    const selBoxDom = document.querySelector('.pdf-manip-box[data-manip-selected="1"]');
+    if (selBoxDom) {
+      selBoxDom.style.left = `${(parseFloat(selBoxDom.style.left || '0') + dX * 1.1)}px`;
+      selBoxDom.style.top = `${(parseFloat(selBoxDom.style.top || '0') - dY * 1.1)}px`;
+    }
     markRevisionDraftDirty();
-    renderMainShell();
+    _syncStep3SectionReadoutsDom(docIdx, act.sectionIdx);
     scheduleLiveTunePreview(docIdx);
     showToast(`⌨️ [${act.label}] 위치 이동 (좌우:${lo.offset_x_pt}pt / 상하:${lo.offset_y_pt}pt / 표간격:${lo.table_offset_y_pt}pt)`, 1500);
   }
@@ -5407,7 +5803,6 @@ function nudgeSelectedManipTargetFont(deltaFs) {
   if (act.targetType === 'FLOW_NODE' && dp.flowchart_spec) {
     dp.flowchart_spec.font_size_delta = Math.max(-2.5, Math.min(4.0, Math.round((Number(dp.flowchart_spec.font_size_delta || 0) + deltaFs) * 10) / 10));
     markRevisionDraftDirty();
-    renderMainShell();
     scheduleLiveTunePreview(docIdx);
     return;
   }
@@ -5426,7 +5821,6 @@ function nudgeSelectedManipTargetFont(deltaFs) {
       lo.body_font_size = Math.max(6.5, Math.min(20.0, Math.round((basePara + deltaFs) * 10) / 10));
     }
     markRevisionDraftDirty();
-    renderMainShell();
     scheduleLiveTunePreview(docIdx);
   }
 }
@@ -5464,7 +5858,6 @@ function nudgeDocStamp(docIdx, dX, dY, dFs) {
   dp.stamp_opts.dy_pt = Math.max(-180, Math.min(180, Math.round((Number(dp.stamp_opts.dy_pt || 0) + dY) * 10) / 10));
   dp.stamp_opts.font_size = Math.max(6.5, Math.min(16.0, Math.round((Number(dp.stamp_opts.font_size || 9.6) + dFs) * 10) / 10));
   markRevisionDraftDirty();
-  renderMainShell();
   scheduleLiveTunePreview(docIdx);
 }
 
@@ -5497,7 +5890,6 @@ function nudgeDocStyleFont(docIdx, deltaFs) {
   dp.style_opts.font_size_delta = Math.max(-3.5, Math.min(5.0, Math.round((Number(dp.style_opts.font_size_delta || 0) + deltaFs) * 10) / 10));
   dp.stamp_opts.font_size = Math.max(6.5, Math.min(16.0, Math.round((Number(dp.stamp_opts.font_size || 9.6) + deltaFs * 0.5) * 10) / 10));
   markRevisionDraftDirty();
-  renderMainShell();
   scheduleLiveTunePreview(docIdx);
 }
 
@@ -5507,7 +5899,6 @@ function nudgeDocStyleRowPad(docIdx, deltaPad) {
   ensureDocTuneStructs(dp);
   dp.style_opts.row_pad_delta = Math.max(-5.0, Math.min(14.0, Math.round((Number(dp.style_opts.row_pad_delta || 0) + deltaPad) * 10) / 10));
   markRevisionDraftDirty();
-  renderMainShell();
   scheduleLiveTunePreview(docIdx);
 }
 
@@ -5517,7 +5908,6 @@ function setDocStyleOption(docIdx, key, val) {
   ensureDocTuneStructs(dp);
   dp.style_opts[key] = val;
   markRevisionDraftDirty();
-  renderMainShell();
   scheduleLiveTunePreview(docIdx);
 }
 
@@ -7067,10 +7457,42 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
               </div>
             </div>
 
-            <!-- 한글·워드식 블록 개별 위치 · 표 폭(%) · 개별 글자크기(pt) · 행 높이 컨트롤 바 -->
+            ${(sec.pass_audit_log && (sec.pass_audit_log.pass1_source || sec.pass_audit_log.engine)) ? `
+              <details class="pass3-log-box">
+                <summary style="cursor:pointer; font-weight:900;">
+                  🕵️ 3-Pass 정밀 추출 · 화이트리스트 잠금 검증 로그 —
+                  Pass 1(${sec.pass_audit_log.pass1_source === 'PYTHON_VECTOR_GRID' ? '파이썬 벡터 2D 선분 추출' : '원본 1:1 박제'} ${Number(sec.pass_audit_log.orig_row_count || (sec.orig_table_rows || []).length)}행)
+                  ${Array.isArray(sec.pass_audit_log.applied_ops) ? ` · Pass 2 핀포인트 패치 ${sec.pass_audit_log.applied_ops.length}건` : ''}
+                  ${Array.isArray(sec.pass_audit_log.blocked_unrequested_ops) && sec.pass_audit_log.blocked_unrequested_ops.length ? ` · 🛡️ 미요청 변형 자동 차단 ${sec.pass_audit_log.blocked_unrequested_ops.length}건` : ' · Pass 3 미수정 셀 100% 원본 보존 확인'}
+                </summary>
+                <div style="margin-top:6px; line-height:1.55; color:#1E293B;">
+                  ${sec.pass_audit_log.pre_calc ? `<div style="background:#FFFFFF; padding:6px 8px; border-radius:5px; border:1px solid #BBF7D0; margin-bottom:5px;"><b>[Pass 2 사전 연산(&lt;pre_calc&gt;)]:</b> ${esc(sec.pass_audit_log.pre_calc)}</div>` : ''}
+                  ${(Array.isArray(sec.pass_audit_log.applied_ops) && sec.pass_audit_log.applied_ops.length) ? `
+                    <div><b>✅ 반영된 패치:</b> ${sec.pass_audit_log.applied_ops.map(op => `[${esc(op.op)}] Row ${Number(op.row_idx)+1} (${esc(op.row_label || op.col_name || '')}): “${esc(op.old_val)}” ➔ “${esc(op.new_val)}”`).join(' / ')}</div>
+                  ` : ''}
+                  ${(Array.isArray(sec.pass_audit_log.blocked_unrequested_ops) && sec.pass_audit_log.blocked_unrequested_ops.length) ? `
+                    <div style="color:#991B1B; margin-top:3px;"><b>🛡️ 화이트리스트 잠금으로 차단된 임의 변형:</b> ${sec.pass_audit_log.blocked_unrequested_ops.map(b => `Row ${Number(b.row_idx)+1}: “${esc(b.orig_val || '')}” ➔ “${esc(b.attempted_val || '')}” (${esc(b.block_reason)})`).join(' / ')}</div>
+                  ` : ''}
+                </div>
+              </details>
+            ` : ''}
+
+            <!-- 한글·워드식 블록 개별 위치 · 표 가로폭(%) · 표 세로폭(⇕ pt) · 하이브리드 패치모드 · 개별 글자크기 컨트롤 바 -->
             <div class="word-layout-toolbar">
-              <div class="word-mini-grp" title="블록 전체 상하좌우 위치 이동 (pt 단위, 우측 용지 클릭 후 키보드 방향키로도 조작 가능)">
-                <span style="font-weight:800; color:#1E40AF;">✥ 위치(X:${lo.offset_x_pt} / Y:${lo.offset_y_pt}pt):</span>
+              ${hasTable && sec.orig_cell_bboxes && Object.keys(sec.orig_cell_bboxes).length > 0 ? `
+                <div class="word-mini-grp" title="단순 수치 수정 시 원본 PDF 표 선·높이를 그대로 두고 바뀐 칸만 덮어쓰거나, 전체 표 크기 조절 시 재조판합니다">
+                  <span style="font-weight:900; color:#065F46;">🛡️ 조판모드:</span>
+                  <select id="selPatchMode_${curIdx}_${sIdx}" class="form-select" style="width:auto; padding:1px 6px; font-size:11.2px; font-weight:800;"
+                    onchange="updateSectionLayoutOpt(${curIdx}, ${sIdx}, 'patch_mode', this.value, true, true)">
+                    <option value="auto" ${(lo.patch_mode || 'auto') === 'auto' ? 'selected' : ''}>자동 (셀 덮어쓰기 우선)</option>
+                    <option value="inplace" ${lo.patch_mode === 'inplace' ? 'selected' : ''}>원본 PDF 셀만 덮어쓰기</option>
+                    <option value="rebuild" ${lo.patch_mode === 'rebuild' ? 'selected' : ''}>전체 표 재조판 (크기조절)</option>
+                  </select>
+                </div>
+              ` : ''}
+
+              <div class="word-mini-grp" title="블록 전체 상하좌우 위치 이동 (pt 단위, 우측 용지 클릭 후 키보드 방향키로도 무깜빡임 조작 가능)">
+                <span id="lblSecPos_${curIdx}_${sIdx}" style="font-weight:800; color:#1E40AF;">✥ 위치(X:${lo.offset_x_pt} / Y:${lo.offset_y_pt}pt):</span>
                 <button type="button" class="btn btn-sm" style="padding:1px 5px;" onclick="nudgeSectionOffset(${curIdx}, ${sIdx}, -2, 0, false)">◀</button>
                 <button type="button" class="btn btn-sm" style="padding:1px 5px;" onclick="nudgeSectionOffset(${curIdx}, ${sIdx}, 2, 0, false)">▶</button>
                 <button type="button" class="btn btn-sm" style="padding:1px 5px;" onclick="nudgeSectionOffset(${curIdx}, ${sIdx}, 0, 2, false)">▲</button>
@@ -7096,10 +7518,19 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                     onchange="updateSectionLayoutOpt(${curIdx}, ${sIdx}, 'table_body_font_size', Number(this.value || 0))" />
                 </div>
 
+                <div class="word-mini-grp" title="표 전체 세로폭(pt, 0=자동, 우측 표 맨 아래 ⇕ 바를 마우스로 아래로 끌어당겨도 즉시 조절됩니다)">
+                  <span style="font-weight:900; color:#B91C1C;">⇕ 표 세로폭(pt):</span>
+                  <input id="inpSecTblH_${curIdx}_${sIdx}" type="number" step="10" min="0" max="760" class="word-mini-inp" style="width:54px;"
+                    value="${Number(lo.target_table_height_pt || 0)}" placeholder="${Number(sec.orig_table_height_pt || 0) || '자동'}"
+                    onchange="if(REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].layout_opts.patch_mode==='inplace'){REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].layout_opts.patch_mode='rebuild';} updateSectionLayoutOpt(${curIdx}, ${sIdx}, 'target_table_height_pt', Math.max(0, Math.min(760, Number(this.value || 0))), true, true)" />
+                  <button type="button" class="btn btn-sm btn-primary" style="padding:1px 6px; font-size:10.8px;"
+                    onclick="fitSectionTableHeightToOrigOrPage(${curIdx}, ${sIdx}, 'orig')" title="좌측 원본 표 세로 길이(또는 용지 하단선)에 딱 맞게 표 세로폭을 자동 확장합니다">⇕ 원본·하단맞춤</button>
+                </div>
+
                 <div class="word-mini-grp" title="표 전체 가로 폭 비율(35%~100%) 및 표 정렬">
                   <span style="font-weight:800; color:#0F172A;">표 가로폭(%):</span>
-                  <input type="number" step="5" min="35" max="100" class="word-mini-inp" value="${Number(lo.table_width_pct || 100)}"
-                    onchange="updateSectionLayoutOpt(${curIdx}, ${sIdx}, 'table_width_pct', Math.max(35, Math.min(100, Number(this.value || 100))))" />
+                  <input id="inpSecTblW_${curIdx}_${sIdx}" type="number" step="5" min="35" max="100" class="word-mini-inp" value="${Number(lo.table_width_pct || 100)}"
+                    onchange="updateSectionLayoutOpt(${curIdx}, ${sIdx}, 'table_width_pct', Math.max(35, Math.min(100, Number(this.value || 100))), true, true)" />
                   <select class="form-select" style="width:auto; padding:1px 6px; font-size:11.2px;"
                     onchange="updateSectionLayoutOpt(${curIdx}, ${sIdx}, 'table_h_align', this.value)">
                     <option value="left" ${lo.table_h_align === 'left' ? 'selected' : ''}>표 좌측배치</option>
@@ -7109,10 +7540,10 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                 </div>
 
                 <div class="word-mini-grp" title="표 칸 세로 여백(행 높이) 증감 및 좌측 동일 분류 자동 세로병합">
-                  <span style="font-weight:800; color:var(--sub);">행높이(${lo.row_height_delta >= 0 ? '+' : ''}${lo.row_height_delta}):</span>
+                  <span id="lblSecRh_${curIdx}_${sIdx}" style="font-weight:800; color:var(--sub);">행여백(${lo.row_height_delta >= 0 ? '+' : ''}${lo.row_height_delta}):</span>
                   <button type="button" class="btn btn-sm" style="padding:1px 5px;" onclick="updateSectionLayoutOpt(${curIdx}, ${sIdx}, 'row_height_delta', Math.round((Number(REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].layout_opts.row_height_delta||0)-0.8)*10)/10)">−</button>
                   <button type="button" class="btn btn-sm" style="padding:1px 5px;" onclick="updateSectionLayoutOpt(${curIdx}, ${sIdx}, 'row_height_delta', Math.round((Number(REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].layout_opts.row_height_delta||0)+0.8)*10)/10)">+</button>
-                  <span style="font-weight:800; color:var(--sub); margin-left:3px;">표상하(${lo.table_offset_y_pt}pt):</span>
+                  <span id="lblSecTblY_${curIdx}_${sIdx}" style="font-weight:800; color:var(--sub); margin-left:3px;">표상하(${lo.table_offset_y_pt}pt):</span>
                   <button type="button" class="btn btn-sm" style="padding:1px 5px;" onclick="nudgeSectionOffset(${curIdx}, ${sIdx}, 0, 2, true)">▲</button>
                   <button type="button" class="btn btn-sm" style="padding:1px 5px;" onclick="nudgeSectionOffset(${curIdx}, ${sIdx}, 0, -2, true)">▼</button>
                   <label style="display:inline-flex; align-items:center; gap:3px; margin-left:4px; cursor:pointer; font-weight:800;">
@@ -7180,7 +7611,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                           </div>
                           <div style="display:flex; align-items:center; gap:4px; font-size:10.8px; font-weight:700; color:#475569;">
                             <span>폭:</span>
-                            <input type="number" step="0.15" min="0.15" max="10" class="word-mini-inp" style="width:44px; font-size:10.8px;"
+                            <input id="inpColW_${curIdx}_${sIdx}_${hIdx}" type="number" step="0.15" min="0.15" max="10" class="word-mini-inp" style="width:44px; font-size:10.8px;"
                               value="${Math.round(Number(cwVal) * 100) / 100}"
                               onchange="updateSectionColWeight(${curIdx}, ${sIdx}, ${hIdx}, this.value)" title="열 가로 너비 비율" />
                             <select style="padding:1px 3px; border:1px solid #CBD5E1; border-radius:4px; font-size:10.6px;"
@@ -7207,7 +7638,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                           return `
                           <td class="${isCellMod ? 'edit-cell-modified' : ''}">
                             <input class="form-input" style="padding:4px 6px; font-size:12px;" value="${esc(row[cIdx] !== undefined ? row[cIdx] : '')}"
-                              onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].table_rows[${rIdx}][${cIdx}]=this.value; markRevisionDraftDirty(); renderMainShell(); scheduleLiveTunePreview(${curIdx});" />
+                              onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].table_rows[${rIdx}][${cIdx}]=this.value; this.closest('td').classList.add('edit-cell-modified'); markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
                           </td>
                           `;
                         }).join('')}
