@@ -1,10 +1,4 @@
 {
-  "crons": [
-    {
-      "path": "/api/cron/monthly-regulatory",
-      "schedule": "0 0 1 * *"
-    }
-  ],
   "rewrites": [
     {
       "source": "/api/(.*)",
@@ -13,6 +7,16 @@
     {
       "source": "/(.*)",
       "destination": "/public/index.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/deadline-alerts",
+      "schedule": "30 23 * * *"
+    },
+    {
+      "path": "/api/cron/monthly-regulatory",
+      "schedule": "0 23 1 * *"
     }
   ]
 }
