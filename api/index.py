@@ -1,4 +1,4 @@
-# Build: 2026-12-26 00:08 KST — pypdf 7.0.0+ 호환(PdfWriter 선등록 후 스탬프 병합) · 원본 벡터격자 계승 · HWP 흑백 1:1 교체 패치본
+# Build: 2026-12-26 00:58 KST — 원본 규격표 행 축약·누락 차단(6500자 전수전달+누락검출게이트) · 무머리글 페이지 양식 1:1 계승 · 3단 세로병합 패치본
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -5132,26 +5132,31 @@ def _draw_hwp_bw_grid_table(
                 weights.append(0.45)
             elif hc in ("개정번호", "작성자", "승인자", "담당", "보관기간", "ccp", "주기"):
                 weights.append(0.68)
-            elif any(k in hc for k in ("사유", "변경내용", "한계기준", "가공방법", "개선조치", "업무분장", "규격")):
-                weights.append(1.75)
+            elif hc in ("기타", "비고"):
+                weights.append(0.42)
+            elif any(k in hc for k in ("사유", "변경내용", "한계기준", "가공방법", "개선조치", "업무분장", "법적규격", "규격")):
+                weights.append(2.45)
             else:
-                weights.append(1.0)
+                weights.append(0.92)
     else:
         weights = col_weights
 
     w_sum = sum(weights) or 1.0
     col_ws = [(wt / w_sum) * usable_w for wt in weights]
 
-    hdr_fs = max(7.2, min(11.5, 8.8 + fs_delta))
-    body_fs = max(6.8, min(11.2, 8.3 + fs_delta))
-    line_gap = max(2.0, 2.8 + pad_delta * 0.25)
-    cell_vpad = max(3.5, 6.2 + pad_delta)
+    dense_auto = -1.25 if len(rows) >= 32 else (-0.6 if len(rows) >= 24 else 0.0)
+    dense_pad_auto = -3.1 if len(rows) >= 32 else (-1.4 if len(rows) >= 24 else 0.0)
+    hdr_fs = max(6.8, min(11.5, 8.8 + dense_auto * 0.55 + fs_delta))
+    body_fs = max(6.4, min(11.2, 8.3 + dense_auto + fs_delta))
+    line_gap = max(1.3, 2.5 + (dense_pad_auto + pad_delta) * 0.25)
+    cell_vpad = max(2.1, 5.6 + dense_pad_auto + pad_delta)
+    min_rh_base = 11.6 if len(rows) >= 32 else (14.8 if len(rows) >= 24 else 17.5)
 
     def _measure_row(cells: List[str], fs: float, f_name: str) -> Tuple[List[List[str]], float]:
         padded = [str(x if x is not None else "").strip() for x in cells[:ncols]] + [""] * max(0, ncols - len(cells))
-        wrapped = [_wrap_rl_text(c_obj, padded[i], f_name, fs, max(20.0, col_ws[i] - 7.0)) for i in range(ncols)]
+        wrapped = [_wrap_rl_text(c_obj, padded[i], f_name, fs, max(18.0, col_ws[i] - 6.0)) for i in range(ncols)]
         max_l = max(len(lines_c) for lines_c in wrapped)
-        rh = max(17.5 + pad_delta, max_l * (fs + line_gap) + cell_vpad)
+        rh = max(10.8, min_rh_base + pad_delta, max_l * (fs + line_gap) + cell_vpad)
         return wrapped, rh
 
     hdr_wrapped, hdr_h = _measure_row(headers, hdr_fs, FONT_KR_VEC)
@@ -5163,7 +5168,7 @@ def _draw_hwp_bw_grid_table(
     while True:
         if cur_y - (hdr_h + (measured_rows[idx_r][1] if idx_r < total_r else 0)) < y_min:
             c_obj.showPage()
-            cur_y = _draw_yonsei_header_box(c_obj, header_meta) - 14.0
+            cur_y = (g["y_top"] - 8.0) if header_meta.get("omit_header_box") else (_draw_yonsei_header_box(c_obj, header_meta) - 14.0)
 
         page_top_y = cur_y
         cx = x_left
@@ -5194,14 +5199,22 @@ def _draw_hwp_bw_grid_table(
         page_meas = measured_rows[start_r:end_r]
         p_cnt = len(page_rows)
 
-        merge_cand_cols = [0, 1] if (enable_vmerge and ncols >= 4) else ([0] if (enable_vmerge and ncols >= 3) else [])
+        if enable_vmerge and ncols >= 5:
+            merge_cand_cols = [0, 1, 2]
+        elif enable_vmerge and ncols >= 4:
+            merge_cand_cols = [0, 1]
+        elif enable_vmerge and ncols >= 3:
+            merge_cand_cols = [0]
+        else:
+            merge_cand_cols = []
+
         spans: Dict[Tuple[int, int], int] = {}
         skip_cells: set = set()
         for c_i in merge_cand_cols:
             r_k = 0
             while r_k < p_cnt:
                 val_k = str(page_rows[r_k][c_i] if c_i < len(page_rows[r_k]) else "").strip()
-                if not val_k or val_k in ("-", "."):
+                if not val_k or val_k in ("-", ".") or (c_i >= 2 and re.match(r"^\d+(\.\d+)?$", val_k)):
                     spans[(r_k, c_i)] = 1
                     r_k += 1
                     continue
@@ -5210,11 +5223,15 @@ def _draw_hwp_bw_grid_table(
                     nxt_val = str(page_rows[r_k + span_len][c_i] if c_i < len(page_rows[r_k + span_len]) else "").strip()
                     if nxt_val != val_k:
                         break
-                    if c_i == 1:
-                        v0_a = str(page_rows[r_k][0] if len(page_rows[r_k]) > 0 else "").strip()
-                        v0_b = str(page_rows[r_k + span_len][0] if len(page_rows[r_k + span_len]) > 0 else "").strip()
-                        if v0_a and v0_b and v0_a != v0_b:
+                    parent_mismatch = False
+                    for p_col in range(c_i):
+                        va = str(page_rows[r_k][p_col] if p_col < len(page_rows[r_k]) else "").strip()
+                        vb = str(page_rows[r_k + span_len][p_col] if p_col < len(page_rows[r_k + span_len]) else "").strip()
+                        if va != vb:
+                            parent_mismatch = True
                             break
+                    if parent_mismatch:
+                        break
                     span_len += 1
                 spans[(r_k, c_i)] = span_len
                 for s_off in range(1, span_len):
@@ -5327,7 +5344,12 @@ def _render_single_or_multi_sections_pdf_bytes(
     sections: List[Dict[str, Any]],
     style_opts: Optional[Dict[str, Any]] = None,
 ) -> bytes:
-    """특정 원본 페이지를 1:1 교체(원본 좌우 여백 grid 계승)하거나 신규 추가하는 순수 흑백 본문 페이지 조판"""
+    """
+    특정 원본 페이지를 1:1 교체(원본 좌우 여백 grid 및 상단 4분할 머리글 유무까지 그대로 계승)하는 순수 흑백 본문 페이지 조판:
+    - 원본 페이지에 상단 4분할 머리글이 있으면 동일 격자 머리글 출력
+    - 원본 페이지에 상단 머리글이 없는 독립 규격표 페이지(예: 제품설명서 p.3 '식품의 기준 및 규격 (법적)')면
+      상단 박스 없이 중앙 큰 제목 + 우측 상단 기준일자를 배치하여 원본 양식과 이질감 없이 전체 세로 높이를 활용
+    """
     global FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF
     FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF = ensure_embedded_korean_pdf_fonts()
 
@@ -5336,16 +5358,22 @@ def _render_single_or_multi_sections_pdf_bytes(
     fs_delta = float(st.get("font_size_delta") or 0.0)
     pad_delta = float(st.get("row_pad_delta") or 0.0)
 
+    ps = header_meta.get("page_size") if isinstance(header_meta, dict) else None
+    eff_pagesize = (float(ps[0]), float(ps[1])) if (isinstance(ps, (list, tuple)) and len(ps) == 2) else RL_A4
     buf = io.BytesIO()
-    c_obj = rl_canvas.Canvas(buf, pagesize=RL_A4)
+    c_obj = rl_canvas.Canvas(buf, pagesize=eff_pagesize)
     g = _resolve_active_grid(header_meta)
     x_left, x_right = g["x0"], g["x3"]
     usable_w = x_right - x_left
-    y_min = 38.0
+    y_min = 32.0
+    omit_hdr = bool(header_meta.get("omit_header_box"))
 
-    cur_y = _draw_yonsei_header_box(c_obj, header_meta) - 15.0
+    if omit_hdr:
+        cur_y = eff_pagesize[1] - 48.0
+    else:
+        cur_y = _draw_yonsei_header_box(c_obj, header_meta) - 15.0
 
-    for sec in sections:
+    for sec_idx, sec in enumerate(sections):
         stitle = str(sec.get("section_title") or "").strip()
         sbody = str(sec.get("body_text") or "").strip()
         t_hdrs = sec.get("table_headers") or []
@@ -5353,9 +5381,17 @@ def _render_single_or_multi_sections_pdf_bytes(
 
         if cur_y < y_min + 55.0:
             c_obj.showPage()
-            cur_y = _draw_yonsei_header_box(c_obj, header_meta) - 15.0
+            cur_y = (eff_pagesize[1] - 44.0) if omit_hdr else (_draw_yonsei_header_box(c_obj, header_meta) - 15.0)
 
-        if stitle:
+        if omit_hdr and sec_idx == 0:
+            if stitle:
+                title_fs = max(11.5, min(16.0, 13.8 + fs_delta))
+                _draw_styled_string(c_obj, (x_left + x_right) / 2.0, cur_y, stitle[:80], body_font, title_fs, bold=True, align="center")
+                cur_y -= (title_fs + 5.0)
+            rev_dot = _fmt_full_dot_date(str(header_meta.get("rev_date") or ""))
+            _draw_styled_string(c_obj, x_right - 2.0, cur_y, rev_dot, FONT_KR_VEC, 8.2, bold=False, align="right")
+            cur_y -= 6.0
+        elif stitle:
             title_fs = max(8.5, min(13.0, 10.2 + fs_delta))
             _draw_styled_string(c_obj, x_left, cur_y, stitle[:80], body_font, title_fs, bold=True)
             cur_y -= (title_fs + 5.5)
@@ -5723,9 +5759,21 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
             start_orig_idx = 2
 
     for p_no in range(start_orig_idx, orig_total + 1):
-        page_grid = _extract_exact_header_grid_from_orig_page(orig_reader.pages[p_no - 1]) or inherited_grid
+        cur_orig_p = orig_reader.pages[p_no - 1]
+        cur_pw, cur_ph = float(cur_orig_p.mediabox.width), float(cur_orig_p.mediabox.height)
+        own_grid = _extract_exact_header_grid_from_orig_page(cur_orig_p)
+        page_grid = own_grid or (inherited_grid if abs(cur_pw - RL_A4[0]) < 15.0 else None)
+        orig_p_txt_head = (orig_pages_txt[p_no - 1][:240] if (p_no - 1) < len(orig_pages_txt) else "").replace(" ", "")
+        orig_has_hdr_box = bool(
+            own_grid is not None
+            or "제정일자" in orig_p_txt_head
+            or "개정일자" in orig_p_txt_head
+            or _detect_rev_date_cell_bbox_on_page(cur_orig_p, cur_pw, cur_ph) is not None
+        )
         p_hdr = dict(base_header)
         p_hdr["grid"] = page_grid
+        p_hdr["page_size"] = (cur_pw, cur_ph)
+        p_hdr["omit_header_box"] = (not orig_has_hdr_box)
         if per_page_sec.get(p_no):
             p_hdr["doc_section"] = per_page_sec[p_no]
 
@@ -6341,6 +6389,39 @@ def run_deterministic_and_ai_quality_gate(
         "title": "대상 문서별 본문 조항·표 실제 개정 반영 여부",
         "status": "WARN" if empty_body_docs else "PASS",
         "detail": (f"본문 교체 페이지 없이 개정이력/날짜만 갱신되는 문서: {', '.join(empty_body_docs)} (불필요 시 STEP 2에서 체크 해제 가능)" if empty_body_docs else "선택된 모든 문서에 구체적 본문 개정 페이지(신·구 대비)가 매핑되어 있음"),
+        "auto_fixable": False,
+    })
+
+    # 검증 2-B: 원본 교체 페이지 대비 기존 표 행·항목 임의 축약/누락 정량 검사
+    shrink_issues = []
+    for d in active_docs:
+        outlines_map = {int(o.get("page_no", 0)): int(o.get("char_len", 0)) for o in (d.get("page_outlines") or []) if isinstance(o, dict)}
+        by_tp: Dict[int, List[Dict[str, Any]]] = {}
+        for s in (d.get("sections") or []):
+            if s.get("enabled", True) and int(s.get("target_orig_page") or 0) > 0:
+                by_tp.setdefault(int(s["target_orig_page"]), []).append(s)
+        for tp_no, s_list in by_tp.items():
+            orig_chars = outlines_map.get(tp_no, 0)
+            if orig_chars >= 450:
+                new_blob = ""
+                for s in s_list:
+                    new_blob += str(s.get("section_title") or "") + str(s.get("body_text") or "")
+                    new_blob += "".join(str(h) for h in (s.get("table_headers") or []))
+                    for r in (s.get("table_rows") or []):
+                        if isinstance(r, list):
+                            new_blob += "".join(str(c) for c in r)
+                new_chars = len(re.sub(r"\s+", "", new_blob))
+                if new_chars < orig_chars * 0.68:
+                    fn_s = str(d.get("new_file_name") or d.get("orig_file_name") or "")
+                    shrink_issues.append(
+                        f"{fn_s} (원본 p.{tp_no}): 원본 분량({orig_chars}자) 대비 개정 초안({new_chars}자)이 {round((1 - new_chars / orig_chars) * 100)}% 축소됨 — 세부 규격 행 임의 요약/누락 감지"
+                    )
+
+    checks.append({
+        "check_id": "CHK_NO_OMISSION",
+        "title": "원본 교체 페이지 내 기존 세부 항목·규격 행 누락/축약 방지 검사",
+        "status": "FAIL" if shrink_issues else "PASS",
+        "detail": " / ".join(shrink_issues) if shrink_issues else "교체 대상 페이지의 원본 세부 항목 분량 보존 양호 (임의 요약·누락 없음)",
         "auto_fixable": False,
     })
 
@@ -6967,7 +7048,7 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                 if len(chosen_pages) >= 3:
                     break
 
-        p_dump = "\n".join([f"  [원본 p.{pno} 전체 원문 | 좌측머리글: {om['per_page_section'].get(pno, om['default_doc_section'])}]\n  {pt[:1600]}" for _, pno, pt in chosen_pages])
+        p_dump = "\n".join([f"  [원본 p.{pno} 전체 원문 (글자수:{len(pt)}자) | 좌측머리글: {om['per_page_section'].get(pno, om['default_doc_section'])}]\n  {pt[:6500]}" for _, pno, pt in chosen_pages])
         target_context_blocks.append(
             f"=== 후보문서 파일ID: {tf['id']} | 폴더ID: {folder_id} | 경로: {tf['folder_path']} | 총페이지: {p_cnt}p | "
             f"제정일: {om['est_date']} | 법인명: {om['corp_name']} | 코드: {om['doc_code']} | 파일명: {tf['name']} ===\n{p_dump}"
@@ -7038,9 +7119,11 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
 
 [핀포인트 설계 5대 절대 규칙 — 위반 금지]
 1. **과잉 연쇄 개정 절대 금지**: 본문 내용이 바뀌지 않는데 개정이력 줄만 추가하려고 `1. 팀의구성.pdf`나 `YS-품질-P-600 법규관리규정` 같은 문서를 절대 포함하지 마십시오! 오직 실제 본문 표·수치·공정이 수정되는 문서(예: 규격 변경이면 `2. 제품설명서` 및 필요한 경우 `6. HACCP PLAN` 해당 규격 페이지 등 1~3건)만 `doc_plans`에 넣으십시오.
-2. **원본 페이지 1:1 교체(`target_orig_page`) 및 기존 수치 100% 보존**:
+2. **원본 페이지 1:1 교체(`target_orig_page`) 및 기존 행·열·세부항목 축약/누락 절대 금지 (가장 중요)**:
    - 위 `[원본 p.X 전체 원문]`에서 수정할 내용이 위치한 **정확한 원본 페이지 번호(`X`)**를 `target_orig_page`에 숫자로 기재하십시오. (새로 맨 끝에 추가할 페이지만 `0`)
-   - 해당 페이지를 조판할 때 **수정 대상이 아닌 나머지 행·컬럼·한계기준 온도·시간·메쉬·과산화수소 수치·일보 명칭은 `[원본 p.X 전체 원문]` 및 위 아산공장 팩트와 단 한 글자도 바꾸지 말고 그대로 유지**하십시오! (절대 데칸타 멸균 같은 없는 설비나 30~35% 같은 잘못된 수치를 지어내지 마십시오.)
+   - **행 축약·통합·생략 절대 금지**: 원본 페이지 표에 수록된 모든 행(예: 비타민 A, B1, B2, B6, C, D, E, 나이아신, 엽산, 단백질, 칼슘, 철분, 아연 등 개별 영양성분 13개 행 각각의 기준치/상한치, 당뇨환자용 3개 행, 암환자용 5개 행[제품 1mL(g)당 1kcal 이상 포함], 생물학적·이화학적 조단백질/조지방/무기질/비타민 행 등)을 **단 1개 행도 생략하거나 '영양성분 기준 적용' 같은 1줄 요약문으로 뭉개지 말고 원본 행 개수 그대로 전수 출력**하십시오!
+   - **컬럼 구조 및 미개정 수치 변형 금지**: 원본 표의 다단 컬럼 구성(예: 구분(유형) / 구분 / 항목 / 법적규격 / 기타 등)과 미개정 수치(예: 방사능 131I 100 이하 및 134Cs+137Cs 50 이하 구분, 세균수 제외 단서 문구 등)를 임의로 합치거나 변형하지 말고 원본 그대로 유지하십시오.
+   - `section_title`은 원본 페이지 상단의 실제 제목(예: `식품의 기준 및 규격 (법적)`)을 그대로 사용하고 불필요한 부연 설명(`body_text`)을 임의로 추가하지 마십시오.
 3. **무엇을 어디서 어떻게 바꾸는지 명확화(`what_changes_detail`)**: 두루뭉술하게 "최신화함"이라고 쓰지 말고, 담당자가 즉시 납득할 수 있도록 ① 무엇이 바뀌는지(변경 전 기준 ➔ 변경 후 기준), ② 어느 문서 몇 페이지(`p.X`)의 어떤 표/조항을 고치는지를 구체적 문장 배열로 제시하십시오.
 4. **6열 제조공정도(`has_flowchart`)**: 제조공정이 실제로 추가·변경될 때만 `3. 제조공정설명서`에서 `has_flowchart: true`로 설정하고, 단순 법적 규격·문구·인원 개정일 때는 반드시 `has_flowchart: false`로 두어 기존 원본 공정도 도면을 그대로 보존하십시오.
 5. **표 셀 내부 특수기호 보존**: `℃`, `Φ`, `±`, `μl/s` 등 단위를 생략하지 말고 정확히 표기하십시오.
@@ -7147,6 +7230,7 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             {
                 "page_no": p_i + 1,
                 "section": (om_info.get("per_page_section") or {}).get(p_i + 1, ""),
+                "char_len": len(re.sub(r"\s+", "", pt or "")),
                 "snippet": re.sub(r"\s+", " ", (pt or ""))[:110],
             }
             for p_i, pt in enumerate(pages_for_outline)
