@@ -1,4 +1,4 @@
-# Build: 2026-12-26 01:15 KST — 비교뷰어 변경·추가 정밀 하이라이트 좌표(빨간박스·형광펜) + 한글/워드식 방향키 위치·표폭·칸너비·개별글자크기 직접조작 엔진 패치본
+# Build: 2026-12-26 02:25 KST — 하이브리드 원본셀 부분덮어쓰기(In-Place) + 파이썬 벡터 선분 2D 표복원 + 3-Pass 화이트리스트 잠금 + 표 세로폭(⇕)/행높이 드래그 엔진 패치본
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -4527,7 +4527,7 @@ def _ensure_pages_for_doc(file_obj: Dict[str, Any], idx_store: Dict[str, Any]) -
 
 
 def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, default_code: str, author: str) -> Dict[str, Any]:
-    """문서 개정 플랜·페이지 교체·스타일·개정일자 스탬프·한글/워드식 표/위치/글자크기 미세보정 옵션을 방어적으로 정규화"""
+    """문서 개정 플랜·원본 벡터표 스냅샷·하이브리드 패치모드·세로폭(target_table_height_pt)·3-Pass 감사로그 정규화"""
     dp.setdefault("plan_id", f"DOC-{idx}")
     dp["include"] = bool(dp.get("include", dp.get("track", "DIRECT") == "DIRECT"))
     dp["track"] = str(dp.get("track") or "DIRECT").upper()
@@ -4539,7 +4539,6 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
     dp["include_rev_cover"] = bool(dp.get("include_rev_cover", True))
     dp["has_existing_rev_cover"] = bool(dp.get("has_existing_rev_cover", False))
 
-    # 스타일 미세 조정 옵션 (글꼴, 글자크기 증감, 행간 증감, 표 정렬)
     raw_style = dp.get("style_opts") if isinstance(dp.get("style_opts"), dict) else {}
     dp["style_opts"] = {
         "font_family": str(raw_style.get("font_family") or dp.get("default_font_family") or "gothic"),
@@ -4548,7 +4547,6 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
         "table_align": str(raw_style.get("table_align") or "auto"),
     }
 
-    # 미수정 원본 페이지 우상단 '개정일자' 스탬프 미세 조정 옵션 (위치 dx/dy pt, 글자 크기, 활성 여부)
     raw_stamp = dp.get("stamp_opts") if isinstance(dp.get("stamp_opts"), dict) else {}
     dp["stamp_opts"] = {
         "enable_stamp": bool(raw_stamp.get("enable_stamp", True)),
@@ -4633,17 +4631,21 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
             for orow in sec.get("orig_table_rows"):
                 if isinstance(orow, list):
                     oc_list = [str(c if c is not None else "").strip() for c in orow[:o_ncols]]
+                    oc_list += [""] * max(0, o_ncols - len(oc_list))
                     orig_rows_norm.append(oc_list)
 
-        raw_cw = sec.get("col_weights") if isinstance(sec.get("col_weights"), list) else []
-        norm_cw: List[float] = []
-        if hdrs and len(raw_cw) == len(hdrs):
-            try:
-                parsed_cw = [max(0.15, min(12.0, float(w))) for w in raw_cw]
-                if sum(parsed_cw) > 0:
-                    norm_cw = [round(w, 4) for w in parsed_cw]
-            except Exception:
-                norm_cw = []
+        def _norm_weights_list(raw_w: Any, target_len: int) -> List[float]:
+            if target_len > 0 and isinstance(raw_w, list) and len(raw_w) == target_len:
+                try:
+                    pw = [max(0.12, min(12.0, float(w))) for w in raw_w]
+                    if sum(pw) > 0:
+                        return [round(w, 4) for w in pw]
+                except Exception:
+                    pass
+            return []
+
+        norm_cw = _norm_weights_list(sec.get("col_weights"), len(hdrs))
+        orig_cw = _norm_weights_list(sec.get("orig_col_weights"), len(orig_hdrs) or len(hdrs))
 
         raw_ca = sec.get("col_aligns") if isinstance(sec.get("col_aligns"), list) else []
         norm_ca: List[str] = []
@@ -4657,6 +4659,9 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
         t_cell_align = str(raw_lo.get("table_align") or "").lower()
         if t_cell_align not in ("", "auto", "left", "center", "right"):
             t_cell_align = ""
+        p_mode = str(raw_lo.get("patch_mode") or "auto").lower()
+        if p_mode not in ("auto", "inplace", "rebuild"):
+            p_mode = "auto"
 
         def _safe_float(val: Any, lo: float, hi: float, default: float = 0.0) -> float:
             try:
@@ -4666,20 +4671,48 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
             except Exception:
                 return default
 
+        raw_rh_ov = raw_lo.get("row_heights_override") if isinstance(raw_lo.get("row_heights_override"), dict) else {}
+        norm_rh_ov: Dict[str, float] = {}
+        for rk, rv in raw_rh_ov.items():
+            if re.match(r"^\d+$", str(rk)):
+                fv = _safe_float(rv, 8.0, 280.0, 0.0)
+                if fv > 0:
+                    norm_rh_ov[str(rk)] = fv
+
         layout_opts = {
+            "patch_mode": p_mode,
             "offset_x_pt": _safe_float(raw_lo.get("offset_x_pt"), -160.0, 160.0, 0.0),
             "offset_y_pt": _safe_float(raw_lo.get("offset_y_pt"), -220.0, 220.0, 0.0),
             "table_offset_y_pt": _safe_float(raw_lo.get("table_offset_y_pt"), -160.0, 160.0, 0.0),
             "table_width_pct": _safe_float(raw_lo.get("table_width_pct"), 35.0, 100.0, 100.0),
+            "target_table_height_pt": _safe_float(raw_lo.get("target_table_height_pt"), 0.0, 790.0, 0.0),
+            "row_heights_override": norm_rh_ov,
             "table_h_align": t_h_align,
             "title_font_size": _safe_float(raw_lo.get("title_font_size"), 0.0, 24.0, 0.0),
             "body_font_size": _safe_float(raw_lo.get("body_font_size"), 0.0, 20.0, 0.0),
             "table_hdr_font_size": _safe_float(raw_lo.get("table_hdr_font_size"), 0.0, 18.0, 0.0),
             "table_body_font_size": _safe_float(raw_lo.get("table_body_font_size"), 0.0, 18.0, 0.0),
-            "row_height_delta": _safe_float(raw_lo.get("row_height_delta"), -6.0, 28.0, 0.0),
+            "row_height_delta": _safe_float(raw_lo.get("row_height_delta"), -8.0, 32.0, 0.0),
             "table_align": t_cell_align,
             "enable_vmerge": bool(raw_lo.get("enable_vmerge", True)),
         }
+
+        raw_bboxes = sec.get("orig_cell_bboxes") if isinstance(sec.get("orig_cell_bboxes"), dict) else {}
+        norm_bboxes: Dict[str, List[float]] = {}
+        for bk, bv in raw_bboxes.items():
+            if isinstance(bv, (list, tuple)) and len(bv) == 4:
+                try:
+                    norm_bboxes[str(bk)] = [round(float(x), 2) for x in bv]
+                except Exception:
+                    pass
+
+        def _norm_rect4(r_val: Any) -> List[float]:
+            if isinstance(r_val, (list, tuple)) and len(r_val) == 4:
+                try:
+                    return [round(float(x), 2) for x in r_val]
+                except Exception:
+                    pass
+            return []
 
         try:
             tgt_p = max(0, int(re.sub(r"[^0-9]", "", str(sec.get("target_orig_page") or 0)) or 0))
@@ -4704,6 +4737,13 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
             "orig_body_text": str(sec.get("orig_body_text") or ""),
             "orig_table_headers": orig_hdrs,
             "orig_table_rows": orig_rows_norm,
+            "orig_col_weights": orig_cw,
+            "orig_cell_bboxes": norm_bboxes,
+            "orig_table_rect": _norm_rect4(sec.get("orig_table_rect")),
+            "orig_top_date_rect": _norm_rect4(sec.get("orig_top_date_rect")),
+            "orig_table_height_pt": _safe_float(sec.get("orig_table_height_pt"), 0.0, 790.0, 0.0),
+            "orig_detected_fs": _safe_float(sec.get("orig_detected_fs"), 0.0, 16.0, 0.0),
+            "pass_audit_log": sec.get("pass_audit_log") if isinstance(sec.get("pass_audit_log"), dict) else {},
             "col_weights": norm_cw,
             "col_aligns": norm_ca,
             "layout_opts": layout_opts,
@@ -4715,6 +4755,7 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
 def _new_layout_diff_collector() -> Dict[str, Any]:
     return {
         "rev_anns": {},
+        "orig_anns": [],
         "layout_boxes": {},
         "orig_anchors": [],
     }
@@ -4763,6 +4804,17 @@ def _find_all_sub_positions(haystack: str, needle: str) -> List[int]:
     return out
 
 
+def _norm_cell_val_for_diff(val: Any) -> str:
+    """단순 공백·기호·접두어('기준치:', '상한치:') 차이로 인한 가짜 빨간박스 오탐을 방지하고 실제 문구·수치 변경만 정밀 비교"""
+    s = str(val if val is not None else "").strip()
+    if not s or s in ("-", ".", "—"):
+        return ""
+    s = re.sub(r"(기준치|상한치)\s*[:：]\s*", "", s)
+    if _clean_match_str(s) in ("-", ""):
+        return ""
+    return _clean_match_str(s)
+
+
 def _classify_table_row_and_cells_diff(
     headers: List[str],
     row_cells: List[str],
@@ -4773,15 +4825,14 @@ def _classify_table_row_and_cells_diff(
     new_text_hint: str = "",
 ) -> Tuple[str, List[int], str]:
     """
-    표 행/셀 단위 수정(MODIFIED) vs 신규 추가(ADDED) vs 유지(UNCHANGED) 정밀 판별기:
-    - 저장되는 실제 PDF는 순수 흑백을 유지하고, 비교 뷰어용 좌표 레이어 생성에만 사용
-    - 동일 항목명(예: 공통 '단백질' vs 암환자용 '단백질')이 한 페이지에 복수 존재해도 모든 후보 위치를 대조해 오탐을 차단
+    표 행/셀 단위 수정(MODIFIED) vs 신규 추가(ADDED) vs 유지(UNCHANGED) 정밀 판별기 v2:
+    - 단순 행 위치 이동이나 공백·표기 포맷 차이만 있을 때는 빨간 박스를 치지 않고, 실제 수치·내용이 바뀐 셀만 정확히 표시
     """
     ncols = max(1, len(headers))
     if is_whole_added:
         return ("ADDED", list(range(ncols)), "")
 
-    clean_cells = [_clean_match_str(c) for c in row_cells[:ncols]]
+    clean_cells = [_norm_cell_val_for_diff(c) for c in row_cells[:ncols]]
     clean_cells += [""] * max(0, ncols - len(clean_cells))
     if not any(clean_cells):
         return ("UNCHANGED", [], "")
@@ -4804,90 +4855,87 @@ def _classify_table_row_and_cells_diff(
 
     raw_anchor_txt = str(row_cells[anchor_col] if anchor_col < len(row_cells) else "").strip()
 
-    # 1) 원본 표 스냅샷(orig_table_rows)이 있는 경우 셀 1:1 정밀 비교
+    # 1) 원본 표 스냅샷(orig_table_rows)과 1:1 대조 (가장 정확 — 행 순서가 바뀌어도 복합 키 및 최소 차이 행 매칭)
     if isinstance(orig_rows_snap, list) and len(orig_rows_snap) > 0:
         key_end = anchor_col + 1
         cur_key = tuple(clean_cells[:key_end])
-        matched_orig: Optional[List[str]] = None
+        candidates: List[List[str]] = []
+
         if row_idx < len(orig_rows_snap) and isinstance(orig_rows_snap[row_idx], list):
-            cand = [_clean_match_str(c) for c in orig_rows_snap[row_idx][:ncols]]
+            c0 = [_norm_cell_val_for_diff(c) for c in orig_rows_snap[row_idx][:ncols]]
+            c0 += [""] * max(0, ncols - len(c0))
+            if tuple(c0[:key_end]) == cur_key:
+                candidates.append(c0)
+
+        for orow in orig_rows_snap:
+            if not isinstance(orow, list):
+                continue
+            cand = [_norm_cell_val_for_diff(c) for c in orow[:ncols]]
             cand += [""] * max(0, ncols - len(cand))
             if tuple(cand[:key_end]) == cur_key:
-                matched_orig = cand
-        if matched_orig is None:
-            for orow in orig_rows_snap:
-                if not isinstance(orow, list):
-                    continue
-                cand = [_clean_match_str(c) for c in orow[:ncols]]
-                cand += [""] * max(0, ncols - len(cand))
-                if tuple(cand[:key_end]) == cur_key:
-                    matched_orig = cand
-                    break
-        if matched_orig is None and clean_cells[anchor_col]:
+                candidates.append(cand)
+
+        if not candidates and clean_cells[anchor_col]:
             for orow in orig_rows_snap:
                 if isinstance(orow, list) and anchor_col < len(orow):
-                    if _clean_match_str(orow[anchor_col]) == clean_cells[anchor_col]:
-                        matched_orig = [_clean_match_str(c) for c in orow[:ncols]]
-                        matched_orig += [""] * max(0, ncols - len(matched_orig))
-                        break
-        if matched_orig is None:
-            return ("ADDED", list(range(ncols)), raw_anchor_txt)
-        mod_cols = [i for i in range(ncols) if clean_cells[i] != matched_orig[i]]
-        if not mod_cols:
-            return ("UNCHANGED", [], "")
-        return ("MODIFIED", mod_cols, raw_anchor_txt)
+                    if _norm_cell_val_for_diff(orow[anchor_col]) == clean_cells[anchor_col]:
+                        cand = [_norm_cell_val_for_diff(c) for c in orow[:ncols]]
+                        cand += [""] * max(0, ncols - len(cand))
+                        candidates.append(cand)
 
-    # 2) 원본 페이지 원문(orig_page_compact) 기반 행/수치 정밀 대조
+        if not candidates:
+            return ("ADDED", list(range(ncols)), raw_anchor_txt)
+
+        best_mod_cols: Optional[List[int]] = None
+        for cand in candidates:
+            m_cols = [i for i in range(ncols) if clean_cells[i] != cand[i]]
+            if best_mod_cols is None or len(m_cols) < len(best_mod_cols):
+                best_mod_cols = m_cols
+                if not best_mod_cols:
+                    break
+
+        if not best_mod_cols:
+            return ("UNCHANGED", [], "")
+        return ("MODIFIED", best_mod_cols, raw_anchor_txt)
+
+    # 2) 폴백: 스냅샷이 없는 구형 초안의 경우, 좁은 글자 거리 오탐을 없애고 실제 원본 페이지 전체에 없는 수치·토큰만 MODIFIED 처리
     if not orig_page_compact:
         return ("ADDED", list(range(ncols)), raw_anchor_txt)
 
     anchor_str = clean_cells[anchor_col]
     anchor_stem = _clean_match_str(re.sub(r"\([^)]*\)", "", raw_anchor_txt)) or anchor_str
-
     positions = _find_all_sub_positions(orig_page_compact, anchor_str)
     if not positions and len(anchor_stem) >= 2:
         positions = _find_all_sub_positions(orig_page_compact, anchor_stem)
-
     if not positions:
         return ("ADDED", list(range(ncols)), raw_anchor_txt)
 
-    best_mod_cols: Optional[List[int]] = None
-    hint_comp = _clean_match_str(new_text_hint)
+    best_mods_fb: Optional[List[int]] = None
     for pos in positions:
-        local_window = orig_page_compact[max(0, pos - 50) : min(len(orig_page_compact), pos + len(anchor_str) + 190)]
-        cand_mods: List[int] = []
-        for c_i in range(ncols):
-            if c_i <= anchor_col:
+        wide_window = orig_page_compact[max(0, pos - 120) : min(len(orig_page_compact), pos + len(anchor_str) + 420)]
+        cand_mods = []
+        for c_i in range(anchor_col + 1, ncols):
+            norm_v = clean_cells[c_i]
+            if not norm_v:
                 continue
-            raw_v = str(row_cells[c_i] if c_i < len(row_cells) else "").strip()
-            if not raw_v or raw_v in ("-", "."):
-                continue
+            raw_v = str(row_cells[c_i] if c_i < len(row_cells) else "")
             stripped_v = re.sub(r"(기준치|상한치)\s*[:：]?\s*", " ", raw_v)
             tokens = [
                 _clean_match_str(t)
-                for t in re.split(r"[/|\n]+", stripped_v)
+                for t in re.split(r"[/|\n,]+", stripped_v)
                 if len(_clean_match_str(t)) >= 1 and _clean_match_str(t) not in ("-", "")
             ]
-            cell_missing = False
-            for tk in tokens:
-                if tk not in local_window and tk not in orig_page_compact:
-                    cell_missing = True
-                    break
-                if re.match(r"^\d+(\.\d+)?", tk) and tk not in local_window:
-                    cell_missing = True
-                    break
-            if cell_missing:
+            if any((tk not in wide_window and tk not in orig_page_compact) for tk in tokens):
                 cand_mods.append(c_i)
-            elif hint_comp and len(anchor_stem) >= 2 and anchor_stem in hint_comp and any(tk in hint_comp for tk in tokens if len(tk) >= 2):
-                if _clean_match_str(raw_v) not in local_window:
-                    cand_mods.append(c_i)
-        if best_mod_cols is None or len(cand_mods) < len(best_mod_cols):
-            best_mod_cols = cand_mods
-            if not best_mod_cols:
+            elif any((re.match(r"^\d+(\.\d+)?$", tk) and tk not in wide_window) for tk in tokens):
+                cand_mods.append(c_i)
+        if best_mods_fb is None or len(cand_mods) < len(best_mods_fb):
+            best_mods_fb = cand_mods
+            if not best_mods_fb:
                 break
 
-    if best_mod_cols:
-        return ("MODIFIED", best_mod_cols, raw_anchor_txt)
+    if best_mods_fb:
+        return ("MODIFIED", best_mods_fb, raw_anchor_txt)
     return ("UNCHANGED", [], "")
 
 
@@ -5114,6 +5162,717 @@ def _resolve_active_grid(header_meta: Dict[str, Any]) -> Dict[str, float]:
         "y_row2": y_top - row_h * 2.0,
         "y_bot": y_top - row_h * 3.0,
     }
+
+
+def _slice_single_page_pdf_bytes(orig_reader, page_no_1based: int) -> bytes:
+    """특정 원본 페이지 1장만 잘라낸 경량 PDF 바이트 생성 (Gemini 멀티모달 시각 대조용)"""
+    if not PYPDF_INSTALLED or orig_reader is None:
+        return b""
+    idx0 = page_no_1based - 1
+    if idx0 < 0 or idx0 >= len(orig_reader.pages):
+        return b""
+    w = PdfWriter()
+    w.add_page(orig_reader.pages[idx0])
+    out = io.BytesIO()
+    w.write(out)
+    return out.getvalue()
+
+
+def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool = False) -> Optional[Dict[str, Any]]:
+    """
+    [Pass 1 핵심] 파이썬 벡터 선분(m/l/re + CTM) 및 글자 좌표(visitor_text) 기반 2차원 표 복원기:
+    - AI를 거치지 않고 원본 HWP 변환 PDF의 실제 표 격자 선분과 병합 셀(rowspan/colspan),
+      각 칸의 정확한 PDF 좌표(orig_cell_bboxes), 열 너비 비율(col_weights), 표 전체 세로폭(orig_table_height_pt)을 결정론적으로 추출
+    """
+    if not PYPDF_INSTALLED or orig_page is None:
+        return None
+    try:
+        pw = float(orig_page.mediabox.width)
+        ph = float(orig_page.mediabox.height)
+        hdr_grid = None if omit_header_box else _extract_exact_header_grid_from_orig_page(orig_page)
+        body_y_max = (float(hdr_grid["y_bot"]) - 3.5) if (hdr_grid and hdr_grid.get("y_bot")) else (ph - 12.0)
+
+        cur_pt = [0.0, 0.0]
+        h_segs: List[Tuple[float, float, float]] = []
+        v_segs: List[Tuple[float, float, float]] = []
+        txt_frags: List[Tuple[float, float, str, float]] = []
+
+        def _tx(x: float, y: float, m: Any) -> Tuple[float, float]:
+            return (float(m[0]) * x + float(m[2]) * y + float(m[4]), float(m[1]) * x + float(m[3]) * y + float(m[5]))
+
+        def _vop(op: Any, operands: Any, cm: Any, _tm: Any):
+            if op == b"m" and len(operands) == 2:
+                px, py = _tx(float(operands[0]), float(operands[1]), cm)
+                cur_pt[0], cur_pt[1] = px, py
+            elif op == b"l" and len(operands) == 2:
+                nx, ny = _tx(float(operands[0]), float(operands[1]), cm)
+                x1, y1 = cur_pt[0], cur_pt[1]
+                if abs(y1 - ny) < 1.9 and abs(nx - x1) > 12.0:
+                    ym = (y1 + ny) / 2.0
+                    if 10.0 <= ym <= body_y_max + 2.0:
+                        h_segs.append((ym, min(x1, nx), max(x1, nx)))
+                elif abs(x1 - nx) < 1.9 and abs(ny - y1) > 7.5:
+                    xm = (x1 + nx) / 2.0
+                    if min(y1, ny) < body_y_max + 2.0:
+                        v_segs.append((xm, min(y1, ny), min(body_y_max + 2.0, max(y1, ny))))
+                cur_pt[0], cur_pt[1] = nx, ny
+            elif op == b"re" and len(operands) == 4:
+                rx, ry, rw, rh = [float(v) for v in operands]
+                p1 = _tx(rx, ry, cm)
+                p2 = _tx(rx + rw, ry + rh, cm)
+                xa, xb = min(p1[0], p2[0]), max(p1[0], p2[0])
+                ya, yb = min(p1[1], p2[1]), max(p1[1], p2[1])
+                if ya <= body_y_max + 2.0:
+                    yb_c = min(yb, body_y_max + 2.0)
+                    if (yb - ya) <= 2.8 and (xb - xa) > 12.0:
+                        ym = (ya + yb) / 2.0
+                        if ym <= body_y_max + 2.0:
+                            h_segs.append((ym, xa, xb))
+                    elif (xb - xa) <= 2.8 and (yb_c - ya) > 7.5:
+                        v_segs.append(((xa + xb) / 2.0, ya, yb_c))
+                    elif (xb - xa) > 12.0 and (yb_c - ya) > 7.5:
+                        if ya >= 10.0:
+                            h_segs.append((ya, xa, xb))
+                        if yb <= body_y_max + 2.0:
+                            h_segs.append((yb, xa, xb))
+                        v_segs.append((xa, ya, yb_c))
+                        v_segs.append((xb, ya, yb_c))
+
+        def _vtxt(text: Any, _cm: Any, tm: Any, _fd: Any, fs: Any):
+            s = str(text or "")
+            if not s.strip():
+                return
+            tx, ty = float(tm[4]), float(tm[5])
+            if ty > body_y_max + 4.0 or ty < 8.0:
+                return
+            eff_fs = abs(float(fs or 8.5) * (float(tm[0]) if abs(float(tm[0])) > 0.1 else 1.0))
+            eff_fs = max(5.5, min(20.0, eff_fs if eff_fs > 1.0 else 8.5))
+            txt_frags.append((tx, ty, s.strip(), eff_fs))
+
+        orig_page.extract_text(visitor_operand_before=_vop, visitor_text=_vtxt)
+
+        def _cluster_coords(vals: List[float], tol: float = 2.6) -> List[float]:
+            if not vals:
+                return []
+            sv = sorted(vals)
+            grps: List[List[float]] = [[sv[0]]]
+            for v in sv[1:]:
+                if abs(v - grps[-1][-1]) <= tol:
+                    grps[-1].append(v)
+                else:
+                    grps.append([v])
+            return [sum(g) / len(g) for g in grps]
+
+        wide_h = [s for s in h_segs if (s[2] - s[1]) > pw * 0.42]
+        if len(wide_h) < 2:
+            return None
+
+        tbl_x0 = min(s[1] for s in wide_h)
+        tbl_x1 = max(s[2] for s in wide_h)
+        tbl_w = tbl_x1 - tbl_x0
+        if tbl_w < pw * 0.42:
+            return None
+
+        cand_ys = [
+            s[0] for s in h_segs
+            if s[2] > tbl_x0 + 10.0 and s[1] < tbl_x1 - 10.0 and (s[2] - s[1]) >= 22.0
+        ]
+        raw_y_Desc = sorted(_cluster_coords(cand_ys, tol=2.8), reverse=True)
+        y_lines: List[float] = []
+        for yv in raw_y_Desc:
+            if not y_lines or (y_lines[-1] - yv) >= 7.2:
+                y_lines.append(yv)
+        if len(y_lines) < 3:
+            return None
+
+        tbl_y_top, tbl_y_bot = y_lines[0], y_lines[-1]
+        tbl_h = tbl_y_top - tbl_y_bot
+        if tbl_h < 32.0:
+            return None
+
+        cand_xs = [
+            s[0] for s in v_segs
+            if (tbl_x0 - 3.5) <= s[0] <= (tbl_x1 + 3.5)
+            and s[2] > tbl_y_bot + 5.0 and s[1] < tbl_y_top - 5.0
+            and (min(s[2], tbl_y_top) - max(s[1], tbl_y_bot)) >= 11.0
+        ]
+        raw_x_Asc = sorted(_cluster_coords(cand_xs + [tbl_x0, tbl_x1], tol=3.0))
+        x_lines: List[float] = []
+        for xv in raw_x_Asc:
+            if not x_lines or (xv - x_lines[-1]) >= 16.0:
+                x_lines.append(xv)
+        if len(x_lines) < 3 or len(x_lines) > 13:
+            return None
+
+        nrows_elem = len(y_lines) - 1
+        ncols = len(x_lines) - 1
+
+        def _has_h_line(y_ref: float, xa: float, xb: float) -> bool:
+            span = max(8.0, xb - xa)
+            cov = 0.0
+            for ym, sx0, sx1 in h_segs:
+                if abs(ym - y_ref) <= 3.4:
+                    ov = min(xb, sx1) - max(xa, sx0)
+                    if ov > 0:
+                        cov = max(cov, ov)
+            return cov >= span * 0.45
+
+        def _has_v_line(x_ref: float, yb: float, yt: float) -> bool:
+            span = max(6.0, yt - yb)
+            cov = 0.0
+            for xm, sy0, sy1 in v_segs:
+                if abs(xm - x_ref) <= 3.6:
+                    ov = min(yt, sy1) - max(yb, sy0)
+                    if ov > 0:
+                        cov = max(cov, ov)
+            return cov >= span * 0.45
+
+        # 각 기본 셀(gr, gc)이 속한 병합 영역(r0, c0, r1, c1) 계산
+        visited = set()
+        region_of: Dict[Tuple[int, int], Tuple[int, int, int, int]] = {}
+        for gr in range(nrows_elem):
+            for gc in range(ncols):
+                if (gr, gc) in visited:
+                    continue
+                c1 = gc
+                while c1 + 1 < ncols and not _has_v_line(x_lines[c1 + 1], y_lines[gr + 1], y_lines[gr]):
+                    c1 += 1
+                r1 = gr
+                while r1 + 1 < nrows_elem:
+                    # gr..r1 영역 전체 가로폭(gc..c1)에 하단 가로선이 없어야 세로 병합으로 판정
+                    has_sep = any(_has_h_line(y_lines[r1 + 1], x_lines[cc], x_lines[cc + 1]) for cc in range(gc, c1 + 1))
+                    if has_sep:
+                        break
+                    r1 += 1
+                reg = (gr, gc, r1, c1)
+                for rr in range(gr, r1 + 1):
+                    for cc in range(gc, c1 + 1):
+                        visited.add((rr, cc))
+                        region_of[(rr, cc)] = reg
+
+        # 표 상단 제목·우상단 날짜 추출 및 표 내부 셀별 텍스트 조각 매핑
+        above_frags: List[Tuple[float, float, str, float]] = []
+        reg_frags: Dict[Tuple[int, int, int, int], List[Tuple[float, float, str, float]]] = {}
+        inside_fs_list: List[float] = []
+
+        for tx, ty, s_txt, fs_v in txt_frags:
+            if ty > tbl_y_top + 2.0:
+                above_frags.append((tx, ty, s_txt, fs_v))
+                continue
+            if ty < tbl_y_bot - 3.0 or tx < x_lines[0] - 8.0 or tx > x_lines[-1] + 8.0:
+                continue
+            # 포함되는 기본 행/열 탐색 (글자 베이스라인 ty 보정 +2.2pt)
+            cy_mid = ty + fs_v * 0.32
+            hit_r = next((r_i for r_i in range(nrows_elem) if y_lines[r_i + 1] - 2.2 <= cy_mid <= y_lines[r_i] + 2.5), -1)
+            hit_c = next((c_i for c_i in range(ncols) if x_lines[c_i] - 3.0 <= tx + 1.5 <= x_lines[c_i + 1] + 2.0), -1)
+            if hit_r < 0:
+                hit_r = min(range(nrows_elem), key=lambda r_i: abs(((y_lines[r_i] + y_lines[r_i + 1]) / 2.0) - cy_mid))
+            if hit_c < 0:
+                hit_c = min(range(ncols), key=lambda c_i: abs(((x_lines[c_i] + x_lines[c_i + 1]) / 2.0) - tx))
+            reg = region_of.get((hit_r, hit_c), (hit_r, hit_c, hit_r, hit_c))
+            reg_frags.setdefault(reg, []).append((tx, ty, s_txt, fs_v))
+            inside_fs_list.append(fs_v)
+
+        def _join_frags(flist: List[Tuple[float, float, str, float]], multiline: bool = True) -> str:
+            if not flist:
+                return ""
+            s_f = sorted(flist, key=lambda item: (-round(item[1] / 3.0), item[0]))
+            lines_acc: List[List[Tuple[float, str]]] = []
+            line_ys: List[float] = []
+            for fx, fy, fstr, _ in s_f:
+                if not lines_acc or abs(fy - line_ys[-1]) > 3.6:
+                    lines_acc.append([(fx, fstr)])
+                    line_ys.append(fy)
+                else:
+                    lines_acc[-1].append((fx, fstr))
+            out_lns = []
+            for ln_items in lines_acc:
+                ln_items.sort(key=lambda z: z[0])
+                joined_ln = " ".join(x[1] for x in ln_items).strip()
+                joined_ln = re.sub(r"\s+", " ", joined_ln)
+                if joined_ln:
+                    out_lns.append(joined_ln)
+            return ("\n".join(out_lns) if multiline else " ".join(out_lns)).strip()
+
+        reg_texts: Dict[Tuple[int, int, int, int], str] = {
+            reg: _join_frags(fl, multiline=(reg[0] > 0)) for reg, fl in reg_frags.items()
+        }
+
+        # 상단 제목 및 우상단 날짜(예: 2025.05.26) 분리 추출
+        top_date_rect: List[float] = []
+        title_parts: List[Tuple[float, float, str, float]] = []
+        for fx, fy, fstr, ffs in above_frags:
+            if fx > pw * 0.58 and re.search(r"20\d{2}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}", fstr):
+                est_w = max(44.0, len(fstr) * ffs * 0.58)
+                top_date_rect = [round(fx - 3.0, 2), round(fy - 2.4, 2), round(min(pw - 8.0, fx + est_w + 4.0), 2), round(fy + ffs + 2.2, 2)]
+            else:
+                title_parts.append((fx, fy, fstr, ffs))
+
+        above_lines_str = _join_frags(title_parts, multiline=True)
+        above_lines = [ln.strip() for ln in above_lines_str.splitlines() if ln.strip()]
+        section_title = above_lines[0] if above_lines else ""
+        pre_body_text = "\n".join(above_lines[1:]) if len(above_lines) > 1 else ""
+
+        # 첫 행(gr=0) 헤더 추출 (가로 병합된 헤더는 구분 가능한 보조명 부여)
+        headers: List[str] = []
+        for gc in range(ncols):
+            reg_h = region_of[(0, gc)]
+            htxt = reg_texts.get(reg_h, "").replace("\n", " ").strip()
+            if not htxt:
+                htxt = f"열{gc + 1}"
+            elif reg_h[3] > reg_h[1] and gc > reg_h[1]:
+                htxt = f"{htxt}({gc - reg_h[1] + 1})"
+            headers.append(htxt)
+
+        # 데이터 행(gr=1..nrows_elem-1) 및 셀별 물리 PDF 좌표(orig_cell_bboxes) 조립
+        table_rows: List[List[str]] = []
+        cell_bboxes: Dict[str, List[float]] = {}
+        for gr in range(1, nrows_elem):
+            d_r = gr - 1
+            row_vals: List[str] = []
+            for gc in range(ncols):
+                reg = region_of[(gr, gc)]
+                r0, c0, r1, c1 = reg
+                bx0, by0, bx1, by1 = x_lines[c0], y_lines[r1 + 1], x_lines[c1 + 1], y_lines[r0]
+                cell_bboxes[f"{d_r},{gc}"] = [round(bx0, 2), round(by0, 2), round(bx1, 2), round(by1, 2)]
+                txt_val = reg_texts.get(reg, "")
+                # 가로 병합 셀은 시작 열(c0)에만 텍스트를 넣고 우측 피병합 열은 빈칸 유지 (중복 출력 방지)
+                if gc > c0:
+                    row_vals.append("")
+                else:
+                    # 좌측 분류 열(gc <= 2) 세로 병합은 각 행에 동일 분류명을 채워 2D 행 의미를 온전히 유지
+                    if gr > r0 and gc > 2 and (r1 - r0) >= 1:
+                        row_vals.append(txt_val)
+                    else:
+                        row_vals.append(txt_val)
+            table_rows.append(row_vals)
+
+        if not any(any(c.strip() for c in r) for r in table_rows):
+            return None
+
+        col_weights = [round(((x_lines[c + 1] - x_lines[c]) / max(1.0, tbl_w)) * ncols, 4) for c in range(ncols)]
+        detected_fs = round(sorted(inside_fs_list)[len(inside_fs_list) // 2], 2) if inside_fs_list else 8.2
+
+        return {
+            "section_title": section_title,
+            "body_text": pre_body_text,
+            "table_headers": headers,
+            "table_rows": table_rows,
+            "col_weights": col_weights,
+            "orig_cell_bboxes": cell_bboxes,
+            "orig_table_rect": [round(x_lines[0], 2), round(tbl_y_bot, 2), round(x_lines[-1], 2), round(tbl_y_top, 2)],
+            "orig_top_date_rect": top_date_rect,
+            "orig_table_height_pt": round(tbl_h, 2),
+            "orig_detected_fs": detected_fs,
+            "x_lines": [round(x, 2) for x in x_lines],
+            "y_lines": [round(y, 2) for y in y_lines],
+        }
+    except Exception:
+        return None
+
+
+def _apply_verified_delta_ops_to_table(
+    orig_headers: List[str],
+    orig_rows: List[List[str]],
+    operations: List[Dict[str, Any]],
+    reason_text: str,
+    pre_calc_note: str = "",
+) -> Tuple[List[List[str]], Dict[str, Any]]:
+    """
+    [Pass 2 ➔ Pass 3 파이썬 기계적 패치 & 화이트리스트 잠금 엔진]:
+    - AI가 표 전체를 다시 타이핑하지 못하게 차단하고, 오직 번호가 지정된 셀/행 패치(MODIFY_CELL / INSERT_ROW / DELETE_ROW)만 수용
+    - 개정 사유(reason_text)와 무관한 항목을 임의 변형(예: 방사능 50 이하 ➔ 100 이하)하려 하면 화이트리스트 잠금이 즉시 차단
+    """
+    ncols = max(1, len(orig_headers))
+    working_rows = [([str(c or "") for c in r[:ncols]] + [""] * max(0, ncols - len(r))) for r in orig_rows]
+    reason_comp = _clean_match_str(reason_text)
+    reason_stems = [
+        _clean_match_str(t)
+        for t in _extract_korean_stems([w.strip("()[].,") for w in re.split(r"[\s,/()·\-:]+", reason_text) if len(w.strip("()[].,")) >= 2])
+        if len(_clean_match_str(t)) >= 2
+    ]
+
+    applied_ops: List[Dict[str, Any]] = []
+    blocked_ops: List[Dict[str, Any]] = []
+    has_structural_row_change = False
+
+    def _is_whitelisted_by_reason(row_context: str, op_obj: Dict[str, Any]) -> bool:
+        if not reason_stems:
+            return True
+        blob = _clean_match_str(
+            f"{row_context} {op_obj.get('item_name', '')} {op_obj.get('old_val', '')} {op_obj.get('new_val', '')} {op_obj.get('reason_quote', '')}"
+        )
+        # 사유의 핵심 명사/성분명/항목명 토큰 중 최소 1개 이상이 해당 행 또는 변경값과 직접 연결되어야 허용
+        if any(st in blob for st in reason_stems):
+            return True
+        rq = _clean_match_str(str(op_obj.get("reason_quote") or ""))
+        if len(rq) >= 4 and rq in reason_comp:
+            return True
+        return False
+
+    # 1) 셀 수정(MODIFY_CELL) 먼저 처리 (인덱스 불변 상태에서 정밀 교체 — 세로 병합 동일 분류 셀 동기화 제외, 데이터 셀만 핀포인트 교체)
+    for op in (operations or []):
+        if not isinstance(op, dict):
+            continue
+        kind = str(op.get("op") or "").upper().strip()
+        if kind != "MODIFY_CELL":
+            continue
+        try:
+            r_i = int(op.get("row_idx"))
+            c_i = int(op.get("col_idx"))
+        except Exception:
+            continue
+        if not (0 <= r_i < len(working_rows) and 0 <= c_i < ncols):
+            blocked_ops.append({"op": kind, "row_idx": r_i, "col_idx": c_i, "block_reason": "유효 범위를 벗어난 행/열 인덱스"})
+            continue
+        row_ctx = " | ".join(working_rows[r_i])
+        old_cur = working_rows[r_i][c_i]
+        new_val = str(op.get("new_val") if op.get("new_val") is not None else "").strip()
+        if old_cur.strip() == new_val:
+            continue
+        if not _is_whitelisted_by_reason(row_ctx, op):
+            blocked_ops.append({
+                "op": kind,
+                "row_idx": r_i,
+                "col_idx": c_i,
+                "orig_val": old_cur,
+                "attempted_val": new_val,
+                "block_reason": "개정 사유(화이트리스트)에 언급되지 않은 미요청 항목 변형 자동 차단",
+            })
+            continue
+        working_rows[r_i][c_i] = new_val
+        applied_ops.append({
+            "op": "MODIFY_CELL",
+            "row_idx": r_i,
+            "col_idx": c_i,
+            "col_name": orig_headers[c_i] if c_i < len(orig_headers) else f"열{c_i+1}",
+            "old_val": old_cur,
+            "new_val": new_val,
+            "row_label": " / ".join([x for x in working_rows[r_i][:min(3, ncols)] if x.strip()]),
+        })
+
+    # 2) 행 삭제(DELETE_ROW) 및 행 삽입(INSERT_ROW) 역순 처리 (인덱스 밀림 방지)
+    del_indices = sorted(
+        {
+            int(op["row_idx"])
+            for op in (operations or [])
+            if isinstance(op, dict) and str(op.get("op") or "").upper() == "DELETE_ROW" and str(op.get("row_idx", "")).lstrip("-").isdigit()
+        },
+        reverse=True,
+    )
+    for d_i in del_indices:
+        if 0 <= d_i < len(working_rows):
+            op_match = next((o for o in operations if isinstance(o, dict) and str(o.get("op", "")).upper() == "DELETE_ROW" and int(o.get("row_idx", -9)) == d_i), {})
+            row_ctx = " | ".join(working_rows[d_i])
+            if not _is_whitelisted_by_reason(row_ctx, op_match):
+                blocked_ops.append({"op": "DELETE_ROW", "row_idx": d_i, "orig_val": row_ctx, "block_reason": "개정 사유 미언급 행 삭제 차단"})
+                continue
+            removed_r = working_rows.pop(d_i)
+            has_structural_row_change = True
+            applied_ops.append({"op": "DELETE_ROW", "row_idx": d_i, "old_val": " | ".join(removed_r), "new_val": "(행 삭제)"})
+
+    ins_ops = [
+        op for op in (operations or [])
+        if isinstance(op, dict) and str(op.get("op") or "").upper() == "INSERT_ROW" and isinstance(op.get("cells"), list)
+    ]
+    # 아래쪽 위치부터 삽입하여 위쪽 인덱스를 보존
+    ins_ops.sort(key=lambda o: int(o.get("after_row_idx") if str(o.get("after_row_idx", "")).lstrip("-").isdigit() else len(working_rows)), reverse=True)
+    for op in ins_ops:
+        raw_cells = [str(c if c is not None else "").strip() for c in op["cells"][:ncols]]
+        raw_cells += [""] * max(0, ncols - len(raw_cells))
+        if not any(raw_cells):
+            continue
+        if not _is_whitelisted_by_reason(" | ".join(raw_cells), op):
+            blocked_ops.append({"op": "INSERT_ROW", "attempted_val": " | ".join(raw_cells), "block_reason": "개정 사유 미언급 임의 행 추가 차단"})
+            continue
+        try:
+            aft = int(op.get("after_row_idx", len(working_rows) - 1))
+        except Exception:
+            aft = len(working_rows) - 1
+        ins_pos = max(0, min(len(working_rows), aft + 1))
+        working_rows.insert(ins_pos, raw_cells)
+        has_structural_row_change = True
+        applied_ops.append({"op": "INSERT_ROW", "row_idx": ins_pos, "old_val": "(신규)", "new_val": " | ".join(raw_cells)})
+
+    # [Pass 3 역방향 무결성 감사]: 행 구조 변경이 없을 때 승인된(whitelisted) 좌표 외의 모든 셀이 원본과 100% 일치하는지 전수 검증
+    untouched_total = 0
+    untouched_preserved = 0
+    if not has_structural_row_change and len(working_rows) == len(orig_rows):
+        approved_coords = {(a["row_idx"], a["col_idx"]) for a in applied_ops if a.get("op") == "MODIFY_CELL"}
+        for r_i in range(len(orig_rows)):
+            for c_i in range(ncols):
+                if (r_i, c_i) in approved_coords:
+                    continue
+                untouched_total += 1
+                orig_v = str(orig_rows[r_i][c_i] if c_i < len(orig_rows[r_i]) else "")
+                if working_rows[r_i][c_i] == orig_v:
+                    untouched_preserved += 1
+
+    audit_log = {
+        "engine": "3-PASS_VECTOR_WHITELIST",
+        "orig_row_count": len(orig_rows),
+        "final_row_count": len(working_rows),
+        "col_count": ncols,
+        "has_structural_row_change": has_structural_row_change,
+        "recommended_patch_mode": "rebuild" if has_structural_row_change else "inplace",
+        "pre_calc": str(pre_calc_note or "").strip()[:1800],
+        "applied_ops": applied_ops,
+        "blocked_unrequested_ops": blocked_ops,
+        "untouched_cells_checked": untouched_total,
+        "untouched_cells_preserved": untouched_preserved,
+        "pass3_verified": (untouched_total == untouched_preserved),
+    }
+    return working_rows, audit_log
+
+
+def _is_section_eligible_for_inplace_patch(sec: Dict[str, Any]) -> bool:
+    """행 추가·삭제 및 사용자 표 크기/위치 드래그가 없는 순수 셀 수정 건인지 판별하여 원본 PDF 셀 부분 덮어쓰기(In-Place) 분기"""
+    if not isinstance(sec, dict) or sec.get("is_added_block"):
+        return False
+    lo = sec.get("layout_opts") if isinstance(sec.get("layout_opts"), dict) else {}
+    pm = str(lo.get("patch_mode") or "auto").lower()
+    if pm == "rebuild":
+        return False
+    orig_rows = sec.get("orig_table_rows") or []
+    cur_rows = sec.get("table_rows") or []
+    orig_hdrs = sec.get("orig_table_headers") or []
+    cur_hdrs = sec.get("table_headers") or []
+    bboxes = sec.get("orig_cell_bboxes") or {}
+    if not orig_rows or not bboxes or len(cur_rows) != len(orig_rows) or len(cur_hdrs) != len(orig_hdrs):
+        return False
+    if [_clean_match_str(h) for h in cur_hdrs] != [_clean_match_str(h) for h in orig_hdrs]:
+        return False
+    if str(sec.get("body_text") or "").strip() != str(sec.get("orig_body_text") or "").strip():
+        return False
+
+    if pm == "inplace":
+        return True
+
+    # auto 모드: 사용자가 표 가로폭/세로폭/위치/칸너비/행높이를 수동 조정하면 즉시 전체 재조판(rebuild)으로 전환
+    if (
+        abs(float(lo.get("offset_x_pt") or 0.0)) >= 0.5
+        or abs(float(lo.get("offset_y_pt") or 0.0)) >= 0.5
+        or abs(float(lo.get("table_offset_y_pt") or 0.0)) >= 0.5
+        or abs(float(lo.get("table_width_pct") or 100.0) - 100.0) >= 0.5
+        or abs(float(lo.get("row_height_delta") or 0.0)) >= 0.4
+        or float(lo.get("target_table_height_pt") or 0.0) > 1.0
+        or bool(lo.get("row_heights_override"))
+    ):
+        return False
+
+    orig_cw = sec.get("orig_col_weights") or []
+    cur_cw = sec.get("col_weights") or []
+    if orig_cw and cur_cw and len(orig_cw) == len(cur_cw):
+        os_sum = sum(orig_cw) or 1.0
+        cs_sum = sum(cur_cw) or 1.0
+        if any(abs((orig_cw[i] / os_sum) - (cur_cw[i] / cs_sum)) > 0.015 for i in range(len(orig_cw))):
+            return False
+    return True
+
+
+def _try_render_inplace_patched_orig_page(
+    writer_obj,
+    orig_page,
+    p_no: int,
+    sec: Dict[str, Any],
+    eff_date_iso: str,
+    stamp_opts: Dict[str, Any],
+    style_opts: Dict[str, Any],
+    orig_rev_bbox: Optional[Tuple[float, float, float, float]],
+    collector: Dict[str, Any],
+) -> bool:
+    """
+    [모드 A: 원본 PDF 셀 부분 덮어쓰기 (In-Place Cell Patch)]:
+    - 원본 페이지의 모든 표 외곽선·다단 병합·세로폭·미수정 행을 원본 PDF 바이트 100% 그대로 보존하고,
+      실제 값이 바뀐 셀 내부만 흰색 마스킹 후 새 수치·문구를 정밀 조판하며 해당 셀에만 빨간 박스 좌표를 기록
+    """
+    if not REPORTLAB_INSTALLED or not PYPDF_INSTALLED:
+        return False
+    bboxes = sec.get("orig_cell_bboxes") or {}
+    orig_rows = sec.get("orig_table_rows") or []
+    cur_rows = sec.get("table_rows") or []
+    headers = sec.get("table_headers") or []
+    ncols = len(headers)
+    if not bboxes or len(orig_rows) != len(cur_rows) or ncols == 0:
+        return False
+
+    global FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF
+    FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF = ensure_embedded_korean_pdf_fonts()
+
+    pw = float(orig_page.mediabox.width)
+    ph = float(orig_page.mediabox.height)
+    lo = sec.get("layout_opts") if isinstance(sec.get("layout_opts"), dict) else {}
+    st = style_opts or {}
+    body_font = FONT_KR_SERIF if st.get("font_family") == "serif" else FONT_KR_VEC
+    fs_delta = float(st.get("font_size_delta") or 0.0)
+    custom_body_fs = float(lo.get("table_body_font_size") or 0.0)
+    base_fs = custom_body_fs if custom_body_fs > 0 else max(6.4, min(10.5, (float(sec.get("orig_detected_fs") or 8.1)) + fs_delta))
+    sec_g_idx = int(sec.get("sec_global_idx", 0))
+    chg_id = str(sec.get("change_id") or "CHG-1")
+
+    ov_buf = io.BytesIO()
+    oc = rl_canvas.Canvas(ov_buf, pagesize=(pw, ph))
+    drew_anything = False
+
+    # 1) 상단 4분할 머리글 개정일자 스탬프 또는 무머리글 규격표 우상단 기준일자(예: 2025.05.26 -> 2026.12.26) 갱신
+    if bool(stamp_opts.get("enable_stamp", True)):
+        if orig_rev_bbox is not None:
+            mx, my, mw, mh = orig_rev_bbox
+            dx_pt = float(stamp_opts.get("dx_pt") or 0.0)
+            dy_pt = float(stamp_opts.get("dy_pt") or 0.0)
+            s_fs = float(stamp_opts.get("font_size") or 9.5)
+            date_txt = _fmt_kr_header_date(eff_date_iso)
+            oc.setFillColorRGB(1.0, 1.0, 1.0)
+            oc.rect(mx, my, mw, mh, stroke=0, fill=1)
+            fit_sfs = s_fs
+            while fit_sfs > 6.5 and oc.stringWidth(_safe_pdf_text(date_txt, FONT_KR_BOLD), FONT_KR_BOLD, fit_sfs) > (mw + 10.0):
+                fit_sfs -= 0.3
+            _draw_styled_string(oc, mx + mw / 2.0 + dx_pt, my + mh / 2.0 - fit_sfs * 0.36 + dy_pt, date_txt, FONT_KR_VEC, fit_sfs, bold=True, align="center")
+            drew_anything = True
+            _push_collector_ann(collector, 1, {
+                "kind": "MODIFIED",
+                "target_type": "HEADER_REV_DATE",
+                "pdf_rect": [mx + dx_pt, my + dy_pt, mx + mw + dx_pt, my + mh + dy_pt],
+                "label": "개정일자 갱신",
+            })
+            collector.setdefault("orig_anns", []).append({
+                "kind": "ORIG_CHANGED",
+                "target_type": "HEADER_REV_DATE",
+                "pdf_rect": [round(mx, 2), round(my, 2), round(mx + mw, 2), round(my + mh, 2)],
+                "label": "변경 전 개정일자",
+            })
+        elif sec.get("orig_top_date_rect") and len(sec["orig_top_date_rect"]) == 4:
+            dx0, dy0, dx1, dy1 = [float(v) for v in sec["orig_top_date_rect"]]
+            dot_dt = _fmt_full_dot_date(eff_date_iso)
+            oc.setFillColorRGB(1.0, 1.0, 1.0)
+            oc.rect(dx0 - 1.0, dy0 - 0.5, (dx1 - dx0) + 3.0, (dy1 - dy0) + 1.5, stroke=0, fill=1)
+            _draw_styled_string(oc, dx1, dy0 + (dy1 - dy0 - 8.2) / 2.0 + 1.2, dot_dt, FONT_KR_VEC, 8.2, bold=False, align="right")
+            drew_anything = True
+            _push_collector_ann(collector, 1, {
+                "kind": "MODIFIED",
+                "target_type": "HEADER_REV_DATE",
+                "pdf_rect": [dx0, dy0, dx1 + 1.0, dy1],
+                "label": "기준일자 갱신",
+            })
+            collector.setdefault("orig_anns", []).append({
+                "kind": "ORIG_CHANGED",
+                "target_type": "HEADER_REV_DATE",
+                "pdf_rect": [round(dx0, 2), round(dy0, 2), round(dx1, 2), round(dy1, 2)],
+                "label": "변경 전 기준일자",
+            })
+
+    # 2) 실제 값이 달라진 표 셀만 핀포인트 마스킹 + 새 텍스트 조판
+    masked_physical_rects: set = set()
+    col_aligns = sec.get("col_aligns") if isinstance(sec.get("col_aligns"), list) else []
+    align_mode = str(lo.get("table_align") or st.get("table_align") or "auto").lower()
+
+    for r_i in range(len(cur_rows)):
+        for c_i in range(ncols):
+            cur_v = str(cur_rows[r_i][c_i] if c_i < len(cur_rows[r_i]) else "").strip()
+            orig_v = str(orig_rows[r_i][c_i] if c_i < len(orig_rows[r_i]) else "").strip()
+            if _norm_cell_val_for_diff(cur_v) == _norm_cell_val_for_diff(orig_v):
+                continue
+            rect_c = bboxes.get(f"{r_i},{c_i}")
+            if not rect_c or len(rect_c) != 4:
+                return False
+            bx0, by0, bx1, by1 = [float(v) for v in rect_c]
+            cw = bx1 - bx0
+            ch = by1 - by0
+            if cw < 6.0 or ch < 5.0:
+                return False
+            phys_key = (round(bx0, 1), round(by0, 1), round(bx1, 1), round(by1, 1))
+            if phys_key in masked_physical_rects:
+                continue
+            masked_physical_rects.add(phys_key)
+
+            inset = 1.05
+            oc.setFillColorRGB(1.0, 1.0, 1.0)
+            oc.rect(bx0 + inset, by0 + inset, max(2.0, cw - inset * 2.0), max(2.0, ch - inset * 2.0), stroke=0, fill=1)
+
+            fit_fs = base_fs
+            line_gap = 1.4
+            lines_c = _wrap_rl_text(oc, cur_v, body_font, fit_fs, max(10.0, cw - 4.8))
+            while fit_fs > 5.6 and (len(lines_c) * (fit_fs + line_gap) - line_gap) > (ch - 1.8):
+                fit_fs -= 0.35
+                lines_c = _wrap_rl_text(oc, cur_v, body_font, fit_fs, max(10.0, cw - 4.4))
+
+            col_al = (col_aligns[c_i] if c_i < len(col_aligns) else "auto").lower()
+            eff_al = col_al if col_al in ("left", "center", "right") else align_mode
+            raw_flat = " ".join(lines_c).strip()
+            if eff_al in ("center", "right", "left"):
+                c_align = eff_al
+            else:
+                c_align = "center" if (len(lines_c) == 1 and len(raw_flat) <= 18 and not re.match(r"^[1-9가-하][.)]", raw_flat)) else "left"
+
+            tot_th = len(lines_c) * (fit_fs + line_gap) - line_gap
+            ty = by1 - (ch - tot_th) / 2.0 - fit_fs + 1.2
+            for ln_s in lines_c:
+                if c_align == "center":
+                    _draw_styled_string(oc, bx0 + cw / 2.0, ty, ln_s, body_font, fit_fs, bold=False, align="center")
+                elif c_align == "right":
+                    _draw_styled_string(oc, bx1 - 3.2, ty, ln_s, body_font, fit_fs, bold=False, align="right")
+                else:
+                    _draw_styled_string(oc, bx0 + 3.2, ty, ln_s, body_font, fit_fs, bold=False, align="left")
+                ty -= (fit_fs + line_gap)
+
+            drew_anything = True
+            _push_collector_ann(collector, 1, {
+                "kind": "MODIFIED",
+                "target_type": "CELL",
+                "section_idx": sec_g_idx,
+                "change_id": chg_id,
+                "row_idx": r_i,
+                "col_idx": c_i,
+                "pdf_rect": [bx0 + 0.6, by0 + 0.6, bx1 - 0.6, by1 - 0.6],
+                "label": f"셀 부분 덮어쓰기 ({headers[c_i]})",
+            })
+            collector.setdefault("orig_anns", []).append({
+                "kind": "ORIG_CHANGED",
+                "target_type": "CELL_ORIG",
+                "pdf_rect": [round(bx0 + 0.6, 2), round(by0 + 0.6, 2), round(bx1 - 0.6, 2), round(by1 - 0.6, 2)],
+                "label": f"변경 전 원본 셀 ({headers[c_i]})",
+            })
+
+    # 3) A4 미리보기에서 언제든 세로폭(⇕)·칸너비·방향키 조작을 시작할 수 있도록 SEC_TABLE 조작 핸들 좌표 등록
+    t_rect = sec.get("orig_table_rect") or []
+    if len(t_rect) == 4:
+        tx0, ty0, tx1, ty1 = [float(v) for v in t_rect]
+        cw_list = sec.get("col_weights") or sec.get("orig_col_weights") or [1.0] * ncols
+        w_sum = sum(cw_list) or 1.0
+        edges_x = [round(tx0, 2)]
+        acc_x = tx0
+        for wt in cw_list:
+            acc_x += (wt / w_sum) * (tx1 - tx0)
+            edges_x.append(round(acc_x, 2))
+        row_ranges = []
+        for r_i in range(len(cur_rows)):
+            rb = bboxes.get(f"{r_i},{ncols - 1}") or bboxes.get(f"{r_i},0")
+            if rb and len(rb) == 4:
+                row_ranges.append({"row_idx": r_i, "y_top": round(float(rb[3]), 2), "y_bot": round(float(rb[1]), 2)})
+        _push_collector_box(collector, 1, {
+            "box_type": "SEC_TABLE",
+            "patch_mode_active": "INPLACE",
+            "section_idx": sec_g_idx,
+            "change_id": chg_id,
+            "label": f"{sec.get('section_title') or '원본 표'} (원본 셀 덮어쓰기 활성)",
+            "pdf_rect": [tx0, ty0, tx1, ty1],
+            "table_height_pt": round(ty1 - ty0, 2),
+            "base_x_left": round(tx0, 2),
+            "base_usable_w": round(tx1 - tx0, 2),
+            "col_x_edges": edges_x,
+            "col_weights": [round(float(w), 4) for w in cw_list],
+            "row_y_ranges": row_ranges,
+        })
+
+    attached = writer_obj.add_page(orig_page)
+    if attached is None:
+        attached = writer_obj.pages[-1]
+    if drew_anything:
+        oc.showPage()
+        oc.save()
+        ov_rd = PdfReader(io.BytesIO(ov_buf.getvalue()))
+        attached.merge_page(ov_rd.pages[0])
+    return True
 
 
 def _draw_yonsei_header_box(c_obj, header_meta: Dict[str, Any], collector: Optional[Dict[str, Any]] = None) -> float:
@@ -5427,6 +6186,11 @@ def _draw_6col_flowchart_vector_page(
                 ccp_y -= (fs_c + 2.2)
 
 
+def _wrap_rl_text_row_cols(c_obj, cells: List[str], ncols: int, col_ws: List[float], f_name: str, fs: float) -> List[List[str]]:
+    padded = [str(x if x is not None else "").strip() for x in cells[:ncols]] + [""] * max(0, ncols - len(cells))
+    return [_wrap_rl_text(c_obj, padded[i], f_name, fs, max(14.0, col_ws[i] - 6.0)) for i in range(ncols)]
+
+
 def _draw_hwp_bw_grid_table(
     c_obj,
     cur_y: float,
@@ -5523,6 +6287,41 @@ def _draw_hwp_bw_grid_table(
 
     hdr_wrapped, hdr_h = _measure_row(headers, hdr_fs, FONT_KR_VEC)
     measured_rows = [_measure_row(r, body_fs, body_font) for r in rows]
+
+    # 개별 행 높이 수동 오버라이드(가로선 드래그) 우선 반영
+    rh_ov_map = lo.get("row_heights_override") if isinstance(lo.get("row_heights_override"), dict) else {}
+    if rh_ov_map:
+        for r_idx_ov in range(len(measured_rows)):
+            ov_v = rh_ov_map.get(str(r_idx_ov))
+            if ov_v and float(ov_v) >= 8.0:
+                measured_rows[r_idx_ov] = (measured_rows[r_idx_ov][0], float(ov_v))
+
+    # 표 전체 세로폭(⇕ target_table_height_pt) 드래그/원본높이 맞춤 반영 (페이지 하단 여백 침범·의도치 않은 다음 장 쪼개짐 방지)
+    target_tbl_h = float(lo.get("target_table_height_pt") or 0.0)
+    if target_tbl_h >= 40.0 and len(measured_rows) > 0:
+        y_min = 18.0
+        max_fit_h = max(48.0, cur_y - y_min)
+        eff_target_h = min(target_tbl_h, max_fit_h)
+        nat_data_h = sum(rh for _, rh in measured_rows) or 1.0
+        nat_total_h = hdr_h + nat_data_h
+        if eff_target_h >= nat_total_h:
+            scale_d = (eff_target_h - hdr_h) / nat_data_h
+            measured_rows = [(wr, max(8.2, rh * scale_d)) for wr, rh in measured_rows]
+        else:
+            # 세로폭을 줄일 때는 글자크기·행간도 비례 축소하여 테두리 침범 없이 깔끔하게 압축
+            comp_ratio = max(0.56, eff_target_h / max(1.0, nat_total_h))
+            if custom_body_fs <= 0:
+                body_fs = max(5.4, body_fs * max(0.76, comp_ratio ** 0.55))
+            if custom_hdr_fs <= 0:
+                hdr_fs = max(5.8, hdr_fs * max(0.80, comp_ratio ** 0.5))
+            line_gap = max(0.8, line_gap * comp_ratio)
+            hdr_h = max(11.0, hdr_h * max(0.72, comp_ratio))
+            rem_data_h = max(len(measured_rows) * 7.4, eff_target_h - hdr_h)
+            scale_d = rem_data_h / nat_data_h
+            measured_rows = [
+                (_wrap_rl_text_row_cols(c_obj, rows[i], ncols, col_ws, body_font, body_fs), max(7.4, measured_rows[i][1] * scale_d))
+                for i in range(len(measured_rows))
+            ]
 
     # 비교 뷰어용 행·셀별 변경 상태 사전 판별
     row_diffs: List[Tuple[str, List[int], str]] = []
@@ -5771,10 +6570,13 @@ def _draw_hwp_bw_grid_table(
         if collector is not None and sec_idx_meta >= 0:
             _push_collector_box(collector, local_page_no, {
                 "box_type": "SEC_TABLE",
+                "patch_mode_active": "REBUILD",
                 "section_idx": sec_idx_meta,
                 "change_id": chg_id_meta,
                 "label": str(dctx.get("table_label") or f"표 #{sec_idx_meta + 1}"),
                 "pdf_rect": [x_left, page_bot_y, x_right, page_top_y],
+                "table_height_pt": round(page_top_y - page_bot_y, 2),
+                "max_avail_height_pt": round(max(48.0, page_top_y - 18.0), 2),
                 "base_x_left": round(base_x_left, 2),
                 "base_usable_w": round(base_usable_w, 2),
                 "col_x_edges": col_x_edges,
@@ -6388,6 +7190,8 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
         if boxes:
             layout_boxes_by_page.setdefault(str(global_new_p), []).extend(boxes)
         if orig_ref_p > 0 and local_p == 1:
+            for o_ann in (col_obj.get("orig_anns") or []):
+                orig_annotations_by_page.setdefault(str(orig_ref_p), []).append(o_ann)
             seen_anc = {x.get("anchor_text") for x in orig_anchors_by_page.get(str(orig_ref_p), [])}
             for anc in (col_obj.get("orig_anchors") or []):
                 atxt = str(anc.get("anchor_text") or "").strip()
@@ -6575,42 +7379,106 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
             p_secs = secs_by_page[p_no]
             if p_secs[0].get("page_doc_section"):
                 p_hdr["doc_section"] = p_secs[0]["page_doc_section"]
-            col_rep = _new_layout_diff_collector()
-            for s_item in p_secs:
-                old_hint = str(s_item.get("old_text") or "").strip()
-                if old_hint and len(old_hint) <= 120:
-                    first_ln = old_hint.splitlines()[0].strip()[:48]
-                    if len(_clean_match_str(first_ln)) >= 2:
-                        col_rep["orig_anchors"].append({"anchor_text": first_ln, "label": "변경 전 원문"})
-            rep_b = _render_single_or_multi_sections_pdf_bytes(
-                p_hdr, p_secs,
-                style_opts=dp.get("style_opts"),
-                collector=col_rep,
-                orig_page_txt=orig_full_p_txt,
-                is_appended_page=False,
-            )
-            if orig_rev_bbox:
-                mx, my, mw, mh = orig_rev_bbox
-                orig_annotations_by_page.setdefault(str(p_no), []).append({
-                    "kind": "ORIG_CHANGED",
-                    "target_type": "HEADER_REV_DATE",
-                    "pdf_rect": [round(mx, 2), round(my, 2), round(mx + mw, 2), round(my + mh, 2)],
-                    "label": "변경 전 개정일자",
-                })
             sec_lbl = p_secs[0].get("section_title") or p_hdr["doc_section"]
-            for lp_i, rp_obj in enumerate(PdfReader(io.BytesIO(rep_b)).pages, 1):
-                writer.add_page(rp_obj)
-                np_no = len(writer.pages)
-                page_map.append({
-                    "new_page": np_no,
-                    "orig_page": p_no,
-                    "kind": "REPLACED",
-                    "changed": True,
-                    "label": f"원본 p.{p_no} 개정 ({str(sec_lbl)[:18]})",
-                })
-                changed_new_pages.append(np_no)
-                _merge_local_collector(col_rep, lp_i, np_no, p_no)
-            replaced_here = True
+
+            # 원본 벡터 격자가 아직 섹션에 캐싱되지 않았고 행 수가 일치하면 실시간 추출하여 하이브리드 덮어쓰기/세로폭 승계 활성화
+            if len(p_secs) == 1 and not p_secs[0].get("orig_cell_bboxes"):
+                vec_live = _extract_vector_body_table_from_orig_page(cur_orig_p, omit_header_box=(not orig_has_hdr_box))
+                if vec_live:
+                    s0 = p_secs[0]
+                    if not s0.get("orig_table_height_pt") and vec_live.get("orig_table_height_pt"):
+                        s0["orig_table_height_pt"] = vec_live["orig_table_height_pt"]
+                    if not s0.get("orig_table_rect") and vec_live.get("orig_table_rect"):
+                        s0["orig_table_rect"] = vec_live["orig_table_rect"]
+                    if not s0.get("orig_top_date_rect") and vec_live.get("orig_top_date_rect"):
+                        s0["orig_top_date_rect"] = vec_live["orig_top_date_rect"]
+                    if not s0.get("orig_col_weights") and vec_live.get("col_weights"):
+                        s0["orig_col_weights"] = vec_live["col_weights"]
+                    if not s0.get("col_weights") and len(vec_live.get("col_weights") or []) == len(s0.get("table_headers") or []):
+                        s0["col_weights"] = list(vec_live["col_weights"])
+                    if (
+                        len(vec_live.get("table_rows") or []) == len(s0.get("table_rows") or [])
+                        and len(vec_live.get("table_headers") or []) == len(s0.get("table_headers") or [])
+                    ):
+                        s0["orig_cell_bboxes"] = vec_live["orig_cell_bboxes"]
+                        if not s0.get("orig_table_rows"):
+                            s0["orig_table_headers"] = vec_live["table_headers"]
+                            s0["orig_table_rows"] = vec_live["table_rows"]
+                        s0["orig_detected_fs"] = vec_live.get("orig_detected_fs", 8.2)
+
+            # [분기 1 - 모드 A]: 행 구조 변경이 없는 순수 셀 수정이면 원본 PDF 셀 부분 덮어쓰기(In-Place Patch) 수행
+            did_inplace = False
+            if len(p_secs) == 1 and _is_section_eligible_for_inplace_patch(p_secs[0]):
+                col_inp = _new_layout_diff_collector()
+                did_inplace = _try_render_inplace_patched_orig_page(
+                    writer_obj=writer,
+                    orig_page=cur_orig_p,
+                    p_no=p_no,
+                    sec=p_secs[0],
+                    eff_date_iso=eff_date,
+                    stamp_opts=dp["stamp_opts"],
+                    style_opts=dp.get("style_opts") or {},
+                    orig_rev_bbox=orig_rev_bbox,
+                    collector=col_inp,
+                )
+                if did_inplace:
+                    np_no = len(writer.pages)
+                    page_map.append({
+                        "new_page": np_no,
+                        "orig_page": p_no,
+                        "kind": "INPLACE_PATCHED",
+                        "changed": True,
+                        "label": f"원본 p.{p_no} 셀 정밀 덮어쓰기 ({str(sec_lbl)[:16]})",
+                    })
+                    changed_new_pages.append(np_no)
+                    _merge_local_collector(col_inp, 1, np_no, p_no)
+                    replaced_here = True
+
+            # [분기 2 - 모드 B]: 행 추가·삭제 또는 사용자가 표 폭·세로폭·위치를 직접 조정한 경우 벡터 규격(세로폭·열너비) 계승 재조판
+            if not did_inplace:
+                for s_item in p_secs:
+                    lo_s = s_item.setdefault("layout_opts", {})
+                    # 사용자가 아직 세로폭을 별도 지정하지 않았고 원본 표 높이가 있으면 원본 세로폭을 자동 계승해 짧아짐 방지
+                    if float(lo_s.get("target_table_height_pt") or 0.0) <= 0 and float(s_item.get("orig_table_height_pt") or 0.0) >= 60.0 and len(p_secs) == 1:
+                        lo_s["target_table_height_pt"] = float(s_item["orig_table_height_pt"])
+                    if not s_item.get("col_weights") and len(s_item.get("orig_col_weights") or []) == len(s_item.get("table_headers") or []):
+                        s_item["col_weights"] = list(s_item["orig_col_weights"])
+
+                col_rep = _new_layout_diff_collector()
+                for s_item in p_secs:
+                    old_hint = str(s_item.get("old_text") or "").strip()
+                    if old_hint and len(old_hint) <= 120:
+                        first_ln = old_hint.splitlines()[0].strip()[:48]
+                        if len(_clean_match_str(first_ln)) >= 2:
+                            col_rep["orig_anchors"].append({"anchor_text": first_ln, "label": "변경 전 원문"})
+                rep_b = _render_single_or_multi_sections_pdf_bytes(
+                    p_hdr, p_secs,
+                    style_opts=dp.get("style_opts"),
+                    collector=col_rep,
+                    orig_page_txt=orig_full_p_txt,
+                    is_appended_page=False,
+                )
+                if orig_rev_bbox:
+                    mx, my, mw, mh = orig_rev_bbox
+                    orig_annotations_by_page.setdefault(str(p_no), []).append({
+                        "kind": "ORIG_CHANGED",
+                        "target_type": "HEADER_REV_DATE",
+                        "pdf_rect": [round(mx, 2), round(my, 2), round(mx + mw, 2), round(my + mh, 2)],
+                        "label": "변경 전 개정일자",
+                    })
+                for lp_i, rp_obj in enumerate(PdfReader(io.BytesIO(rep_b)).pages, 1):
+                    writer.add_page(rp_obj)
+                    np_no = len(writer.pages)
+                    page_map.append({
+                        "new_page": np_no,
+                        "orig_page": p_no,
+                        "kind": "REPLACED",
+                        "changed": True,
+                        "label": f"원본 p.{p_no} 개정 ({str(sec_lbl)[:18]})",
+                    })
+                    changed_new_pages.append(np_no)
+                    _merge_local_collector(col_rep, lp_i, np_no, p_no)
+                replaced_here = True
 
         if not replaced_here:
             orig_p_obj = orig_reader.pages[p_no - 1]
@@ -7266,6 +8134,44 @@ def run_deterministic_and_ai_quality_gate(
         "auto_fixable": False,
     })
 
+
+    # 검증 2-C: [Pass 3 역방향 감사] 원본 표 대비 미요청 행·수치 오염(Whitelist 외 변형) 정밀 차단 검사
+    unrequested_muts = []
+    reason_blob_gate = _clean_match_str(str(common_meta.get("reason_summary") or ""))
+    reason_stems_gate = [
+        _clean_match_str(t)
+        for t in _extract_korean_stems([w.strip("()[].,") for w in re.split(r"[\s,/()·\-:]+", str(common_meta.get("reason_summary") or "")) if len(w.strip("()[].,")) >= 2])
+        if len(_clean_match_str(t)) >= 2
+    ]
+    for d in active_docs:
+        fn_g = str(d.get("new_file_name") or d.get("orig_file_name") or "")
+        for s in (d.get("sections") or []):
+            if not s.get("enabled", True) or s.get("is_added_block"):
+                continue
+            o_rows = s.get("orig_table_rows") or []
+            c_rows = s.get("table_rows") or []
+            hdrs_g = s.get("table_headers") or []
+            if o_rows and len(o_rows) == len(c_rows) and reason_stems_gate:
+                for r_idx_g in range(len(c_rows)):
+                    diffs_in_r = [
+                        c_i for c_i in range(min(len(hdrs_g), len(c_rows[r_idx_g]), len(o_rows[r_idx_g])))
+                        if _norm_cell_val_for_diff(c_rows[r_idx_g][c_i]) != _norm_cell_val_for_diff(o_rows[r_idx_g][c_i])
+                    ]
+                    if not diffs_in_r:
+                        continue
+                    row_blob_g = _clean_match_str(" ".join(o_rows[r_idx_g]) + " " + " ".join(c_rows[r_idx_g]) + " " + str(s.get("change_reason") or "") + " " + str(s.get("new_text") or ""))
+                    if not any(st_k in row_blob_g for st_k in reason_stems_gate) and reason_blob_gate[:8] not in row_blob_g:
+                        item_lbl = " / ".join(x for x in o_rows[r_idx_g][:min(3, len(o_rows[r_idx_g]))] if str(x).strip())
+                        unrequested_muts.append(f"{fn_g} p.{s.get('target_orig_page')}: 사유 미언급 행([{item_lbl}]) 수치·내용 변경 감지 — STEP 3 확인 필요")
+
+    checks.append({
+        "check_id": "CHK_PASS3_WHITELIST",
+        "title": "Pass 3 역방향 무결성 감사 (개정 사유 외 미수정 행·수치 100% 원본 보존 확인)",
+        "status": "WARN" if unrequested_muts else "PASS",
+        "detail": " / ".join(unrequested_muts[:4]) if unrequested_muts else "원본 베이스라인 스냅샷 대조 결과, 요청된 개정 항목 외 미수정 셀의 임의 변형·순서 뒤섞임 없음 확인",
+        "auto_fixable": False,
+    })
+
     # 검증 3 & 4: 공정도 좌표 중첩·연결성 및 공정번호 동기화
     flow_issues = []
     step_sync_issues = []
@@ -7684,45 +8590,54 @@ def api_revision_manual_init(body: RevManualInitPayload, _user: Dict[str, Any] =
 
 
 @app.post("/api/revision/load-orig-page")
-def api_revision_load_orig_page(body: RevLoadOrigPagePayload, _user: Dict[str, Any] = Depends(require_user)):
-    """원본 PDF의 특정 페이지(p.X) 원문 및 표 구조를 그대로 추출하여 1:1 페이지 교체 편집 섹션(변경 전 베이스라인 스냅샷 포함)으로 반환"""
-    all_files, _, _ = load_entire_drive_workspace(force=False)
-    real_f = next((f for f in all_files if f["id"] == body.file_id), None)
-    if not real_f:
-        raise HTTPException(status_code=404, detail="원본 파일을 찾을 수 없습니다.")
-    idx_store = load_persistent_search_index(force=False).get("docs", {})
-    pages = _ensure_pages_for_doc(real_f, idx_store)
-    if not pages or body.page_no < 1 or body.page_no > len(pages):
-        raise HTTPException(status_code=400, detail=f"유효한 페이지 번호(1~{len(pages)})를 지정해 주세요.")
-
-    om = extract_metadata_from_orig_pages(pages, real_f["name"])
-    raw_p_txt = pages[body.page_no - 1] or ""
-    p_sec_lbl = om["per_page_section"].get(body.page_no) or om["default_doc_section"]
+def _build_section_from_orig_pdf_page(
+    orig_reader,
+    orig_pages_txt: List[str],
+    orig_meta: Dict[str, Any],
+    page_no: int,
+    parse_table_with_ai_fallback: bool = True,
+) -> Dict[str, Any]:
+    """
+    [Pass 1 공통 빌더] 특정 원본 페이지(p.X)에서 파이썬 벡터 선분 2D 파서를 최우선 가동하여
+    원본 헤더·모든 행·셀 좌표(orig_cell_bboxes)·열 너비·표 세로폭(orig_table_height_pt)을 1글자 변형 없이 박제
+    """
+    raw_p_txt = orig_pages_txt[page_no - 1] if (0 <= page_no - 1 < len(orig_pages_txt)) else ""
+    p_sec_lbl = (orig_meta.get("per_page_section") or {}).get(page_no) or orig_meta.get("default_doc_section") or "관리기준서"
 
     sec_obj: Dict[str, Any] = {
-        "change_id": f"CHG-P{body.page_no}",
+        "change_id": f"CHG-P{page_no}",
         "enabled": True,
         "is_added_block": False,
-        "target_orig_page": body.page_no,
+        "target_orig_page": page_no,
         "page_doc_section": p_sec_lbl,
-        "section_title": f"{p_sec_lbl} (원본 p.{body.page_no} 교체)",
-        "change_reason": f"원본 {body.page_no}면 직접 수정",
+        "section_title": f"{p_sec_lbl}",
+        "change_reason": f"원본 {page_no}면 정밀 개정",
         "old_text": raw_p_txt[:600],
         "new_text": "",
-        "body_text": raw_p_txt,
+        "body_text": "",
         "table_headers": [],
         "table_rows": [],
         "orig_section_title": "",
-        "orig_body_text": raw_p_txt,
+        "orig_body_text": "",
         "orig_table_headers": [],
         "orig_table_rows": [],
+        "orig_col_weights": [],
+        "orig_cell_bboxes": {},
+        "orig_table_rect": [],
+        "orig_top_date_rect": [],
+        "orig_table_height_pt": 0.0,
+        "orig_detected_fs": 8.2,
+        "pass_audit_log": {},
         "col_weights": [],
         "col_aligns": [],
         "layout_opts": {
+            "patch_mode": "auto",
             "offset_x_pt": 0.0,
             "offset_y_pt": 0.0,
             "table_offset_y_pt": 0.0,
             "table_width_pct": 100.0,
+            "target_table_height_pt": 0.0,
+            "row_heights_override": {},
             "table_h_align": "left",
             "title_font_size": 0.0,
             "body_font_size": 0.0,
@@ -7734,17 +8649,67 @@ def api_revision_load_orig_page(body: RevLoadOrigPagePayload, _user: Dict[str, A
         },
     }
 
-    if body.parse_table_with_ai and raw_p_txt.strip():
+    vec_parsed: Optional[Dict[str, Any]] = None
+    if orig_reader is not None and 1 <= page_no <= len(orig_reader.pages):
+        orig_p_obj = orig_reader.pages[page_no - 1]
+        pw, ph = float(orig_p_obj.mediabox.width), float(orig_p_obj.mediabox.height)
+        own_g = _extract_exact_header_grid_from_orig_page(orig_p_obj)
+        head_c = raw_p_txt[:240].replace(" ", "")
+        has_hdr = bool(own_g is not None or "제정일자" in head_c or "개정일자" in head_c or _detect_rev_date_cell_bbox_on_page(orig_p_obj, pw, ph) is not None)
+        vec_parsed = _extract_vector_body_table_from_orig_page(orig_p_obj, omit_header_box=(not has_hdr))
+
+    if vec_parsed and vec_parsed.get("table_headers") and vec_parsed.get("table_rows"):
+        hdrs = list(vec_parsed["table_headers"])
+        rows = [list(r) for r in vec_parsed["table_rows"]]
+        cws = list(vec_parsed.get("col_weights") or [])
+        stitle = str(vec_parsed.get("section_title") or p_sec_lbl).strip()
+        btxt = str(vec_parsed.get("body_text") or "").strip()
+        sec_obj.update({
+            "section_title": stitle,
+            "body_text": btxt,
+            "table_headers": hdrs,
+            "table_rows": rows,
+            "orig_section_title": stitle,
+            "orig_body_text": btxt,
+            "orig_table_headers": list(hdrs),
+            "orig_table_rows": [list(r) for r in rows],
+            "orig_col_weights": list(cws),
+            "col_weights": list(cws),
+            "orig_cell_bboxes": vec_parsed.get("orig_cell_bboxes") or {},
+            "orig_table_rect": vec_parsed.get("orig_table_rect") or [],
+            "orig_top_date_rect": vec_parsed.get("orig_top_date_rect") or [],
+            "orig_table_height_pt": float(vec_parsed.get("orig_table_height_pt") or 0.0),
+            "orig_detected_fs": float(vec_parsed.get("orig_detected_fs") or 8.2),
+            "pass_audit_log": {
+                "pass1_source": "PYTHON_VECTOR_GRID",
+                "orig_row_count": len(rows),
+                "col_count": len(hdrs),
+                "orig_table_height_pt": float(vec_parsed.get("orig_table_height_pt") or 0.0),
+            },
+        })
+        return sec_obj
+
+    # 벡터 격자선이 없는 서술형/특수 페이지인 경우에만 단일 페이지 PDF 멀티모달 + 원문 그대로 Pass 1 AI 추출 (개정 사유 비공개!)
+    sec_obj["body_text"] = raw_p_txt
+    sec_obj["orig_body_text"] = raw_p_txt
+    if parse_table_with_ai_fallback and raw_p_txt.strip():
         try:
+            parts_p1: List[Dict[str, Any]] = []
+            if orig_reader is not None:
+                sp_bytes = _slice_single_page_pdf_bytes(orig_reader, page_no)
+                if sp_bytes and len(sp_bytes) < 4 * 1024 * 1024:
+                    parts_p1.append({"inline_data": {"mime_type": "application/pdf", "data": base64.b64encode(sp_bytes).decode("ascii")}})
             p_ai = (
-                f"다음은 연세유업 기준서 원본 {body.page_no}면의 전체 텍스트입니다. "
-                f"상단 머리글(연세대학교, 제정일자, 개정일자 등)을 제외한 실제 본문 제목, 서술문, 표(컬럼 헤더와 모든 행 데이터)를 "
-                f"단 한 글자도 요약·창작하지 말고 원문 수치 그대로 JSON으로 구조화하십시오.\n"
-                f"[원본 {body.page_no}면 텍스트]:\n{raw_p_txt[:6500]}\n\n"
+                f"[PASS 1 - 원본 무결점 박제 미션 (개정·요약·교정 절대 금지)]\n"
+                f"첨부된 연세유업 기준서 원본 {page_no}면에서 상단 4분할 문서머리글만 제외하고, "
+                f"실제 제목, 서술 본문, 표(컬럼 헤더명과 첫 줄부터 마지막 줄까지의 모든 행·셀)를 "
+                f"행 순서·컬럼 이름·숫자·철자를 단 1글자도 바꾸거나 요약하지 말고 픽셀 그대로 JSON으로 추출하십시오.\n"
+                f"[보조 추출 텍스트]:\n{raw_p_txt[:6500]}\n\n"
                 f'JSON 스키마: {{"section_title": "장/절 제목", "body_text": "표 외 서술 본문(없으면 빈문자열)", '
                 f'"table_headers": ["열1", "열2"], "table_rows": [["셀1", "셀2"]]}}'
             )
-            r_txt = gemini_generate_json_or_text([{"text": p_ai}], json_mode=True, temperature=0.0, timeout_sec=36)
+            parts_p1.append({"text": p_ai})
+            r_txt = gemini_generate_json_or_text(parts_p1, json_mode=True, temperature=0.0, timeout_sec=36)
             m_j = re.search(r"\{.*\}", (r_txt or "").strip(), re.DOTALL)
             if m_j:
                 pj = json.loads(m_j.group(0))
@@ -7763,9 +8728,39 @@ def api_revision_load_orig_page(body: RevLoadOrigPagePayload, _user: Dict[str, A
                     sec_obj["table_rows"] = parsed_rows
                     sec_obj["orig_table_headers"] = list(hdrs)
                     sec_obj["orig_table_rows"] = [list(r) for r in parsed_rows]
+                    sec_obj["pass_audit_log"] = {
+                        "pass1_source": "MULTIMODAL_LITERAL_PASS1",
+                        "orig_row_count": len(parsed_rows),
+                        "col_count": ncols,
+                    }
         except Exception:
             pass
+    return sec_obj
 
+
+def api_revision_load_orig_page(body: RevLoadOrigPagePayload, _user: Dict[str, Any] = Depends(require_user)):
+    """원본 PDF의 특정 페이지(p.X)를 파이썬 벡터 2D 파서 최우선으로 읽어와 100% 무결성 베이스라인(셀 좌표·원본 세로폭 포함)으로 반환"""
+    all_files, _, _ = load_entire_drive_workspace(force=False)
+    real_f = next((f for f in all_files if f["id"] == body.file_id), None)
+    if not real_f:
+        raise HTTPException(status_code=404, detail="원본 파일을 찾을 수 없습니다.")
+
+    orig_bytes, _ = download_drive_file_bytes(body.file_id)
+    orig_reader = PdfReader(io.BytesIO(orig_bytes)) if (PYPDF_INSTALLED and orig_bytes and orig_bytes[:4] == b"%PDF") else None
+
+    idx_store = load_persistent_search_index(force=False).get("docs", {})
+    pages = extract_pdf_pages_text_from_bytes(orig_bytes) if (orig_bytes and orig_reader) else _ensure_pages_for_doc(real_f, idx_store)
+    if not pages or body.page_no < 1 or body.page_no > len(pages):
+        raise HTTPException(status_code=400, detail=f"유효한 페이지 번호(1~{len(pages)})를 지정해 주세요.")
+
+    om = extract_metadata_from_orig_pages(pages, real_f["name"])
+    sec_obj = _build_section_from_orig_pdf_page(
+        orig_reader=orig_reader,
+        orig_pages_txt=pages,
+        orig_meta=om,
+        page_no=body.page_no,
+        parse_table_with_ai_fallback=bool(body.parse_table_with_ai),
+    )
     return {"ok": True, "section": sec_obj, "total_pages": len(pages)}
 
 
@@ -7960,8 +8955,9 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
     donor_block_str = ("[참조 품목(" + donor + ") 원문]\n" + "\n".join(donor_excerpts[:3])) if donor_excerpts else ""
     related_block_str = ("[사유 직접 연관 공통 선행요건/규정]\n" + "\n".join(related_context_blocks[:6])) if related_context_blocks else ""
 
-    prompt = f"""당신은 연세유업 아산공장 식품안전팀(담당자: {body.author})의 정밀 핀포인트 기준서 개정 설계 엔진입니다.
-아래 개정 요청에 대해 **실제 본문 조항·수치가 바뀌어야 하는 문서와 정확한 원본 페이지 번호(`target_orig_page`)만 특정**하여 1:1 페이지 교체용 JSON을 생성하십시오.
+    router_prompt = f"""당신은 연세유업 아산공장 식품안전팀(담당자: {body.author})의 정밀 기준서 개정 타겟 라우터(Pass 0)입니다.
+아래 개정 사유에 대해 **실제 본문 표·수치·공정이 바뀌어야 하는 문서와 정확한 원본 페이지 번호(`target_orig_page`)만 특정**하십시오.
+(※ 주의: 기존 원본 페이지의 전체 표 데이터를 여기서 다시 타이핑하지 마십시오! 페이지 번호만 특정하면 이어서 파이썬 벡터 파서[Pass 1]가 원본 표를 100% 무손실 추출한 뒤 셀 단위 패치[Pass 2~3]를 수행합니다.)
 
 [개정 요청 정보]
 - 적용 대상 품목/체계: {scope} (표준 머리글 코드: {default_code})
@@ -7971,47 +8967,38 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
 - 작성자 / 검토자 / 승인자: {body.dept} {body.author} / {body.reviewer} / {body.approver}
 - 개정 사유 원문: {body.reason_text}
 
-[아산공장 검증 완료 공정·한계기준 팩트 (임의 수치 창작 절대 금지)]
+[아산공장 검증 완료 공정·한계기준 팩트]
 {json.dumps(kb_relevant, ensure_ascii=False)}
 
-[아산공장 실제 전자결재 일보 공식 명칭 목록 (임의 일보명 창작 금지)]
+[아산공장 실제 전자결재 일보 공식 명칭 목록]
 {", ".join(GW_DOC_LIST[:45])}
 
-[대상 품목({scope}) 현행 문서 및 관련 원본 페이지 전체 텍스트]
+[대상 품목({scope}) 현행 문서 및 관련 원본 페이지 원문]
 {chr(10).join(target_context_blocks) if target_context_blocks else "(현행 폴더 문서 없음)"}
 
 {donor_block_str}
 
 {related_block_str}
 
-[핀포인트 설계 5대 절대 규칙 — 위반 금지]
-1. **과잉 연쇄 개정 절대 금지**: 본문 내용이 바뀌지 않는데 개정이력 줄만 추가하려고 `1. 팀의구성.pdf`나 `YS-품질-P-600 법규관리규정` 같은 문서를 절대 포함하지 마십시오! 오직 실제 본문 표·수치·공정이 수정되는 문서(예: 규격 변경이면 `2. 제품설명서` 및 필요한 경우 `6. HACCP PLAN` 해당 규격 페이지 등 1~3건)만 `doc_plans`에 넣으십시오.
-2. **원본 페이지 1:1 교체(`target_orig_page`) 및 기존 행·열·세부항목 축약/누락 절대 금지 (가장 중요)**:
-   - 위 `[원본 p.X 전체 원문]`에서 수정할 내용이 위치한 **정확한 원본 페이지 번호(`X`)**를 `target_orig_page`에 숫자로 기재하십시오. (새로 맨 끝에 추가할 페이지만 `0`)
-   - **행 축약·통합·생략 절대 금지**: 원본 페이지 표에 수록된 모든 행(예: 비타민 A, B1, B2, B6, C, D, E, 나이아신, 엽산, 단백질, 칼슘, 철분, 아연 등 개별 영양성분 13개 행 각각의 기준치/상한치, 당뇨환자용 3개 행, 암환자용 5개 행[제품 1mL(g)당 1kcal 이상 포함], 생물학적·이화학적 조단백질/조지방/무기질/비타민 행 등)을 **단 1개 행도 생략하거나 '영양성분 기준 적용' 같은 1줄 요약문으로 뭉개지 말고 원본 행 개수 그대로 전수 출력**하십시오!
-   - **컬럼 구조 및 미개정 수치 변형 금지**: 원본 표의 다단 컬럼 구성(예: 구분(유형) / 구분 / 항목 / 법적규격 / 기타 등)과 미개정 수치(예: 방사능 131I 100 이하 및 134Cs+137Cs 50 이하 구분, 세균수 제외 단서 문구 등)를 임의로 합치거나 변형하지 말고 원본 그대로 유지하십시오.
-   - `section_title`은 원본 페이지 상단의 실제 제목(예: `식품의 기준 및 규격 (법적)`)을 그대로 사용하고 불필요한 부연 설명(`body_text`)을 임의로 추가하지 마십시오.
-3. **무엇을 어디서 어떻게 바꾸는지 명확화(`what_changes_detail`)**: 두루뭉술하게 "최신화함"이라고 쓰지 말고, 담당자가 즉시 납득할 수 있도록 ① 무엇이 바뀌는지(변경 전 기준 ➔ 변경 후 기준), ② 어느 문서 몇 페이지(`p.X`)의 어떤 표/조항을 고치는지를 구체적 문장 배열로 제시하십시오.
-4. **6열 제조공정도(`has_flowchart`)**: 제조공정이 실제로 추가·변경될 때만 `3. 제조공정설명서`에서 `has_flowchart: true`로 설정하고, 단순 법적 규격·문구·인원 개정일 때는 반드시 `has_flowchart: false`로 두어 기존 원본 공정도 도면을 그대로 보존하십시오.
-5. **표 셀 내부 특수기호 보존**: `℃`, `Φ`, `±`, `μl/s` 등 단위를 생략하지 말고 정확히 표기하십시오.
+[타겟 라우팅 절대 규칙]
+1. **과잉 연쇄 개정 절대 금지**: 본문이 바뀌지 않는 `1. 팀의구성.pdf`나 무관한 문서를 절대 포함하지 마십시오. 실제 조항·규격·공정이 바뀌는 문서(1~3건)만 선택하십시오.
+2. **정확한 `target_orig_page` 지정**: 위 `[원본 p.X 전체 원문]`에서 수정할 항목이 실제로 수록된 원본 페이지 번호(`X`)를 정확히 숫자로 지정하십시오. (원본에 없는 완전히 새로운 별첨 페이지를 맨 끝에 추가할 때만 `target_orig_page: 0`으로 두고 그 경우에만 `table_headers`/`table_rows`를 채우십시오.)
+3. **6열 제조공정도(`has_flowchart`)**: 제조공정 박스/흐름이 실제로 추가·변경될 때만 `has_flowchart: true`로 두고, 규격·수치·문구 개정일 때는 반드시 `false`로 두십시오.
 
 반드시 아래 JSON 스키마로만 응답하십시오:
 {{
   "impact_summary": "이번 개정의 핵심 변경 대상 및 반영 방향 요약 (1~2문장)",
   "what_changes_detail": [
-    "변경 항목 1: [대상 문서명 p.X - 조항/표 이름] 기존 '...' 기준을 '...' 으로 개정",
-    "변경 항목 2: ..."
+    "변경 항목 1: [대상 문서명 p.X - 표/조항명] 기존 '...' 기준을 '...' 으로 개정"
   ],
-  "follow_up_notes": [
-    "개정 후 현장 후속 확인 권장 사항 (해당 시에만 1~2줄)"
-  ],
+  "follow_up_notes": [],
   "doc_plans": [
     {{
       "plan_id": "DOC-1",
       "include": true,
       "track": "DIRECT",
       "output_format": "pdf",
-      "orig_file_id": "위 후보문서의 실제 파일ID",
+      "orig_file_id": "후보문서의 실제 파일ID",
       "orig_file_name": "기존 실제 파일명",
       "folder_id": "실제 폴더ID",
       "folder_path": "실제 폴더 경로",
@@ -8019,7 +9006,7 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
       "doc_section": "원본 해당 문서 머리글 좌측 표기명",
       "rev_date": "{body.effective_date}",
       "next_rev": "개정",
-      "change_highlight": "이 문서의 몇 페이지 어떤 표/수치가 어떻게 바뀌는지 구체적 1줄 요약",
+      "change_highlight": "이 문서의 몇 페이지 어떤 항목이 어떻게 바뀌는지 구체적 1줄 요약",
       "old_excerpt": "[원본 p.X] 변경 전 실제 원문 문구·수치",
       "new_excerpt": "[개정 p.X] 변경 후 실제 반영 문구·수치",
       "rev_history_rows": [
@@ -8027,21 +9014,16 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
       ],
       "has_flowchart": false,
       "flowchart_spec": {{"section_title": "3-1. 제조공정도", "product_caption": "", "target_orig_page": 0, "nodes": [], "edges": [], "ccp_summary_box": []}},
-      "sections": [
+      "target_pages": [
         {{
-          "change_id": "CHG-1",
-          "enabled": true,
-          "target_orig_page": 4,
-          "page_doc_section": "원본 p.4 좌측 머리글명 (예: 중요관리점 ( 2 ))",
-          "section_title": "교체할 페이지 내 실제 장/절 제목",
-          "change_reason": "이 페이지를 수정하는 구체적 이유",
-          "old_text": "변경 전 해당 행/문구 원문",
-          "new_text": "변경 후 해당 행/문구 개정안",
-          "body_text": "표 상단 서술 문구 (원본에 있을 때만 기재)",
-          "table_headers": ["원본 표 컬럼1", "컬럼2", "컬럼3"],
-          "table_rows": [
-            ["원본 기존 행 그대로 유지 + 변경 셀만 정확히 수정한 데이터", "값2", "값3"]
-          ]
+          "target_orig_page": 3,
+          "change_reason": "이 페이지에서 수정/추가할 구체적 항목 및 수치 지시",
+          "old_text": "변경 전 해당 항목 원문",
+          "new_text": "변경 후 해당 항목 개정안",
+          "appended_section_title": "",
+          "appended_body_text": "",
+          "appended_table_headers": [],
+          "appended_table_rows": []
         }}
       ]
     }}
@@ -8049,11 +9031,22 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
   "advisory_requests": []
 }}"""
 
-    res_txt = gemini_generate_json_or_text([{"text": prompt}], json_mode=True, temperature=0.05, timeout_sec=58)
+    res_txt = gemini_generate_json_or_text([{"text": router_prompt}], json_mode=True, temperature=0.0, timeout_sec=36)
     m = re.search(r"\{.*\}", res_txt.strip(), re.DOTALL)
     plan_data = json.loads(m.group(0)) if m else {}
 
     file_by_id = {f["id"]: f for f in all_files}
+    orig_pdf_cache: Dict[str, Tuple[Optional[bytes], Any]] = {}
+
+    def _get_orig_reader_cached(fid_k: str):
+        if not fid_k:
+            return None, None
+        if fid_k not in orig_pdf_cache:
+            ob, _ = download_drive_file_bytes(fid_k)
+            ord_obj = PdfReader(io.BytesIO(ob)) if (PYPDF_INSTALLED and ob and ob[:4] == b"%PDF") else None
+            orig_pdf_cache[fid_k] = (ob, ord_obj)
+        return orig_pdf_cache[fid_k]
+
     norm_list: List[Dict[str, Any]] = []
     for idx, raw_dp in enumerate(plan_data.get("doc_plans") or [], 1):
         orig_id = str(raw_dp.get("orig_file_id") or "").strip()
@@ -8086,12 +9079,170 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             raw_dp["folder_path"] = raw_dp.get("folder_path") or fallback_folder_path
             raw_dp["orig_view_url"] = ""
 
+        pages_for_outline = om_info.get("pages") or []
+        _, ord_obj = _get_orig_reader_cached(orig_id) if orig_id else (None, None)
+
+        # --- [Pass 1 ➔ Pass 2 ➔ Pass 3] 각 대상 페이지 정밀 추출 및 셀 단위 핀포인트 패치 실행 ---
+        target_specs = raw_dp.get("target_pages") or raw_dp.get("sections") or []
+        built_sections: List[Dict[str, Any]] = []
+        seen_tp: set = set()
+
+        for t_idx, tspec in enumerate(target_specs, 1):
+            if not isinstance(tspec, dict):
+                continue
+            try:
+                tp_no = max(0, int(re.sub(r"[^0-9]", "", str(tspec.get("target_orig_page") or 0)) or 0))
+            except Exception:
+                tp_no = 0
+
+            if tp_no == 0 or not orig_id or tp_no > len(pages_for_outline):
+                # 말미 신규 추가 페이지(target_orig_page == 0)
+                built_sections.append({
+                    "change_id": f"CHG-{t_idx}",
+                    "enabled": True,
+                    "is_added_block": True,
+                    "target_orig_page": 0,
+                    "page_doc_section": raw_dp.get("doc_section") or "",
+                    "section_title": str(tspec.get("appended_section_title") or tspec.get("section_title") or "신규 추가 기준"),
+                    "change_reason": str(tspec.get("change_reason") or body.reason_text),
+                    "old_text": "",
+                    "new_text": str(tspec.get("new_text") or ""),
+                    "body_text": str(tspec.get("appended_body_text") or tspec.get("body_text") or ""),
+                    "table_headers": tspec.get("appended_table_headers") or tspec.get("table_headers") or [],
+                    "table_rows": tspec.get("appended_table_rows") or tspec.get("table_rows") or [],
+                })
+                continue
+
+            if tp_no in seen_tp:
+                continue
+            seen_tp.add(tp_no)
+
+            # [Pass 1]: 파이썬 벡터 선분 2D 표 박제 (원본 행 순서·수치·열 너비·세로폭·셀 좌표 100% 보존)
+            base_sec = _build_section_from_orig_pdf_page(
+                orig_reader=ord_obj,
+                orig_pages_txt=pages_for_outline,
+                orig_meta=om_info,
+                page_no=tp_no,
+                parse_table_with_ai_fallback=True,
+            )
+            base_sec["change_id"] = f"CHG-P{tp_no}"
+            base_sec["change_reason"] = str(tspec.get("change_reason") or body.reason_text)
+            base_sec["old_text"] = str(tspec.get("old_text") or base_sec.get("old_text") or "")
+            base_sec["new_text"] = str(tspec.get("new_text") or "")
+
+            orig_hdrs_p1 = base_sec.get("orig_table_headers") or []
+            orig_rows_p1 = base_sec.get("orig_table_rows") or []
+
+            if orig_hdrs_p1 and orig_rows_p1:
+                # [Pass 2]: 원본 페이지 단일 PDF(시각 병합 확인용) + 번호 매겨진 원본 표(Row #0..#N, Col #0..#M)를 전달하여
+                #           전체 표 재작성 없이 오직 `<pre_calc>` 및 변경 패치 명령(operations)만 추출 (temperature=0.0)
+                numbered_grid_lines = [
+                    "Columns: " + " | ".join([f"[Col {ci}] {h}" for ci, h in enumerate(orig_hdrs_p1)])
+                ]
+                for ri, r_vals in enumerate(orig_rows_p1):
+                    cells_str = " | ".join([f"C{ci}:{json.dumps(str(v), ensure_ascii=False)}" for ci, v in enumerate(r_vals)])
+                    numbered_grid_lines.append(f"[Row {ri}] {cells_str}")
+                numbered_grid_dump = "\n".join(numbered_grid_lines)
+
+                parts_p2: List[Dict[str, Any]] = []
+                if ord_obj is not None:
+                    sp_pdf = _slice_single_page_pdf_bytes(ord_obj, tp_no)
+                    if sp_pdf and len(sp_pdf) < 4 * 1024 * 1024:
+                        parts_p2.append({"inline_data": {"mime_type": "application/pdf", "data": base64.b64encode(sp_pdf).decode("ascii")}})
+
+                pass2_prompt = f"""[PASS 2 - <pre_calc> 사전 연산 및 핀포인트 셀 패치(Delta Patch) 전용 명령]
+당신에게는 창의성이나 임의 요약 권한이 전혀 없습니다.
+아래는 파이썬 벡터 파서(Pass 1)가 원본 `{raw_dp.get('orig_file_name')}` p.{tp_no} 에서 100% 그대로 추출한 번호 매겨진 원본 표와 첨부된 원본 페이지 PDF입니다.
+
+[개정 사유 원문 (오직 여기에 명시된 항목만 수정 허용 — 미언급 항목 변경 절대 금지!)]:
+{body.reason_text}
+(이 페이지 세부 지시: {base_sec['change_reason']})
+
+[Pass 1 원본 표 데이터 (총 {len(orig_rows_p1)}행 × {len(orig_hdrs_p1)}열)]:
+{numbered_grid_dump[:18000]}
+
+[절대 준수 규칙]
+1. 먼저 `pre_calc` 필드에 ① 개정 사유가 요구하는 정확한 대상 항목명, ② 위 원본 표에서 일치하는 정확한 `[Row 번호]`와 `[Col 번호]`(소속 대분류/중분류까지 첨부 PDF로 교차 확인!), ③ 변경 전 값 ➔ 변경 후 값을 단계별로 검증해 적으십시오.
+2. **개정 사유에서 요구하지 않은 다른 행이나 다른 컬럼(예: 무관한 방사능 수치, 미생물 규격, 표기 형식, '기준치:' 접두어 추가, 비고란 분리 등)은 단 1글자도 건드리지 마십시오!**
+3. 기존 셀의 수치·문구 수정은 `"MODIFY_CELL"`, 원본에 없던 새 규격 행 추가는 `"INSERT_ROW"`, 행 삭제는 `"DELETE_ROW"`로만 출력하십시오.
+
+반드시 아래 JSON 스키마로만 응답하십시오:
+{{
+  "pre_calc": "1) 개정 대상 항목 특정: ... 2) 원본 표 매칭 좌표 검증: Row X, Col Y ... 3) 미수정 행 간섭 여부: 없음",
+  "old_summary": "변경 전 핵심 문구·수치 1줄",
+  "new_summary": "변경 후 핵심 문구·수치 1줄",
+  "operations": [
+    {{
+      "op": "MODIFY_CELL",
+      "row_idx": 0,
+      "col_idx": 3,
+      "item_name": "대상 항목명",
+      "old_val": "원본 셀 값",
+      "new_val": "개정 후 셀 값 (원본 표기 스타일 유지)",
+      "reason_quote": "개정 사유 원문 내 근거 구절"
+    }}
+  ]
+}}"""
+                parts_p2.append({"text": pass2_prompt})
+                try:
+                    p2_res = gemini_generate_json_or_text(parts_p2, json_mode=True, temperature=0.0, timeout_sec=36)
+                    m_p2 = re.search(r"\{.*\}", (p2_res or "").strip(), re.DOTALL)
+                    p2_json = json.loads(m_p2.group(0)) if m_p2 else {}
+                except Exception:
+                    p2_json = {}
+
+                # [Pass 3]: 파이썬 화이트리스트 잠금 적용 + 기계적 배열 패치 + 미수정 셀 100% 보존 역방향 감사
+                patched_rows, audit_info = _apply_verified_delta_ops_to_table(
+                    orig_headers=orig_hdrs_p1,
+                    orig_rows=orig_rows_p1,
+                    operations=p2_json.get("operations") or [],
+                    reason_text=f"{body.reason_text} {donor_block_str[:600]}",
+                    pre_calc_note=str(p2_json.get("pre_calc") or ""),
+                )
+                audit_info["pass1_source"] = (base_sec.get("pass_audit_log") or {}).get("pass1_source", "PYTHON_VECTOR_GRID")
+                base_sec["table_rows"] = patched_rows
+                base_sec["pass_audit_log"] = audit_info
+                if p2_json.get("old_summary"):
+                    base_sec["old_text"] = str(p2_json["old_summary"])
+                if p2_json.get("new_summary"):
+                    base_sec["new_text"] = str(p2_json["new_summary"])
+                base_sec.setdefault("layout_opts", {})["patch_mode"] = "auto"
+
+            elif base_sec.get("body_text"):
+                # 표가 없는 순수 서술문 페이지 개정
+                p_txt_prompt = (
+                    f"다음은 `{raw_dp.get('orig_file_name')}` 원본 p.{tp_no} 서술 본문입니다. "
+                    f"오직 아래 [개정 사유]에 해당하는 문구만 최소한으로 수정하고 나머지 조항은 토시 하나 바꾸지 말고 그대로 유지하여 JSON으로 답하십시오.\n"
+                    f"[개정 사유]: {body.reason_text}\n[원본 본문]:\n{base_sec['body_text'][:5500]}\n"
+                    f'JSON: {{"old_summary": "변경 전 문구", "new_summary": "변경 후 문구", "revised_body_text": "수정 반영된 전체 본문"}}'
+                )
+                try:
+                    rt_b = gemini_generate_json_or_text([{"text": p_txt_prompt}], json_mode=True, temperature=0.0, timeout_sec=28)
+                    mb = re.search(r"\{.*\}", (rt_b or "").strip(), re.DOTALL)
+                    if mb:
+                        jb = json.loads(mb.group(0))
+                        if jb.get("revised_body_text"):
+                            base_sec["body_text"] = str(jb["revised_body_text"])
+                        base_sec["old_text"] = str(jb.get("old_summary") or base_sec["old_text"])
+                        base_sec["new_text"] = str(jb.get("new_summary") or base_sec["new_text"])
+                except Exception:
+                    pass
+
+            built_sections.append(base_sec)
+
+        raw_dp["sections"] = built_sections
+        if built_sections:
+            first_s = built_sections[0]
+            if first_s.get("old_text"):
+                raw_dp["old_excerpt"] = f"[원본 p.{first_s.get('target_orig_page') or 1}] {first_s['old_text']}"
+            if first_s.get("new_text"):
+                raw_dp["new_excerpt"] = f"[개정 p.{first_s.get('target_orig_page') or 1}] {first_s['new_text']}"
+
         dp = _normalize_doc_plan_structure(dict(raw_dp), idx, body.effective_date, raw_dp.get("doc_code") or default_code, body.author.strip() or "곽정혁")
         base_nm = dp.get("orig_file_name") or f"{idx}. {scope} 개정기준서.pdf"
         dp["new_file_name"] = _build_revised_filename(base_nm, body.effective_date, str(dp.get("next_rev") or ""))
         dp["rev_date"] = body.effective_date
 
-        pages_for_outline = om_info.get("pages") or []
         dp["orig_total_pages"] = len(pages_for_outline)
         dp["page_outlines"] = [
             {
