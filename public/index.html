@@ -1,3 +1,4 @@
+<!-- Build: 2026-12-25 17:02 KST — HWP 흑백 1:1 페이지 교체 · 원본:개정본 나란히 비교 뷰어 · 스탬프 미세보정 · 고시 본문직결 · 임시저장 · 롤백 통합본 -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -1108,6 +1109,112 @@
       padding: 7px 9px !important;
       height: auto !important;
     }
+
+    /* [탭 5 v2] 좌우 원본·개정본 나란히 비교 뷰어 & 스탬프·글자 미세 보정 툴바 */
+    .rev-compare-bar {
+      background: #0F172A;
+      color: #F8FAFC;
+      padding: 7px 11px;
+      border-bottom: 1px solid #334155;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+      font-size: 11.8px;
+    }
+    .rev-jump-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 99px;
+      border: 1px solid #475569;
+      background: #1E293B;
+      color: #E2E8F0;
+      font-size: 11.2px;
+      font-weight: 800;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.12s;
+    }
+    .rev-jump-chip:hover { background: #334155; border-color: #93C5FD; color: #FFFFFF; }
+    .rev-jump-chip.active { background: #10B981; border-color: #34D399; color: #022C22; }
+    .split-compare-grid {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      align-items: start;
+      justify-items: center;
+    }
+    @media (max-width: 900px) { .split-compare-grid { grid-template-columns: 1fr; } }
+    .split-col-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      min-width: 0;
+    }
+    .split-col-tag {
+      padding: 4px 11px;
+      border-radius: 99px;
+      font-size: 11.6px;
+      font-weight: 900;
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .split-col-tag.orig { background: #FEF2F2; color: #991B1B; border: 1px solid #FCA5A5; }
+    .split-col-tag.rev { background: #ECFDF5; color: #065F46; border: 1px solid #6EE7B7; }
+    .micro-tune-panel {
+      background: #F8FAFC;
+      border: 1.5px solid #94A3B8;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .micro-tune-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .tune-btn-grp {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      background: #FFFFFF;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 3px 6px;
+    }
+    .what-changes-box {
+      background: #F8FAFC;
+      border: 1.5px solid var(--navy);
+      border-left: 5px solid var(--navy);
+      border-radius: 10px;
+      padding: 11px 14px;
+      margin-bottom: 12px;
+    }
+    .clause-toggle-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 7px 10px;
+      background: #F1F5F9;
+      border-radius: 8px;
+      margin-bottom: 8px;
+      border: 1px solid var(--border);
+    }
   </style>
 </head>
 <body>
@@ -1217,10 +1324,10 @@ let CHAT_STATE = {
   ]
 };
 
-// 탭 5 (기준서 제·개정 관리 · 월간 고시 · 6열 공정도 편집 · 5단계 품질검증) 상태
+// 탭 5 (기준서 제·개정 관리 · 본문직결 고시대조 · HWP 흑백 1:1 페이지 교체 · 좌우 비교 · 롤백) 상태
 let REVISION_STATE = {
   subView: 'wizard', // 'wizard' | 'history' | 'regulatory'
-  step: 1, // 1: 사유/인증서 입력, 2: 연쇄개정 초안, 3: 대비표·6열 공정도 편집, 4: AI 교차 품질검증, 5: 최종 확인·적용
+  step: 1, // 1: 사유/인증서/수동선택, 2: 핀포인트 개정대상 확인, 3: 페이지별 대비·미세보정·6열 공정도, 4: AI 교차 품질검증, 5: 최종 확인·적용
   overviewLoaded: false,
   regAutoScanning: false,
   haccpProducts: ['원액두유', '두유', '우유', '멸균유', '발효유', '음료', '환자식', '집유장'],
@@ -1228,7 +1335,7 @@ let REVISION_STATE = {
   revisionHistory: [],
   form: {
     targetScope: '원액두유',
-    donorScope: '두유',
+    donorScope: '', // 기본값 '참조 없음' 고정 (타 품목 기준 오매칭 원천 차단)
     revisionType: '공정·인증 변경',
     effectiveDate: '',
     author: '곽정혁',
@@ -1239,6 +1346,7 @@ let REVISION_STATE = {
   },
   commonMeta: null,
   impactSummary: '',
+  whatChangesDetail: [],
   followUpNotes: [],
   docPlans: [],
   advisoryRequests: [],
@@ -1249,10 +1357,11 @@ let REVISION_STATE = {
   mockQuestion: '',
   mockAnswer: '',
   staffConfirmed: false,
-  lastAppliedResult: null
+  lastAppliedResult: null,
+  savedDraftMeta: null
 };
 
-// 우측 공통 PDF.js 뷰어 상태 — 기본 배율 모드를 'fit-page'(한쪽 전체 맞춤: 사진·직인 촬영 최적화)로 고정
+// 우측 공통 PDF.js 뷰어 상태 — 기본 배율 모드를 'fit-page'(한쪽 전체 맞춤)로 고정 + 개정 좌우 나란히 비교(revCompare) 지원
 let VIEWER_STATE = {
   open: false,
   expanded: false,
@@ -1274,6 +1383,7 @@ let VIEWER_STATE = {
   matchedPages: [],
   historyVersions: [],
   pdfDocCache: {},
+  revCompare: null, // { active, docIdx, mode: 'split'|'new'|'orig', origFileId, origFileName, origTotalPages, pageMap, changedNewPages }
   isGwDoc: false,
   gwDocData: null,
   gwActiveTab: 'BODY', // 'BODY' | attachId
@@ -3297,6 +3407,11 @@ function openDocumentInViewer(docObj, opts = {}, triggerRender = true) {
     VIEWER_STATE.gwActiveTab = 'BODY';
     VIEWER_STATE.gwPlainText = '';
   }
+  VIEWER_STATE.revCompare = opts.revCompare || null;
+  if (VIEWER_STATE.revCompare && VIEWER_STATE.revCompare.mode === 'split' && VIEWER_STATE.customWidthPct < 60) {
+    VIEWER_STATE.customWidthPct = 62;
+  }
+
   VIEWER_STATE.open = true;
   VIEWER_STATE.fileId = fid;
   VIEWER_STATE.previewBase64 = pB64;
@@ -3319,7 +3434,6 @@ function openDocumentInViewer(docObj, opts = {}, triggerRender = true) {
     ].slice(0, 4);
   }
 
-  // 노트북 등 좁은 가로 해상도(< 1260px)에서 문서를 열면 좌측 메뉴를 자동으로 접어 한쪽 전체가 넉넉히 보이도록 배려
   if (window.innerWidth < 1260 && ACTIVE_TAB === 'audit') {
     AUDIT_STATE.sidebarCollapsed = true;
   }
@@ -3349,6 +3463,7 @@ function switchViewerHistoryVersion(verFileId) {
 function closeRightViewer() {
   VIEWER_STATE.open = false;
   VIEWER_STATE.expanded = false;
+  VIEWER_STATE.revCompare = null;
   renderMainShell();
 }
 
@@ -3367,6 +3482,78 @@ function stepViewerZoom(dir) {
   const nextIdx = Math.max(0, Math.min(steps.length - 1, idx + dir));
   VIEWER_STATE.zoomMode = steps[nextIdx];
   renderMainShell();
+}
+
+function setRevCompareMode(newMode) {
+  if (!VIEWER_STATE.revCompare) return;
+  VIEWER_STATE.revCompare.mode = newMode;
+  VIEWER_STATE.useDriveIframe = false;
+  if (newMode === 'split') {
+    VIEWER_STATE.continuous = false;
+    if (VIEWER_STATE.customWidthPct < 60) VIEWER_STATE.customWidthPct = 62;
+  }
+  renderMainShell();
+}
+
+function jumpRevComparePage(newPageNo) {
+  VIEWER_STATE.page = Math.max(1, Number(newPageNo || 1));
+  VIEWER_STATE.useDriveIframe = false;
+  renderMainShell();
+}
+
+function renderRevCompareHeaderBarHtml(rc) {
+  if (!rc || !rc.active) return '';
+  const pMap = rc.pageMap || [];
+  const changedEntries = pMap.filter(m => m.changed);
+  const hasOrig = Boolean(rc.origFileId);
+  const curEntry = pMap.find(m => Number(m.new_page) === Number(VIEWER_STATE.page)) || null;
+  const docIdx = Number(rc.docIdx || 0);
+
+  return `
+    <div class="rev-compare-bar">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+          <span style="font-weight:900; color:#38BDF8;">🔍 개정 전·후 비교 모드:</span>
+          ${hasOrig ? `
+            <button type="button" class="btn btn-sm ${rc.mode === 'split' ? 'btn-ok' : 'btn-ghost-light'}"
+              onclick="setRevCompareMode('split')">◫ 좌(기존 원본) : 우(개정본) 나란히 비교</button>
+          ` : ''}
+          <button type="button" class="btn btn-sm ${rc.mode === 'new' ? 'btn-ok' : 'btn-ghost-light'}"
+            onclick="setRevCompareMode('new')">📄 개정 완성본만</button>
+          ${hasOrig ? `
+            <button type="button" class="btn btn-sm ${rc.mode === 'orig' ? 'btn-ok' : 'btn-ghost-light'}"
+              onclick="setRevCompareMode('orig')">🕒 기존 원본(구본)만</button>
+          ` : ''}
+        </div>
+        <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
+          <span style="font-size:11px; color:#94A3B8; font-weight:700;">개정일자 스탬프 위치 미세보정:</span>
+          <button type="button" class="btn btn-sm btn-ghost-light" style="padding:2px 6px;" title="스탬프 왼쪽 1.5pt 이동" onclick="nudgeDocStamp(${docIdx}, -1.5, 0, 0)">◀</button>
+          <button type="button" class="btn btn-sm btn-ghost-light" style="padding:2px 6px;" title="스탬프 오른쪽 1.5pt 이동" onclick="nudgeDocStamp(${docIdx}, 1.5, 0, 0)">▶</button>
+          <button type="button" class="btn btn-sm btn-ghost-light" style="padding:2px 6px;" title="스탬프 위로 1.5pt 이동" onclick="nudgeDocStamp(${docIdx}, 0, 1.5, 0)">▲</button>
+          <button type="button" class="btn btn-sm btn-ghost-light" style="padding:2px 6px;" title="스탬프 아래로 1.5pt 이동" onclick="nudgeDocStamp(${docIdx}, 0, -1.5, 0)">▼</button>
+          <button type="button" class="btn btn-sm btn-ghost-light" style="padding:2px 6px;" title="스탬프 및 교체페이지 글자 작게" onclick="nudgeDocStyleFont(${docIdx}, -0.4)">글자−</button>
+          <button type="button" class="btn btn-sm btn-ghost-light" style="padding:2px 6px;" title="스탬프 및 교체페이지 글자 크게" onclick="nudgeDocStyleFont(${docIdx}, 0.4)">글자+</button>
+        </div>
+      </div>
+
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+          <span style="font-size:11.2px; color:#FCD34D; font-weight:800;">⚡ 바뀐 페이지 바로가기 (${changedEntries.length}면):</span>
+          ${changedEntries.map(ce => `
+            <button type="button" class="rev-jump-chip ${Number(VIEWER_STATE.page) === Number(ce.new_page) ? 'active' : ''}"
+              onclick="jumpRevComparePage(${ce.new_page})">
+              p.${ce.new_page} · ${esc(ce.label || '개정')}
+            </button>
+          `).join('')}
+        </div>
+        ${curEntry ? `
+          <span style="font-size:11.2px; color:#A7F3D0; font-weight:800;">
+            현재 면 상태: ${esc(curEntry.label)}${curEntry.orig_page > 0 ? ` (원본 p.${curEntry.orig_page} 대응)` : ' (신규 추가 면)'}
+          </span>
+        ` : ''}
+      </div>
+    </div>
+  `;
 }
 
 function renderRightViewerShellHtml() {
@@ -3417,6 +3604,8 @@ function renderRightViewerShellHtml() {
         </div>
       ` : ''}
     </div>
+
+    ${v.revCompare && v.revCompare.active ? renderRevCompareHeaderBarHtml(v.revCompare) : ''}
 
     ${(v.isGwDoc && v.gwActiveTab === 'BODY') ? renderGwBodyToolbarHtml() : (!isImg ? `
       <div class="viewer-toolbar">
@@ -3470,13 +3659,85 @@ function changeViewerPage(delta) {
   const next = VIEWER_STATE.page + delta;
   if (next < 1 || next > VIEWER_STATE.totalPages) return;
   VIEWER_STATE.page = next;
-  paintActiveDocumentInViewer();
+  if (VIEWER_STATE.revCompare && VIEWER_STATE.revCompare.active) {
+    renderMainShell();
+  } else {
+    paintActiveDocumentInViewer();
+  }
 }
 
 function jumpViewerPage(val) {
   const p = Math.max(1, Math.min(VIEWER_STATE.totalPages, Number(val || 1)));
   VIEWER_STATE.page = p;
-  paintActiveDocumentInViewer();
+  if (VIEWER_STATE.revCompare && VIEWER_STATE.revCompare.active) {
+    renderMainShell();
+  } else {
+    paintActiveDocumentInViewer();
+  }
+}
+
+async function _loadPdfJsDocCached(cacheKey, optsSource) {
+  if (VIEWER_STATE.pdfDocCache[cacheKey]) return VIEWER_STATE.pdfDocCache[cacheKey];
+  const pdfJsFontOpts = {
+    cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
+    cMapPacked: true,
+    standardFontDataUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/'
+  };
+  let loadingTask;
+  if (optsSource.base64) {
+    const binStr = atob(optsSource.base64);
+    const bytesArr = new Uint8Array(binStr.length);
+    for (let b_i = 0; b_i < binStr.length; b_i++) bytesArr[b_i] = binStr.charCodeAt(b_i);
+    loadingTask = window.pdfjsLib.getDocument(Object.assign({ data: bytesArr }, pdfJsFontOpts));
+  } else {
+    loadingTask = window.pdfjsLib.getDocument(Object.assign({ url: optsSource.url }, pdfJsFontOpts));
+  }
+  const doc = await loadingTask.promise;
+  VIEWER_STATE.pdfDocCache[cacheKey] = doc;
+  return doc;
+}
+
+async function _buildSinglePdfPageCanvasWrap(pdfDoc, pageNo, availW, availH, zoomMode, continuous, dpr, hlKw) {
+  const page = await pdfDoc.getPage(pageNo);
+  const unscaledVp = page.getViewport({ scale: 1.0 });
+  let fitScale;
+  if (zoomMode === 'fit-page' && !continuous) {
+    fitScale = Math.min(availW / unscaledVp.width, availH / unscaledVp.height);
+  } else if (zoomMode === 'fit-width') {
+    fitScale = availW / unscaledVp.width;
+  } else {
+    const mult = parseFloat(zoomMode) || 1.0;
+    fitScale = (availW / unscaledVp.width) * mult;
+  }
+  const viewport = page.getViewport({ scale: fitScale });
+  const renderViewport = page.getViewport({ scale: fitScale * dpr });
+
+  const wrap = document.createElement('div');
+  wrap.className = 'pdf-page-stage';
+  wrap.style.width = `${Math.floor(viewport.width)}px`;
+  wrap.style.height = `${Math.floor(viewport.height)}px`;
+
+  const pdfCanvas = document.createElement('canvas');
+  pdfCanvas.width = Math.floor(renderViewport.width);
+  pdfCanvas.height = Math.floor(renderViewport.height);
+  pdfCanvas.style.width = `${Math.floor(viewport.width)}px`;
+  pdfCanvas.style.height = `${Math.floor(viewport.height)}px`;
+
+  const hlCanvas = document.createElement('canvas');
+  hlCanvas.className = 'pdf-highlight-layer';
+  hlCanvas.width = Math.floor(viewport.width);
+  hlCanvas.height = Math.floor(viewport.height);
+  hlCanvas.style.width = `${Math.floor(viewport.width)}px`;
+  hlCanvas.style.height = `${Math.floor(viewport.height)}px`;
+
+  wrap.appendChild(pdfCanvas);
+  wrap.appendChild(hlCanvas);
+
+  await page.render({ canvasContext: pdfCanvas.getContext('2d'), viewport: renderViewport }).promise;
+  if (hlKw && hlKw.trim()) {
+    await drawPrecisionHighlightsOnPage(page, viewport, hlCanvas, hlKw.trim());
+  }
+  return wrap;
 }
 
 async function paintActiveDocumentInViewer() {
@@ -3486,7 +3747,6 @@ async function paintActiveDocumentInViewer() {
   const seq = ++VIEWER_STATE.renderSeq;
   const fid = VIEWER_STATE.fileId;
 
-  // 다우오피스 전자결재 기안문 원문(결재선 + 본문 HTML) 우선 표시 모드
   if (VIEWER_STATE.isGwDoc && VIEWER_STATE.gwActiveTab === 'BODY' && VIEWER_STATE.gwDocData) {
     paintGwApprovalBodyInStage(stage, VIEWER_STATE.gwDocData);
     return;
@@ -3496,7 +3756,6 @@ async function paintActiveDocumentInViewer() {
   const streamUrl = VIEWER_STATE.previewBlobUrl || `/api/doc/stream/${encodeURIComponent(fid)}?auth_token=${encodeURIComponent(AUTH_TOKEN)}`;
   const isImg = /image/i.test(VIEWER_STATE.mimeType) || /\.(png|jpg|jpeg|gif|webp)$/i.test(VIEWER_STATE.fileName);
 
-  // 이미지 파일(전자결재 첨부 이미지 포함) 가로·세로 화면 맞춤 표시
   if (isImg) {
     stage.style.padding = '12px';
     stage.innerHTML = `<img src="${streamUrl}" style="max-width:100%; max-height:100%; object-fit:contain; margin:auto; border-radius:6px; box-shadow:0 4px 16px rgba(0,0,0,0.22);" />`;
@@ -3512,26 +3771,88 @@ async function paintActiveDocumentInViewer() {
   stage.style.padding = '12px';
 
   try {
-    let pdfDoc = VIEWER_STATE.pdfDocCache[fid];
-    if (!pdfDoc) {
-      stage.innerHTML = `<div style="padding:40px; color:#334155; font-weight:800; margin:auto;">⏳ 고해상도 원문 데이터를 로딩 중입니다...</div>`;
-      const pdfJsFontOpts = {
-        cMapUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/'
+    const rc = VIEWER_STATE.revCompare;
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2.0), 2.75);
+
+    // [신규] 개정 좌(기존 원본) : 우(개정 완성본) 나란히 동기화 비교 렌더링
+    if (rc && rc.active && rc.origFileId && (rc.mode === 'split' || rc.mode === 'orig')) {
+      stage.innerHTML = `<div style="padding:40px; color:#334155; font-weight:800; margin:auto;">⏳ 기존 원본 PDF와 개정 완성본 PDF를 나란히 대조 로딩 중입니다...</div>`;
+      const origUrl = `/api/doc/stream/${encodeURIComponent(rc.origFileId)}?auth_token=${encodeURIComponent(AUTH_TOKEN)}`;
+      const [newPdfDoc, origPdfDoc] = await Promise.all([
+        _loadPdfJsDocCached(fid, { base64: VIEWER_STATE.previewBase64, url: streamUrl }),
+        _loadPdfJsDocCached(`ORIG_${rc.origFileId}`, { url: origUrl })
+      ]);
+      if (seq !== VIEWER_STATE.renderSeq) return;
+
+      VIEWER_STATE.totalPages = newPdfDoc.numPages;
+      if (VIEWER_STATE.page > newPdfDoc.numPages) VIEWER_STATE.page = 1;
+      const lbl = document.getElementById('viewerPageLabel');
+      if (lbl) lbl.textContent = `${VIEWER_STATE.page} / ${newPdfDoc.numPages} 면`;
+
+      const mapEntry = (rc.pageMap || []).find(m => Number(m.new_page) === Number(VIEWER_STATE.page)) || {
+        new_page: VIEWER_STATE.page,
+        orig_page: Math.min(origPdfDoc.numPages, VIEWER_STATE.page),
+        kind: 'BODY',
+        changed: false,
+        label: `p.${VIEWER_STATE.page}`
       };
-      let loadingTask;
-      if (VIEWER_STATE.previewBase64) {
-        const binStr = atob(VIEWER_STATE.previewBase64);
-        const bytesArr = new Uint8Array(binStr.length);
-        for (let b_i = 0; b_i < binStr.length; b_i++) bytesArr[b_i] = binStr.charCodeAt(b_i);
-        loadingTask = window.pdfjsLib.getDocument(Object.assign({ data: bytesArr }, pdfJsFontOpts));
-      } else {
-        loadingTask = window.pdfjsLib.getDocument(Object.assign({ url: streamUrl }, pdfJsFontOpts));
+
+      const availW = Math.max(240, stage.clientWidth - 28);
+      const availH = Math.max(240, stage.clientHeight - 54);
+      stage.innerHTML = '';
+
+      if (rc.mode === 'orig') {
+        const targetOrigP = mapEntry.orig_page > 0 ? Math.min(origPdfDoc.numPages, mapEntry.orig_page) : 1;
+        const origWrap = await _buildSinglePdfPageCanvasWrap(origPdfDoc, targetOrigP, availW, availH, VIEWER_STATE.zoomMode, false, dpr, '');
+        const colBox = document.createElement('div');
+        colBox.className = 'split-col-box';
+        colBox.innerHTML = `<div class="split-col-tag orig">🕒 기존 원본 (${esc(rc.origFileName)}) — p.${targetOrigP} / ${origPdfDoc.numPages}</div>`;
+        colBox.appendChild(origWrap);
+        stage.appendChild(colBox);
+        return;
       }
-      pdfDoc = await loadingTask.promise;
-      VIEWER_STATE.pdfDocCache[fid] = pdfDoc;
+
+      // rc.mode === 'split' (좌: 기존 원본 / 우: 개정 완성본)
+      const colAvailW = Math.max(160, Math.floor((availW - 18) / 2));
+      const grid = document.createElement('div');
+      grid.className = 'split-compare-grid';
+
+      // 좌측 컬럼 (기존 원본 대응 페이지)
+      const leftCol = document.createElement('div');
+      leftCol.className = 'split-col-box';
+      if (mapEntry.orig_page > 0 && mapEntry.orig_page <= origPdfDoc.numPages) {
+        leftCol.innerHTML = `<div class="split-col-tag orig">🕒 [변경 전 원본] p.${mapEntry.orig_page} / ${origPdfDoc.numPages}</div>`;
+        const origWrap = await _buildSinglePdfPageCanvasWrap(origPdfDoc, mapEntry.orig_page, colAvailW, availH, VIEWER_STATE.zoomMode, false, dpr, '');
+        leftCol.appendChild(origWrap);
+      } else {
+        leftCol.innerHTML = `
+          <div class="split-col-tag orig">🕒 [변경 전 원본] 대응 페이지 없음</div>
+          <div style="width:${colAvailW}px; min-height:260px; background:#F8FAFC; border:2px dashed #94A3B8; border-radius:10px; padding:28px 18px; text-align:center; color:#475569; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px;">
+            <div style="font-size:24px;">🆕</div>
+            <div style="font-weight:900; color:var(--navy); font-size:13.2px;">이번 개정으로 새로 추가된 페이지입니다</div>
+            <div style="font-size:12px;">(${esc(mapEntry.label || '표지 · 제·개정이력 또는 추록')})<br/>아래 [▶] 버튼을 눌러 본문 교체·스탬프 페이지를 원본과 1:1 대조해 보세요.</div>
+          </div>
+        `;
+      }
+
+      // 우측 컬럼 (개정 완성본 페이지)
+      const rightCol = document.createElement('div');
+      rightCol.className = 'split-col-box';
+      rightCol.innerHTML = `<div class="split-col-tag rev">✅ [개정 완성본] p.${VIEWER_STATE.page} / ${newPdfDoc.numPages} — ${esc(mapEntry.label || '')}</div>`;
+      const newWrap = await _buildSinglePdfPageCanvasWrap(newPdfDoc, VIEWER_STATE.page, colAvailW, availH, VIEWER_STATE.zoomMode, false, dpr, '');
+      rightCol.appendChild(newWrap);
+
+      grid.appendChild(leftCol);
+      grid.appendChild(rightCol);
+      stage.appendChild(grid);
+      return;
     }
+
+    // 일반 단일 문서 렌더링 (기존 탭 1~4 및 단일 보기 모드 100% 동일 유지)
+    if (!VIEWER_STATE.pdfDocCache[fid]) {
+      stage.innerHTML = `<div style="padding:40px; color:#334155; font-weight:800; margin:auto;">⏳ 고해상도 원문 데이터를 로딩 중입니다...</div>`;
+    }
+    const pdfDoc = await _loadPdfJsDocCached(fid, { base64: VIEWER_STATE.previewBase64, url: streamUrl });
     if (seq !== VIEWER_STATE.renderSeq) return;
 
     VIEWER_STATE.totalPages = pdfDoc.numPages;
@@ -3540,7 +3861,7 @@ async function paintActiveDocumentInViewer() {
       const rawFind = VIEWER_STATE.autoFindKw;
       VIEWER_STATE.autoFindKw = '';
       if (targetKw.length >= 2) {
-        const scanMax = Math.min(pdfDoc.numPages, 40);
+        const scanMax = Math.min(pdfDoc.numPages, 50);
         for (let sp = 1; sp <= scanMax; sp++) {
           const pgObj = await pdfDoc.getPage(sp);
           const tc = await pgObj.getTextContent();
@@ -3563,58 +3884,13 @@ async function paintActiveDocumentInViewer() {
     stage.innerHTML = '';
     const startP = VIEWER_STATE.page;
     const endP = VIEWER_STATE.continuous ? Math.min(pdfDoc.numPages, startP + 3) : startP;
-    // 한쪽 전체 맞춤으로 축소 표시될 때도 작은 글씨와 직인이 선명하도록 최소 2배 이상의 고해상도 캔버스 밀도 적용
-    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 2.0), 2.75);
 
     for (let pNo = startP; pNo <= endP; pNo++) {
       if (seq !== VIEWER_STATE.renderSeq) return;
-      const page = await pdfDoc.getPage(pNo);
-      const unscaledVp = page.getViewport({ scale: 1.0 });
-
-      let fitScale;
-      if (VIEWER_STATE.zoomMode === 'fit-page' && !VIEWER_STATE.continuous) {
-        // 가로 폭과 세로 높이를 동시에 만족하는 배율 산출 -> 문서 상단~하단 직인까지 1쪽 전체 100% 무잘림 표시
-        fitScale = Math.min(availW / unscaledVp.width, availH / unscaledVp.height);
-      } else if (VIEWER_STATE.zoomMode === 'fit-width') {
-        fitScale = availW / unscaledVp.width;
-      } else {
-        const mult = parseFloat(VIEWER_STATE.zoomMode) || 1.0;
-        fitScale = (availW / unscaledVp.width) * mult;
-      }
-
-      const viewport = page.getViewport({ scale: fitScale });
-      const renderViewport = page.getViewport({ scale: fitScale * dpr });
-
-      const wrap = document.createElement('div');
-      wrap.className = 'pdf-page-stage';
-      wrap.style.width = `${Math.floor(viewport.width)}px`;
-      wrap.style.height = `${Math.floor(viewport.height)}px`;
-
-      const pdfCanvas = document.createElement('canvas');
-      pdfCanvas.width = Math.floor(renderViewport.width);
-      pdfCanvas.height = Math.floor(renderViewport.height);
-      pdfCanvas.style.width = `${Math.floor(viewport.width)}px`;
-      pdfCanvas.style.height = `${Math.floor(viewport.height)}px`;
-
-      const hlCanvas = document.createElement('canvas');
-      hlCanvas.className = 'pdf-highlight-layer';
-      hlCanvas.width = Math.floor(viewport.width);
-      hlCanvas.height = Math.floor(viewport.height);
-      hlCanvas.style.width = `${Math.floor(viewport.width)}px`;
-      hlCanvas.style.height = `${Math.floor(viewport.height)}px`;
-
-      wrap.appendChild(pdfCanvas);
-      wrap.appendChild(hlCanvas);
+      const wrap = await _buildSinglePdfPageCanvasWrap(
+        pdfDoc, pNo, availW, availH, VIEWER_STATE.zoomMode, VIEWER_STATE.continuous, dpr, VIEWER_STATE.highlightKw
+      );
       stage.appendChild(wrap);
-
-      await page.render({
-        canvasContext: pdfCanvas.getContext('2d'),
-        viewport: renderViewport
-      }).promise;
-
-      if (VIEWER_STATE.highlightKw && VIEWER_STATE.highlightKw.trim()) {
-        await drawPrecisionHighlightsOnPage(page, viewport, hlCanvas, VIEWER_STATE.highlightKw.trim());
-      }
     }
   } catch (_err) {
     stage.style.padding = '0';
@@ -3930,14 +4206,117 @@ async function adminAddNewUser() {
 }
 
 // ==============================================================================
-// 9. [탭 5] 🛠️ 기준서 제·개정 관리 (월간 고시 자동점검 · 6열 공정도 드래그 편집 · 5대 품질검증 · 개정이력대장)
+// 9. [탭 5] 🛠️ 기준서 제·개정 관리 (본문직결 고시대조 · 핀포인트 1:1 흑백교체 · 좌우비교 · 미세보정 · 임시저장 · 롤백)
 // ==============================================================================
+const REV_DRAFT_STORAGE_KEY = 'yonsei_fs_rev_draft_v2';
+
+const CLIENT_SCOPE_ALIASES = {
+  '환자용식품': '환자식', '특수의료용도식품': '환자식', '균형영양조제식품': '환자식', '환자용': '환자식', '환자식': '환자식',
+  '가공두유': '두유', '두유류': '두유', '두유': '두유',
+  '두유액': '원액두유', '원액두유': '원액두유',
+  '유가공업': '우유', '시유': '우유', '우유류': '우유', '우유': '우유',
+  '멸균우유': '멸균유', '멸균유': '멸균유',
+  '요거트': '발효유', '호상발효유': '발효유', '발효유': '발효유',
+  '과채주스': '음료', '과채음료': '음료', '혼합음료': '음료', '유산균음료': '음료', '액상차': '음료', '커피': '음료', '음료': '음료',
+  '집유업': '집유장', '집유장': '집유장',
+  '공통선행요건': '선행요건', '선행요건': '선행요건',
+  'fssc': 'FSSC22000', 'FSSC22000': 'FSSC22000'
+};
+
+function normalizeClientScopeName(rawScope) {
+  const s = String(rawScope || '').trim();
+  if (!s) return '선행요건';
+  if (CLIENT_SCOPE_ALIASES[s]) return CLIENT_SCOPE_ALIASES[s];
+  for (const k of Object.keys(CLIENT_SCOPE_ALIASES)) {
+    if (s.includes(k) || k.includes(s)) return CLIENT_SCOPE_ALIASES[k];
+  }
+  const prods = REVISION_STATE.haccpProducts || [];
+  const hit = prods.find(p => s.includes(p) || p.includes(s));
+  return hit || '선행요건';
+}
+
+function persistRevisionDraftToLocal() {
+  try {
+    if (!REVISION_STATE.docPlans || !REVISION_STATE.docPlans.length) return;
+    const nowStr = new Date().toLocaleString('ko-KR', { hour12: false });
+    const payload = {
+      savedAt: nowStr,
+      step: REVISION_STATE.step,
+      form: REVISION_STATE.form,
+      commonMeta: REVISION_STATE.commonMeta,
+      impactSummary: REVISION_STATE.impactSummary,
+      whatChangesDetail: REVISION_STATE.whatChangesDetail,
+      followUpNotes: REVISION_STATE.followUpNotes,
+      docPlans: REVISION_STATE.docPlans,
+      advisoryRequests: REVISION_STATE.advisoryRequests,
+      selectedDocIdx: REVISION_STATE.selectedDocIdx
+    };
+    localStorage.setItem(REV_DRAFT_STORAGE_KEY, JSON.stringify(payload));
+    REVISION_STATE.savedDraftMeta = { savedAt: nowStr, count: REVISION_STATE.docPlans.length, scope: (REVISION_STATE.commonMeta && REVISION_STATE.commonMeta.target_scope) || REVISION_STATE.form.targetScope };
+  } catch (_e) {}
+}
+
+function checkSavedRevisionDraftMeta() {
+  try {
+    const raw = localStorage.getItem(REV_DRAFT_STORAGE_KEY);
+    if (!raw) { REVISION_STATE.savedDraftMeta = null; return; }
+    const p = JSON.parse(raw);
+    if (p && Array.isArray(p.docPlans) && p.docPlans.length > 0) {
+      REVISION_STATE.savedDraftMeta = {
+        savedAt: p.savedAt || '',
+        count: p.docPlans.length,
+        scope: (p.commonMeta && p.commonMeta.target_scope) || (p.form && p.form.targetScope) || ''
+      };
+    } else {
+      REVISION_STATE.savedDraftMeta = null;
+    }
+  } catch (_e) {
+    REVISION_STATE.savedDraftMeta = null;
+  }
+}
+
+function restoreSavedRevisionDraft() {
+  try {
+    const raw = localStorage.getItem(REV_DRAFT_STORAGE_KEY);
+    if (!raw) return showToast('저장된 임시 작업이 없습니다.');
+    const p = JSON.parse(raw);
+    if (!p || !Array.isArray(p.docPlans) || !p.docPlans.length) return;
+    REVISION_STATE.form = Object.assign(REVISION_STATE.form, p.form || {});
+    REVISION_STATE.commonMeta = p.commonMeta || null;
+    REVISION_STATE.impactSummary = p.impactSummary || '';
+    REVISION_STATE.whatChangesDetail = p.whatChangesDetail || [];
+    REVISION_STATE.followUpNotes = p.followUpNotes || [];
+    REVISION_STATE.docPlans = p.docPlans || [];
+    REVISION_STATE.advisoryRequests = p.advisoryRequests || [];
+    REVISION_STATE.selectedDocIdx = Number(p.selectedDocIdx || 0);
+    REVISION_STATE.qaReport = null;
+    REVISION_STATE.qaVerified = false;
+    REVISION_STATE.staffConfirmed = false;
+    REVISION_STATE.step = Math.min(3, Math.max(2, Number(p.step || 3)));
+    renderMainShell();
+    showToast(`✓ 임시저장된 개정 초안(${REVISION_STATE.docPlans.length}건)을 복원했습니다.`);
+  } catch (e) {
+    alert('임시저장 복원 오류: ' + e.message);
+  }
+}
+
+function clearSavedRevisionDraft(silent = false) {
+  try { localStorage.removeItem(REV_DRAFT_STORAGE_KEY); } catch (_e) {}
+  REVISION_STATE.savedDraftMeta = null;
+  if (!silent) {
+    renderMainShell();
+    showToast('🗑️ 임시저장된 개정 초안을 비웠습니다.');
+  }
+}
+
 function markRevisionDraftDirty() {
   REVISION_STATE.qaVerified = false;
   REVISION_STATE.staffConfirmed = false;
+  persistRevisionDraftToLocal();
 }
 
 async function loadRevisionOverview() {
+  checkSavedRevisionDraftMeta();
   try {
     const res = await apiCall('/api/revision/overview?auto_scan_if_due=false');
     REVISION_STATE.overviewLoaded = true;
@@ -3952,7 +4331,6 @@ async function loadRevisionOverview() {
     }
     renderMainShell();
 
-    // 마지막 고시 점검 후 30일 경과 시 화면 멈춤 없이 백그라운드 비동기로 최신 식약처 고시 자동 점검
     if (res.regulatory_scan_due && !REVISION_STATE.regAutoScanning) {
       REVISION_STATE.regAutoScanning = true;
       showToast('🔔 월간 정기 법령·고시 개정 여부를 백그라운드에서 점검하고 있습니다...');
@@ -3964,7 +4342,7 @@ async function loadRevisionOverview() {
         REVISION_STATE.regAutoScanning = false;
         if (ACTIVE_TAB === 'revision') renderMainShell();
         const cnt = ((scanRes.regulatory_state || {}).alerts || []).length;
-        if (cnt > 0) showToast(`🔔 최신 식약처 법령·고시 개정 검토 항목 ${cnt}건이 포착되었습니다.`);
+        if (cnt > 0) showToast(`🔔 최신 식약처 법령·고시 개정 검토 항목 ${cnt}건이 대조되었습니다.`);
       }).catch(() => {
         REVISION_STATE.regAutoScanning = false;
       });
@@ -3986,7 +4364,7 @@ async function triggerManualRegulatoryScan(useCustomText = false) {
     customTxt = el ? el.value.trim() : '';
     if (!customTxt) return alert('분석할 법령·고시 공문 또는 행정예고 텍스트를 입력해 주세요.');
   }
-  openProgress('🔔 식약처 최신 식품공전 · HACCP 고시 · 표시기준 개정 사항 스캔 중...', 45, '사내 품목 영향도 대조 중');
+  openProgress('🔔 식약처 최신 고시 스캔 및 사내 기준서 전체 본문(표지 제외) 정밀 대조 중...', 45, '아산공장 보유 품목 적격성 및 조항 페이지 매칭 중');
   try {
     const res = await apiCall('/api/revision/regulatory-scan', {
       method: 'POST',
@@ -3995,7 +4373,7 @@ async function triggerManualRegulatoryScan(useCustomText = false) {
     REVISION_STATE.regulatoryState = res.regulatory_state;
     closeProgress();
     renderMainShell();
-    showToast('✓ 최신 법령·고시 개정 영향도 점검이 완료되었습니다.');
+    showToast('✓ 최신 법령·고시 및 사내 현행 본문 조항 대조가 완료되었습니다.');
   } catch (e) {
     closeProgress();
     alert('고시 스캔 오류: ' + e.message);
@@ -4008,14 +4386,17 @@ function applyRegulatoryAlertToForm(alertIdx) {
   if (!al) return;
   REVISION_STATE.subView = 'wizard';
   REVISION_STATE.step = 1;
-  if (al.suggested_scope) REVISION_STATE.form.targetScope = al.suggested_scope;
+  REVISION_STATE.form.targetScope = normalizeClientScopeName(al.suggested_scope || (al.impacted_targets && al.impacted_targets[0]) || '선행요건');
+  REVISION_STATE.form.donorScope = ''; // 타 품목(가공두유 등) 기준 혼입 원천 차단
   REVISION_STATE.form.revisionType = '법령·고시 개정 반영';
   if (al.effective_date && /^\d{4}-\d{2}-\d{2}$/.test(al.effective_date)) {
     REVISION_STATE.form.effectiveDate = al.effective_date;
   }
-  REVISION_STATE.form.reasonText = `[${al.law_name || '식약처 고시 개정'}] ${al.suggested_reason || al.summary || ''}`.trim();
+  const detailPart = al.law_change_detail ? `\n• 법령 개정 세부기준: ${al.law_change_detail}` : '';
+  const targetDocPart = al.matched_internal_file ? `\n• 사내 대조 기준서: ${al.matched_internal_file} (p.${al.matched_page || 1})` : '';
+  REVISION_STATE.form.reasonText = `[${al.law_name || '식약처 고시 개정'}] ${al.suggested_reason || al.summary || ''}${detailPart}${targetDocPart}`.trim();
   renderMainShell();
-  showToast('✓ 고시 개정 내용이 1단계 제·개정 입력창에 자동 세팅되었습니다.');
+  showToast(`✓ [${REVISION_STATE.form.targetScope}] 품목으로 고시 개정 내용이 정확히 매칭되었습니다.`);
 }
 
 async function handleRevisionCertUpload(inputEl) {
@@ -4033,7 +4414,7 @@ async function handleRevisionCertUpload(inputEl) {
       })
     });
     const p = res.parsed || {};
-    if (p.detected_scope) REVISION_STATE.form.targetScope = p.detected_scope;
+    if (p.detected_scope) REVISION_STATE.form.targetScope = normalizeClientScopeName(p.detected_scope);
     if (p.effective_date && /^\d{4}-\d{2}-\d{2}$/.test(p.effective_date)) {
       REVISION_STATE.form.effectiveDate = p.effective_date;
     }
@@ -4062,13 +4443,242 @@ function syncStep1FormInputs() {
   if (g('revReasonTxt')) REVISION_STATE.form.reasonText = g('revReasonTxt').value;
 }
 
+// --- [신규] AI 분석 없이 기존 문서 불러와 빠른 수동 개정 모달 ---
+async function openManualRevisionModal() {
+  syncStep1FormInputs();
+  const initScope = REVISION_STATE.form.targetScope || '우유';
+  openProgress('📂 선택한 품목·체계의 현행 기준서 목록 조회 중...', 45, initScope);
+  try {
+    const res = await apiCall(`/api/revision/scope-docs?scope=${encodeURIComponent(initScope)}`);
+    closeProgress();
+    paintManualRevisionModalDom(res.scope || initScope, res.docs || []);
+  } catch (e) {
+    closeProgress();
+    alert('문서 목록 조회 실패: ' + e.message);
+  }
+}
+
+async function reloadManualModalDocs(newScope) {
+  try {
+    const res = await apiCall(`/api/revision/scope-docs?scope=${encodeURIComponent(newScope)}`);
+    paintManualRevisionModalDom(res.scope || newScope, res.docs || []);
+  } catch (e) {
+    alert('문서 목록 조회 실패: ' + e.message);
+  }
+}
+
+function paintManualRevisionModalDom(curScope, docs) {
+  const prods = REVISION_STATE.haccpProducts || [];
+  document.getElementById('modalRoot').innerHTML = `
+    <div class="modal-backdrop" onclick="if(event.target===this) closeModal();">
+      <div class="modal-card" style="max-width:640px;">
+        <div class="card-hdr">
+          <div class="card-title">⚡ AI 분석 없이 기존 기준서 직접 불러와 빠른 수동 개정</div>
+          <button class="btn btn-sm" onclick="closeModal()">✕</button>
+        </div>
+        <p style="font-size:12.5px; color:var(--sub); margin-bottom:10px;">
+          원본 문서의 <b>법인명 · 제정일자 · 문서코드</b>를 자동 승계하며, 선택한 문서의 특정 페이지만 불러와 고치거나 전 페이지 <b>개정일자</b>만 일괄 스탬프하여 즉시 발행할 수 있습니다.
+        </p>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+          <div>
+            <label style="font-size:11.8px; font-weight:800;">품목 · 문서체계 선택</label>
+            <select id="manScopeSel" class="form-select" onchange="reloadManualModalDocs(this.value)">
+              ${prods.map(p => `<option value="${esc(p)}" ${curScope === p ? 'selected' : ''}>품목 HACCP — ${esc(p)}</option>`).join('')}
+              <option value="선행요건" ${curScope === '선행요건' ? 'selected' : ''}>공통 선행요건 기준서 (1~13번)</option>
+              <option value="FSSC22000" ${curScope === 'FSSC22000' ? 'selected' : ''}>FSSC 22000 규정 · QC공정도</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:11.8px; font-weight:800;">개정 · 시행일자</label>
+            <input type="date" id="manEffDate" class="form-input" value="${esc(REVISION_STATE.form.effectiveDate || new Date().toISOString().slice(0, 10))}" />
+          </div>
+        </div>
+        <div style="margin-bottom:10px;">
+          <label style="font-size:11.8px; font-weight:800;">1줄 개정 사유 (앞장 개정이력표 수록용)</label>
+          <input type="text" id="manReasonInp" class="form-input" value="${esc(REVISION_STATE.form.reasonText || '담당자 현행화 개정 반영')}" placeholder="예: 인사이동에 따른 HACCP 팀원 현행화" />
+        </div>
+        <div style="font-size:12px; font-weight:800; color:var(--navy); margin-bottom:5px;">📄 개정할 현행 문서 선택 (${docs.length}건 · 복수 선택 가능)</div>
+        <div style="max-height:260px; overflow-y:auto; border:1px solid var(--border); border-radius:8px; padding:6px 10px; margin-bottom:14px; background:#F8FAFC;">
+          ${docs.length === 0
+            ? `<div style="padding:18px; text-align:center; color:var(--muted);">해당 분류에 문서가 없습니다.</div>`
+            : docs.map(d => `
+                <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 4px; border-bottom:1px solid var(--border-soft); cursor:pointer; font-size:12.6px;">
+                  <span style="display:flex; align-items:center; gap:7px; font-weight:700;">
+                    <input type="checkbox" class="manDocChk" value="${esc(d.id)}" />
+                    ${esc(d.name)}
+                  </span>
+                  <span style="font-size:11.3px; color:var(--muted); white-space:nowrap;">${esc(d.doc_date)}</span>
+                </label>
+              `).join('')}
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button type="button" class="btn" onclick="closeModal()">취소</button>
+          <button type="button" class="btn btn-primary" onclick="submitManualRevisionInit()">⚡ 선택 문서 편집 화면으로 바로 열기 ➤</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function submitManualRevisionInit() {
+  const checkedIds = Array.from(document.querySelectorAll('.manDocChk:checked')).map(el => el.value);
+  if (!checkedIds.length) return alert('개정할 문서를 1개 이상 체크해 주세요.');
+  const sc = document.getElementById('manScopeSel').value;
+  const effD = document.getElementById('manEffDate').value;
+  const rsn = document.getElementById('manReasonInp').value.trim() || '기준서 현행화 개정';
+  closeModal();
+  openProgress('⚡ 원본 머리글(법인명·제정일자) 및 페이지 목차 추출 중...', 50);
+  try {
+    const res = await apiCall('/api/revision/manual-init', {
+      method: 'POST',
+      body: JSON.stringify({
+        target_scope: sc,
+        file_ids: checkedIds,
+        effective_date: effD,
+        author: REVISION_STATE.form.author || '곽정혁',
+        dept: REVISION_STATE.form.dept || '식품안전팀',
+        reviewer: REVISION_STATE.form.reviewer || '김상원 / 오재필',
+        approver: REVISION_STATE.form.approver || '생산본부장 이양규',
+        reason_text: rsn
+      })
+    });
+    const pl = res.plan || {};
+    REVISION_STATE.form.targetScope = sc;
+    REVISION_STATE.form.effectiveDate = effD;
+    REVISION_STATE.form.reasonText = rsn;
+    REVISION_STATE.commonMeta = res.common_meta;
+    REVISION_STATE.impactSummary = pl.impact_summary || '';
+    REVISION_STATE.whatChangesDetail = pl.what_changes_detail || [];
+    REVISION_STATE.followUpNotes = [];
+    REVISION_STATE.docPlans = pl.doc_plans || [];
+    REVISION_STATE.advisoryRequests = [];
+    REVISION_STATE.selectedDocIdx = 0;
+    REVISION_STATE.qaReport = null;
+    REVISION_STATE.qaVerified = false;
+    REVISION_STATE.staffConfirmed = false;
+    REVISION_STATE.lastAppliedResult = null;
+    REVISION_STATE.step = 3;
+    persistRevisionDraftToLocal();
+    closeProgress();
+    renderMainShell();
+    await previewDraftDocInRightViewer(0);
+  } catch (e) {
+    closeProgress();
+    alert('수동 개정 초기화 실패: ' + e.message);
+  }
+}
+
+async function loadOrigPageIntoDocPlan(docIdx, useAiTable = true) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp || !dp.orig_file_id) return alert('원본 드라이브 파일이 연결된 문서에서만 사용할 수 있습니다.');
+  const selEl = document.getElementById(`selLoadOrigPage_${docIdx}`);
+  const pNo = Number((selEl && selEl.value) || 1);
+  openProgress(`📥 원본 p.${pNo} 본문·표 데이터를 그대로 추출하는 중...`, 50, dp.orig_file_name);
+  try {
+    const res = await apiCall('/api/revision/load-orig-page', {
+      method: 'POST',
+      body: JSON.stringify({
+        file_id: dp.orig_file_id,
+        page_no: pNo,
+        parse_table_with_ai: Boolean(useAiTable)
+      })
+    });
+    dp.sections = dp.sections || [];
+    dp.sections.push(res.section);
+    markRevisionDraftDirty();
+    closeProgress();
+    renderMainShell();
+    showToast(`✓ 원본 p.${pNo} 내용을 1:1 교체 편집 섹션으로 불러왔습니다. 수정할 셀만 고친 뒤 미리보기를 눌러보세요.`);
+  } catch (e) {
+    closeProgress();
+    alert('원본 페이지 불러오기 실패: ' + e.message);
+  }
+}
+
+// --- [신규] 원클릭 스탬프 위치 및 흑백 표 양식 미세 보정 핸들러 (즉시 우측 뷰어 재조판 연동) ---
+let _TUNE_PREVIEW_TIMER = null;
+function scheduleLiveTunePreview(docIdx) {
+  clearTimeout(_TUNE_PREVIEW_TIMER);
+  _TUNE_PREVIEW_TIMER = setTimeout(() => {
+    previewDraftDocInRightViewer(docIdx, VIEWER_STATE.open ? VIEWER_STATE.page : 0, true);
+  }, 260);
+}
+
+function ensureDocTuneStructs(dp) {
+  dp.stamp_opts = dp.stamp_opts || { enable_stamp: true, dx_pt: 0, dy_pt: 0, font_size: 9.6 };
+  dp.style_opts = dp.style_opts || { font_family: 'gothic', font_size_delta: 0, row_pad_delta: 0, table_align: 'auto' };
+}
+
+function nudgeDocStamp(docIdx, dX, dY, dFs) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp) return;
+  ensureDocTuneStructs(dp);
+  dp.stamp_opts.dx_pt = Math.round((Number(dp.stamp_opts.dx_pt || 0) + dX) * 10) / 10;
+  dp.stamp_opts.dy_pt = Math.round((Number(dp.stamp_opts.dy_pt || 0) + dY) * 10) / 10;
+  dp.stamp_opts.font_size = Math.max(7.0, Math.min(13.0, Math.round((Number(dp.stamp_opts.font_size || 9.6) + dFs) * 10) / 10));
+  markRevisionDraftDirty();
+  scheduleLiveTunePreview(docIdx);
+}
+
+function resetDocStampOffset(docIdx) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp) return;
+  ensureDocTuneStructs(dp);
+  dp.stamp_opts.dx_pt = 0;
+  dp.stamp_opts.dy_pt = 0;
+  dp.stamp_opts.font_size = 9.6;
+  dp.stamp_opts.enable_stamp = true;
+  markRevisionDraftDirty();
+  scheduleLiveTunePreview(docIdx);
+}
+
+function toggleDocStampEnable(docIdx, enabled) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp) return;
+  ensureDocTuneStructs(dp);
+  dp.stamp_opts.enable_stamp = Boolean(enabled);
+  markRevisionDraftDirty();
+  scheduleLiveTunePreview(docIdx);
+}
+
+function nudgeDocStyleFont(docIdx, deltaFs) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp) return;
+  ensureDocTuneStructs(dp);
+  dp.style_opts.font_size_delta = Math.max(-2.0, Math.min(3.0, Math.round((Number(dp.style_opts.font_size_delta || 0) + deltaFs) * 10) / 10));
+  dp.stamp_opts.font_size = Math.max(7.0, Math.min(13.0, Math.round((Number(dp.stamp_opts.font_size || 9.6) + deltaFs * 0.5) * 10) / 10));
+  markRevisionDraftDirty();
+  renderMainShell();
+  scheduleLiveTunePreview(docIdx);
+}
+
+function nudgeDocStyleRowPad(docIdx, deltaPad) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp) return;
+  ensureDocTuneStructs(dp);
+  dp.style_opts.row_pad_delta = Math.max(-3.5, Math.min(8.0, Math.round((Number(dp.style_opts.row_pad_delta || 0) + deltaPad) * 10) / 10));
+  markRevisionDraftDirty();
+  renderMainShell();
+  scheduleLiveTunePreview(docIdx);
+}
+
+function setDocStyleOption(docIdx, key, val) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp) return;
+  ensureDocTuneStructs(dp);
+  dp.style_opts[key] = val;
+  markRevisionDraftDirty();
+  renderMainShell();
+  scheduleLiveTunePreview(docIdx);
+}
+
 async function runGenerateRevisionPlan() {
   syncStep1FormInputs();
   const fm = REVISION_STATE.form;
   if (!fm.reasonText.trim()) {
     return alert('추가·변경된 공정이나 인증·개정 내용을 입력해 주세요.');
   }
-  openProgress('🧠 사내 현행 기준서 + 기검증 타 품목 문구 교차 학습 및 6열 공정도 조립 중...', 42, `${fm.targetScope} 3층위 연쇄 영향도 분석`);
+  openProgress('🧠 대상 품목 전체 페이지 스캔 및 핀포인트 1:1 흑백 교체 초안 설계 중...', 42, `${fm.targetScope} 실제 변경 대상 페이지·수치 특정 중`);
   try {
     const res = await apiCall('/api/revision/generate-plan', {
       method: 'POST',
@@ -4086,7 +4696,11 @@ async function runGenerateRevisionPlan() {
     });
     const pl = res.plan || {};
     REVISION_STATE.commonMeta = res.common_meta;
+    if (res.common_meta && res.common_meta.target_scope) {
+      REVISION_STATE.form.targetScope = res.common_meta.target_scope;
+    }
     REVISION_STATE.impactSummary = pl.impact_summary || '';
+    REVISION_STATE.whatChangesDetail = pl.what_changes_detail || [];
     REVISION_STATE.followUpNotes = pl.follow_up_notes || [];
     REVISION_STATE.docPlans = pl.doc_plans || [];
     REVISION_STATE.advisoryRequests = pl.advisory_requests || [];
@@ -4097,19 +4711,22 @@ async function runGenerateRevisionPlan() {
     REVISION_STATE.staffConfirmed = false;
     REVISION_STATE.lastAppliedResult = null;
     REVISION_STATE.step = 2;
+    persistRevisionDraftToLocal();
     closeProgress();
     renderMainShell();
-    showToast(`✓ 총 ${REVISION_STATE.docPlans.length}건의 연쇄 개정 초안 및 공정도가 생성되었습니다.`);
+    showToast(`✓ 실제 본문 수정이 필요한 ${REVISION_STATE.docPlans.length}건의 핀포인트 개정안이 도출되었습니다.`);
   } catch (e) {
     closeProgress();
-    alert('연쇄 개정안 생성 오류:\n' + e.message);
+    alert('개정안 생성 오류:\n' + e.message);
   }
 }
 
-async function previewDraftDocInRightViewer(docIdx) {
+async function previewDraftDocInRightViewer(docIdx, preferredNewPage = 0, silentProgress = false) {
   const dp = REVISION_STATE.docPlans[docIdx];
   if (!dp || !REVISION_STATE.commonMeta) return;
-  openProgress('📄 아산공장 표준 머리글 · 6열 공정도 · 원본 보존 페이지 벡터 PDF 조판 중...', 55, dp.new_file_name);
+  if (!silentProgress) {
+    openProgress('📄 HWP 순수 흑백 양식 · 본문 1:1 교체 · 전 페이지 개정일자 스탬프 조립 중...', 55, dp.new_file_name);
+  }
   try {
     const res = await apiCall('/api/revision/preview-file', {
       method: 'POST',
@@ -4118,7 +4735,8 @@ async function previewDraftDocInRightViewer(docIdx) {
         doc_plan: dp
       })
     });
-    closeProgress();
+    if (!silentProgress) closeProgress();
+
     if (/\.xlsx$/i.test(String(res.file_name || ''))) {
       const bin = atob(res.base64_data);
       const arr = new Uint8Array(bin.length);
@@ -4131,29 +4749,66 @@ async function previewDraftDocInRightViewer(docIdx) {
       showToast(`✓ 엑셀 초안(${res.file_name}) 미리보기 파일이 다운로드되었습니다.`);
       return;
     }
+
+    const pMap = res.page_map || [];
+    const changedPages = res.changed_new_pages || [1];
+    // 본문 교체 페이지(REPLACED / FLOWCHART / APPENDED)가 있으면 그 페이지를 우선 열어 무엇이 바뀌었는지 즉시 보여줌!
+    const firstBodyChange = pMap.find(m => m.changed && m.kind !== 'REV_COVER');
+    const autoPage = preferredNewPage > 0
+      ? preferredNewPage
+      : (firstBodyChange ? firstBodyChange.new_page : (changedPages[0] || 1));
+
+    const prevMode = (VIEWER_STATE.revCompare && VIEWER_STATE.revCompare.mode)
+      ? VIEWER_STATE.revCompare.mode
+      : (res.orig_file_id ? 'split' : 'new');
+
     const previewKey = `PREVIEW_${dp.plan_id}_${Date.now()}`;
     VIEWER_STATE.useDriveIframe = false;
     VIEWER_STATE.zoomMode = 'fit-page';
     openDocumentInViewer({
       id: previewKey,
-      name: `[개정 미리보기] ${res.file_name}`,
+      name: `[개정 비교 미리보기] ${res.file_name}`,
       folder_path: dp.folder_path || '',
       mimeType: 'application/pdf',
       webViewLink: dp.orig_view_url || ''
     }, {
-      page: 1,
+      page: autoPage,
       previewBase64: res.base64_data,
-      reason: `최종 적용 전 완성본 미리보기 (${res.page_count}면 · 한쪽 전체 맞춤)`
+      revCompare: {
+        active: true,
+        docIdx: docIdx,
+        mode: res.orig_file_id ? prevMode : 'new',
+        origFileId: res.orig_file_id || '',
+        origFileName: res.orig_file_name || dp.orig_file_name || '',
+        origTotalPages: Number(res.orig_total_pages || 0),
+        pageMap: pMap,
+        changedNewPages: changedPages
+      },
+      reason: `총 ${res.page_count}면 · 변경 ${changedPages.length}면 · 전 페이지 개정일자(${dp.rev_date}) 흑백 통일 완료`
     }, true);
   } catch (e) {
-    closeProgress();
+    if (!silentProgress) closeProgress();
     alert('완성본 미리보기 조판 오류:\n' + e.message);
+  }
+}
+
+async function openChangedOrigPageInSplitViewer(docIdx, targetOrigPage) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp) return;
+  REVISION_STATE.selectedDocIdx = docIdx;
+  await previewDraftDocInRightViewer(docIdx, 0, false);
+  if (targetOrigPage > 0 && VIEWER_STATE.revCompare && Array.isArray(VIEWER_STATE.revCompare.pageMap)) {
+    const hit = VIEWER_STATE.revCompare.pageMap.find(m => Number(m.orig_page) === Number(targetOrigPage));
+    if (hit) {
+      VIEWER_STATE.page = hit.new_page;
+      renderMainShell();
+    }
   }
 }
 
 async function runRevisionQualityGate() {
   if (!REVISION_STATE.docPlans.length || !REVISION_STATE.commonMeta) return;
-  openProgress('🔍 5대 정합성(공정번호 · CCP수치 · 기록목록 · 머리글 · 도형좌표) 및 AI 모의심사 검증 중...', 50);
+  openProgress('🔍 6대 정합성(머리글·본문교체·공정도·CCP수치) 및 AI 선임심사원 통합 판정 중...', 50);
   try {
     const res = await apiCall('/api/revision/verify-quality', {
       method: 'POST',
@@ -4168,6 +4823,12 @@ async function runRevisionQualityGate() {
     REVISION_STATE.step = 4;
     closeProgress();
     renderMainShell();
+
+    // STEP 4 진입 시 우측에 첫 번째 개정 대상 문서의 실제 변경 페이지 좌우 비교 화면을 자동 오픈!
+    const firstActiveIdx = REVISION_STATE.docPlans.findIndex(d => d.include);
+    if (firstActiveIdx >= 0) {
+      await previewDraftDocInRightViewer(firstActiveIdx, 0, true);
+    }
   } catch (e) {
     closeProgress();
     alert('품질검증 실행 오류: ' + e.message);
@@ -4229,7 +4890,7 @@ async function autoFixRevisionIssues() {
         flowDoc.sections = flowDoc.sections || [];
         let procSec = flowDoc.sections.find(s => String(s.section_title || '').includes('가공방법'));
         if (!procSec) {
-          procSec = { section_title: '3-2. 공정별 가공방법 (자동 동기화)', body_text: '', table_headers: ['공정번호', '공정명', '가공 및 관리방법'], table_rows: [] };
+          procSec = { change_id: `CHG-SYNC-${Date.now()}`, enabled: true, target_orig_page: 0, section_title: '3-2. 공정별 가공방법', body_text: '', table_headers: ['공정번호', '공정명', '가공 및 관리방법'], table_rows: [] };
           flowDoc.sections.push(procSec);
         }
         missingSteps.forEach(ms => {
@@ -4246,6 +4907,9 @@ async function autoFixRevisionIssues() {
       const joinedCcp = ccpLines.filter(Boolean).join(' / ');
       if (!JSON.stringify(planDoc.sections).replace(/\s+/g, '').includes(joinedCcp.slice(0, 12).replace(/\s+/g, ''))) {
         planDoc.sections.push({
+          change_id: `CHG-CCP-${Date.now()}`,
+          enabled: true,
+          target_orig_page: 0,
           section_title: '6-1. 중요관리점(CCP) 한계기준 동기화 요약',
           body_text: joinedCcp,
           table_headers: ['구분', '동기화된 한계기준 내용'],
@@ -4255,24 +4919,8 @@ async function autoFixRevisionIssues() {
     }
   }
 
-  const allSecStr = JSON.stringify(REVISION_STATE.docPlans);
-  const logMatches = Array.from(new Set((allSecStr.match(/[가-힣A-Za-z0-9\s]{2,16}일보/g) || []).map(x => x.trim()).filter(x => x.length >= 4)));
-  REVISION_STATE.docPlans.forEach(d => {
-    (d.sections || []).forEach(sec => {
-      if (/(기록|보관|보존)/.test(String(sec.section_title || '')) && Array.isArray(sec.table_rows)) {
-        const curStr = JSON.stringify(sec.table_rows).replace(/\s+/g, '');
-        logMatches.slice(0, 6).forEach(lg => {
-          if (!curStr.includes(lg.replace(/\s+/g, ''))) {
-            const cols = (sec.table_headers || []).length || 4;
-            const newR = [String(sec.table_rows.length + 1), lg, cm.dept || '해당팀', '2년'];
-            sec.table_rows.push(newR.slice(0, cols));
-          }
-        });
-      }
-    });
-  });
-
-  showToast('⚡ 불일치 항목 자동 동기화 완료 — 품질검증을 재실행합니다.');
+  persistRevisionDraftToLocal();
+  showToast('⚡ 규칙 기반 불일치 항목 자동 동기화 완료 — 품질검증을 재실행합니다.');
   await runRevisionQualityGate();
 }
 
@@ -4302,15 +4950,15 @@ async function runPreDeployMockQa() {
 
 async function executeFinalApplyRevision() {
   if (!REVISION_STATE.qaVerified || !REVISION_STATE.qaReport || !REVISION_STATE.qaReport.passed) {
-    return alert('먼저 4단계 [AI 교차 품질검증]을 통과해야 최종 적용이 가능합니다.');
+    return alert('먼저 4단계 [AI 교차 품질검증]의 필수 지적사항을 해소하여 통과해야 최종 적용이 가능합니다.');
   }
   if (!REVISION_STATE.staffConfirmed) {
     return alert('최종 확인 완료 체크박스에 체크해 주십시오.');
   }
-  if (!confirm('검증 완료된 개정 기준서를 구글 드라이브 현행본으로 등록하고 마스터 DB · 텍스트인덱스 · 개정이력대장에 일괄 반영하시겠습니까?\n(기존 구버전 파일은 삭제되지 않고 이력으로 보존됩니다.)')) {
+  if (!confirm('검증 완료된 흑백 개정 기준서를 구글 드라이브 현행본으로 등록하고 마스터 DB · 텍스트인덱스 · 개정이력대장에 일괄 반영하시겠습니까?\n(기존 구버전 파일은 삭제되지 않고 이력으로 안전 보존되며, 필요 시 개정이력 대장에서 1클릭 롤백이 가능합니다.)')) {
     return;
   }
-  openProgress('🚀 개정 기준서 벡터 PDF/XLSX 생성 · 드라이브 등록 · 개정이력대장 기록 중...', 55);
+  openProgress('🚀 흑백 개정 기준서 PDF/XLSX 생성 · 드라이브 등록 · 개정이력대장 기록 중...', 55);
   try {
     const res = await apiCall('/api/revision/apply', {
       method: 'POST',
@@ -4322,6 +4970,7 @@ async function executeFinalApplyRevision() {
       })
     });
     REVISION_STATE.lastAppliedResult = res;
+    clearSavedRevisionDraft(true);
     BOOT_DATA = await apiCall('/api/bootstrap?refresh=true');
     const ov = await apiCall('/api/revision/overview?auto_scan_if_due=false');
     REVISION_STATE.revisionHistory = ov.revision_history || [];
@@ -4333,6 +4982,57 @@ async function executeFinalApplyRevision() {
     closeProgress();
     alert('최종 시스템 반영 오류:\n' + e.message);
   }
+}
+
+async function rollbackAppliedRevision(revId) {
+  if (!revId) return;
+  if (!confirm(`[${revId}] 개정 건으로 등록된 신버전 파일을 보관 격리하고, 직전 구버전을 다시 현행 최신본 및 AI 검색 기준으로 즉시 되돌리시겠습니까?`)) {
+    return;
+  }
+  openProgress(`⏪ [${revId}] 이전 버전으로 롤백 복구 중...`, 55);
+  try {
+    const res = await apiCall('/api/revision/rollback', {
+      method: 'POST',
+      body: JSON.stringify({ rev_id: revId })
+    });
+    REVISION_STATE.revisionHistory = res.revision_history || REVISION_STATE.revisionHistory;
+    BOOT_DATA = await apiCall('/api/bootstrap?refresh=true');
+    closeProgress();
+    renderMainShell();
+    showToast(`✓ ${res.message || '이전 버전 롤백이 완료되었습니다.'}`);
+  } catch (e) {
+    closeProgress();
+    alert('롤백 처리 오류: ' + e.message);
+  }
+}
+
+function addBlankReplacementSection(docIdx) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp) return;
+  dp.sections = dp.sections || [];
+  dp.sections.push({
+    change_id: `CHG-${Date.now()}`,
+    enabled: true,
+    target_orig_page: 0,
+    page_doc_section: dp.doc_section || '',
+    section_title: '신규 또는 교체 조항 제목',
+    change_reason: '담당자 직접 추가',
+    old_text: '',
+    new_text: '',
+    body_text: '',
+    table_headers: ['구분', '관리항목', '관리기준', '비고'],
+    table_rows: [['', '', '', '']]
+  });
+  markRevisionDraftDirty();
+  renderMainShell();
+}
+
+function removeReplacementSection(docIdx, secIdx) {
+  const dp = REVISION_STATE.docPlans[docIdx];
+  if (!dp || !Array.isArray(dp.sections)) return;
+  dp.sections.splice(secIdx, 1);
+  markRevisionDraftDirty();
+  renderMainShell();
 }
 
 // --- 6열 제조공정도 웹 인터랙티브 SVG 에디터 (깜빡임 없는 60fps 마우스 드래그 + 박스/화살표 편집) ---
@@ -4676,14 +5376,14 @@ function renderRevisionCenterHtml() {
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button type="button" class="btn btn-sm ${st.subView === 'wizard' ? 'btn-primary' : ''}"
-            onclick="REVISION_STATE.subView='wizard'; renderMainShell();">🛠️ 기준서 자동 제·개정 워크스페이스</button>
+            onclick="REVISION_STATE.subView='wizard'; renderMainShell();">🛠️ 기준서 자동·수동 제·개정 워크스페이스</button>
           <button type="button" class="btn btn-sm ${st.subView === 'regulatory' ? 'btn-primary' : ''}"
             onclick="REVISION_STATE.subView='regulatory'; renderMainShell();">
             🔔 월간 법령·고시 개정 모니터 ${regAlerts.length ? `(${regAlerts.length})` : ''}
           </button>
           <button type="button" class="btn btn-sm ${st.subView === 'history' ? 'btn-primary' : ''}"
             onclick="REVISION_STATE.subView='history'; renderMainShell();">
-            📜 전사 제·개정이력 대장 (${(st.revisionHistory || []).length})
+            📜 전사 제·개정이력 대장 · 롤백 (${(st.revisionHistory || []).length})
           </button>
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
@@ -4695,7 +5395,7 @@ function renderRevisionCenterHtml() {
     </div>
 
     ${st.subView === 'regulatory' ? renderRegulatoryMonitorSubViewHtml(reg, regAlerts) : ''}
-    ${st.subView === 'history' ? renderRevisionHistorySubViewHtml(st.revisionHistory) : ''}
+    ${st.subView === 'history' ? renderRevisionHistorySubViewHtml(st.revisionHistory, isAdmin) : ''}
     ${st.subView === 'wizard' ? renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) : ''}
   `;
 }
@@ -4718,25 +5418,25 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
   const verdictMeta = {
     ACTION_NEEDED: { badgeCls: 'b-err', lbl: '🔴 개정 필요 (미반영 · 기준 상이)', bg: '#FFFBEB', border: '#F59E0B' },
     ALREADY_APPLIED: { badgeCls: 'b-ok', lbl: '🟢 기반영 완료 (개정 불필요)', bg: '#ECFDF5', border: '#10B981' },
-    NOT_APPLICABLE: { badgeCls: 'b-gray', lbl: '⚪ 해당 없음 (적용 제외 업종·품목)', bg: '#F8FAFC', border: '#CBD5E1' }
+    NOT_APPLICABLE: { badgeCls: 'b-gray', lbl: '⚪ 해당 없음 (미생산 세부유형 · 제외 업종)', bg: '#F8FAFC', border: '#CBD5E1' }
   };
 
   return `
     <div class="card">
       <div class="card-hdr">
         <div>
-          <div class="card-title">🔔 월간 법령·고시 개정 스캔 &amp; 아산공장 현행 시스템 자동 대조</div>
+          <div class="card-title">🔔 월간 법령·고시 개정 스캔 &amp; 아산공장 현행 기준서 본문(표지 제외) 정밀 대조</div>
           <div style="font-size:12px; color:var(--muted); margin-top:2px;">
-            최근 대조 일시: <b>${esc(reg.last_checked_at || '점검 대기 중')}</b> — 사내 보유 인허가·인증, 현행 기준서 본문(<code>[텍스트인덱스]</code>), 개정이력대장과 교차 검증하여 실제 개정이 필요한 항목만 선별합니다.
+            최근 대조 일시: <b>${esc(reg.last_checked_at || '점검 대기 중')}</b> — 사내 세부 인증품목 및 기준서 전체 페이지 끝까지 역검색하여 <b>실제 조항이 수록된 본문 페이지</b>와 직접 연결합니다.
           </div>
         </div>
-        <button type="button" class="btn btn-sm btn-primary" onclick="triggerManualRegulatoryScan(false)">🔍 최신 고시 스캔 및 사내 기준서 재대조</button>
+        <button type="button" class="btn btn-sm btn-primary" onclick="triggerManualRegulatoryScan(false)">🔍 최신 고시 스캔 및 사내 본문 조항 재대조</button>
       </div>
 
       ${reg.overall_note ? `<div style="margin-bottom:11px; font-size:13px; font-weight:700; color:var(--navy);">📌 대조 요약: ${esc(reg.overall_note)}</div>` : ''}
 
       ${regAlerts.length === 0
-        ? `<div style="padding:22px; text-align:center; color:var(--muted); font-weight:700;">포착된 고시 개정 알림이 없습니다. 우측 상단 [최신 고시 스캔 및 사내 기준서 재대조]를 눌러 즉시 점검할 수 있습니다.</div>`
+        ? `<div style="padding:22px; text-align:center; color:var(--muted); font-weight:700;">포착된 고시 개정 알림이 없습니다. 우측 상단 [최신 고시 스캔 및 사내 본문 조항 재대조]를 눌러 즉시 점검할 수 있습니다.</div>`
         : regAlerts.map((al, idx) => {
             const vCode = al.applicability_code || 'ACTION_NEEDED';
             const vm = verdictMeta[vCode] || verdictMeta.ACTION_NEEDED;
@@ -4751,26 +5451,41 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
                       <span class="badge b-warn">${esc(al.status_badge || '고시점검')}</span>
                       <strong style="color:var(--navy); font-size:13.8px;">${esc(al.law_name || '')}</strong>
                       <span style="font-size:11.8px; color:var(--muted); font-weight:700;">(시행·예정: ${esc(al.effective_date || '-')})</span>
+                      ${al.suggested_scope ? `<span class="badge b-info">대상 폴더: ${esc(al.suggested_scope)}</span>` : ''}
                       ${isDismissed ? `<span class="badge b-dark">✓ ${esc(al.staff_decision)}</span>` : ''}
                     </div>
                     <div style="font-size:12.8px; color:var(--text); margin-top:5px;"><b>• 고시 개정 요지:</b> ${esc(al.summary || '')}</div>
-                    <div style="font-size:12.4px; color:#1E3A8A; margin-top:4px; background:rgba(255,255,255,0.78); padding:6px 9px; border-radius:6px; border:1px solid var(--border-soft);">
-                      <b>🏭 아산공장 시스템 대조 판정:</b> ${esc(al.applicability_reason || '우측 상단 [사내 기준서 재대조]를 누르면 현행 기준서 기반영 여부를 정밀 판정합니다.')}
-                      ${al.matched_internal_file ? `<div style="margin-top:3px; font-size:11.7px; color:var(--ok-fg); font-weight:800;">📄 대조 기준서: ${esc(al.matched_internal_file)} (p.${al.matched_page || 1})</div>` : ''}
+                    ${al.law_change_detail ? `
+                      <div style="font-size:12.3px; color:#7C2D12; margin-top:4px; font-weight:700;">
+                        <b>• 법령 구체적 변경 기준:</b> ${esc(al.law_change_detail)}
+                      </div>
+                    ` : ''}
+                    <div style="font-size:12.4px; color:#1E3A8A; margin-top:5px; background:rgba(255,255,255,0.85); padding:7px 10px; border-radius:7px; border:1px solid var(--border-soft);">
+                      <div><b>🏭 아산공장 시스템 대조 판정:</b> ${esc(al.applicability_reason || '우측 상단 [사내 본문 조항 재대조]를 눌러 정밀 매칭해 주세요.')}</div>
+                      ${al.matched_internal_file ? `
+                        <div style="margin-top:4px; font-size:11.9px; color:var(--ok-fg); font-weight:800;">
+                          📄 매칭된 사내 기준서 본문 위치: ${esc(al.matched_internal_file)} — <u>p.${al.matched_page || 1}</u>
+                        </div>
+                      ` : ''}
+                      ${al.matched_clause_excerpt ? `
+                        <div style="margin-top:3px; font-size:11.7px; color:#334155; background:#F1F5F9; padding:5px 8px; border-radius:5px; border-left:3px solid var(--mid);">
+                          <b>📌 해당 페이지 실제 원문 발췌:</b> “${esc(al.matched_clause_excerpt)}”
+                        </div>
+                      ` : ''}
                     </div>
                   </div>
 
                   <div style="display:flex; flex-direction:column; gap:5px; align-items:flex-end; flex-shrink:0;">
                     ${al.matched_file_id ? `
-                      <button type="button" class="btn btn-sm"
-                        onclick="openRegDoc('${esc(regDoc({id: al.matched_file_id, name: al.matched_internal_file, webViewLink: al.matched_view_url, mimeType: 'application/pdf'}, {page: al.matched_page || 1, highlightKw: al.matched_internal_quote || ''}))}')">
-                        📄 사내 현행 조항 보기 (p.${al.matched_page || 1})
+                      <button type="button" class="btn btn-sm btn-ok"
+                        onclick="openRegDoc('${esc(regDoc({id: al.matched_file_id, name: al.matched_internal_file, webViewLink: al.matched_view_url, mimeType: 'application/pdf'}, {page: al.matched_page || 1, highlightKw: al.matched_internal_quote || '', reason: '고시 대조 본문 조항 (p.' + (al.matched_page || 1) + ')'}))}')">
+                        📄 사내 현행 본문 조항 바로보기 (p.${al.matched_page || 1})
                       </button>
                     ` : ''}
 
                     ${(vCode === 'ACTION_NEEDED' && !isDismissed) ? `
                       <button type="button" class="btn btn-primary btn-sm" onclick="applyRegulatoryAlertToForm(${idx})">
-                        ⚡ 기준서 개정 반영하기 ➔
+                        ⚡ [${esc(al.suggested_scope || '해당')}] 기준서 개정 반영하기 ➔
                       </button>
                     ` : `
                       <button type="button" class="btn btn-sm" onclick="applyRegulatoryAlertToForm(${idx})" title="기반영 또는 제외 판정 건을 수동으로 개정 입력창에 불러옵니다">
@@ -4796,30 +5511,30 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
           }).join('')}
 
       <details style="margin-top:14px; background:#F8FAFC; padding:11px 13px; border-radius:9px; border:1px solid var(--border-soft);">
-        <summary style="cursor:pointer; font-weight:800; font-size:12.6px; color:var(--navy);">📋 식약처 입법·행정예고 공문 또는 신·구 조문 텍스트 직접 붙여넣어 사내 기준서와 대조하기</summary>
+        <summary style="cursor:pointer; font-weight:800; font-size:12.6px; color:var(--navy);">📋 식약처 입법·행정예고 공문 또는 신·구 조문 텍스트 직접 붙여넣어 사내 기준서 본문과 대조하기</summary>
         <div style="margin-top:8px;">
-          <textarea id="inpCustomRegNotice" class="form-textarea" rows="4" placeholder="식약처 공문이나 식품공전·HACCP 고시 개정 원문을 붙여넣으면 아산공장 인허가 및 현행 기준서 기반영 여부를 즉시 대조합니다."></textarea>
-          <button type="button" class="btn btn-sm btn-primary" style="margin-top:7px;" onclick="triggerManualRegulatoryScan(true)">붙여넣은 고시 원문으로 사내 기준서 대조 실행</button>
+          <textarea id="inpCustomRegNotice" class="form-textarea" rows="4" placeholder="식약처 공문이나 식품공전·HACCP 고시 개정 원문을 붙여넣으면 아산공장 세부 품목 해당 여부 및 사내 기준서 본문 페이지를 즉시 대조합니다."></textarea>
+          <button type="button" class="btn btn-sm btn-primary" style="margin-top:7px;" onclick="triggerManualRegulatoryScan(true)">붙여넣은 고시 원문으로 사내 기준서 본문 대조 실행</button>
         </div>
       </details>
     </div>
   `;
 }
 
-function renderRevisionHistorySubViewHtml(rows) {
+function renderRevisionHistorySubViewHtml(rows, isAdmin = false) {
   return `
     <div class="card">
       <div class="card-hdr">
         <div>
-          <div class="card-title">📜 전사 기준서 · 선행요건 · FSSC 제·개정 승인 이력 대장 (${(rows || []).length}건)</div>
+          <div class="card-title">📜 전사 기준서 · 선행요건 · FSSC 제·개정 승인 이력 대장 및 1클릭 롤백 (${(rows || []).length}건)</div>
           <div style="font-size:12px; color:var(--muted);">
-            모든 개정 승인 건의 구버전 원문과 신버전 원문, 신·구 대비 핵심 요약, 품질검증 통과 결과 및 승인자가 영구 보존됩니다.
+            모든 개정 승인 건의 구버전과 신버전 원문이 영구 보존되며, 오타나 보완 사항 발견 시 관리자는 <b>[⏪ 이 개정 되돌리기]</b>로 즉시 직전 구버전을 현행 복구할 수 있습니다.
           </div>
         </div>
         <button type="button" class="btn btn-sm" onclick="loadRevisionOverview()">🔄 대장 새로고침</button>
       </div>
       ${(!rows || rows.length === 0)
-        ? `<div style="padding:28px; text-align:center; color:var(--muted); font-weight:700;">아직 기록된 자동 제·개정 승인 이력이 없습니다.</div>`
+        ? `<div style="padding:28px; text-align:center; color:var(--muted); font-weight:700;">아직 기록된 자동·수동 제·개정 승인 이력이 없습니다.</div>`
         : `
           <div class="tbl-wrap">
             <table class="std-tbl">
@@ -4830,36 +5545,47 @@ function renderRevisionHistorySubViewHtml(rows) {
                   <th>시행일자</th>
                   <th>개정 사유 및 신·구 대비 요약</th>
                   <th>구버전 ↔ 신버전 원문</th>
-                  <th>검증·승인자</th>
+                  <th>검증·승인자 / 롤백</th>
                 </tr>
               </thead>
               <tbody>
-                ${rows.map(r => `
-                  <tr>
-                    <td style="white-space:nowrap;">
-                      <div style="font-weight:800; color:var(--navy);">${esc(r['개정ID'] || '')}</div>
-                      <div style="font-size:11.3px; color:var(--muted);">${esc(r['승인일시'] || '')}</div>
-                    </td>
-                    <td><span class="badge b-info">${esc(r['적용품목_체계'] || '')}</span></td>
-                    <td style="font-weight:700; white-space:nowrap;">${esc(r['개정시행일'] || '')}</td>
-                    <td style="max-width:340px;">
-                      <div style="font-weight:800;">${esc(r['개정사유요약'] || '')}</div>
-                      <div style="font-size:11.6px; color:var(--sub); margin-top:2px;">${esc(r['신구대비핵심요약'] || '')}</div>
-                    </td>
-                    <td style="white-space:nowrap;">
-                      <div style="font-size:11.5px; color:var(--muted);">구: ${esc(r['구버전파일명'] || '-')}</div>
-                      <div style="font-size:12px; font-weight:800; color:var(--mid); margin-top:2px;">신: ${esc(r['신버전파일명'] || '-')}</div>
-                      <div style="display:flex; gap:4px; margin-top:4px;">
-                        ${r['신버전파일ID'] ? `<button class="btn btn-sm btn-primary" onclick="openRegDoc('${esc(regDoc({id: r['신버전파일ID'], name: r['신버전파일명'], webViewLink: r['신버전링크'], mimeType: String(r['신버전파일명'] || '').toLowerCase().endsWith('.xlsx') ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf'}, {page: 1}))}')">신버전 열람</button>` : ''}
-                        ${(r['구버전링크'] && r['구버전링크'] !== '-') ? `<a href="${esc(r['구버전링크'])}" target="_blank" class="btn btn-sm">구본 ↗</a>` : ''}
-                      </div>
-                    </td>
-                    <td style="white-space:nowrap;">
-                      <span class="badge b-ok">${esc(r['AI품질검증결과'] || 'PASS')}</span>
-                      <div style="font-size:11.8px; font-weight:700; margin-top:3px;">${esc(r['승인자성명'] || '')}</div>
-                    </td>
-                  </tr>
-                `).join('')}
+                ${rows.map(r => {
+                  const revId = r['개정ID'] || '';
+                  const qaRes = String(r['AI품질검증결과'] || 'PASS');
+                  const isRolledBack = qaRes.includes('롤백');
+                  return `
+                    <tr style="${isRolledBack ? 'opacity:0.68; background:#F8FAFC;' : ''}">
+                      <td style="white-space:nowrap;">
+                        <div style="font-weight:800; color:var(--navy);">${esc(revId)}</div>
+                        <div style="font-size:11.3px; color:var(--muted);">${esc(r['승인일시'] || '')}</div>
+                      </td>
+                      <td><span class="badge b-info">${esc(r['적용품목_체계'] || '')}</span></td>
+                      <td style="font-weight:700; white-space:nowrap;">${esc(r['개정시행일'] || '')}</td>
+                      <td style="max-width:340px;">
+                        <div style="font-weight:800;">${esc(r['개정사유요약'] || '')}</div>
+                        <div style="font-size:11.6px; color:var(--sub); margin-top:2px;">${esc(r['신구대비핵심요약'] || '')}</div>
+                      </td>
+                      <td style="white-space:nowrap;">
+                        <div style="font-size:11.5px; color:var(--muted);">구: ${esc(r['구버전파일명'] || '-')}</div>
+                        <div style="font-size:12px; font-weight:800; color:${isRolledBack ? '#991B1B' : 'var(--mid)'}; margin-top:2px;">신: ${esc(r['신버전파일명'] || '-')}</div>
+                        <div style="display:flex; gap:4px; margin-top:4px;">
+                          ${(!isRolledBack && r['신버전파일ID']) ? `<button class="btn btn-sm btn-primary" onclick="openRegDoc('${esc(regDoc({id: r['신버전파일ID'], name: r['신버전파일명'], webViewLink: r['신버전링크'], mimeType: String(r['신버전파일명'] || '').toLowerCase().endsWith('.xlsx') ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf'}, {page: 1}))}')">신버전 열람</button>` : ''}
+                          ${(r['구버전링크'] && r['구버전링크'] !== '-') ? `<a href="${esc(r['구버전링크'])}" target="_blank" class="btn btn-sm">구본 원문 ↗</a>` : ''}
+                        </div>
+                      </td>
+                      <td style="white-space:nowrap;">
+                        <span class="badge ${isRolledBack ? 'b-gray' : 'b-ok'}">${esc(qaRes)}</span>
+                        <div style="font-size:11.8px; font-weight:700; margin-top:3px;">${esc(r['승인자성명'] || '')}</div>
+                        ${(isAdmin && revId && !isRolledBack) ? `
+                          <button type="button" class="btn btn-sm" style="margin-top:5px; color:#B91C1C; border-color:#FCA5A5; font-size:11.2px;"
+                            onclick="rollbackAppliedRevision('${esc(revId)}')">
+                            ⏪ 이 개정 되돌리기
+                          </button>
+                        ` : ''}
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
               </tbody>
             </table>
           </div>
@@ -4873,6 +5599,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
   const hasPlans = st.docPlans && st.docPlans.length > 0;
   const curIdx = Math.min(st.selectedDocIdx, Math.max(0, st.docPlans.length - 1));
   const curDoc = st.docPlans[curIdx] || null;
+  if (curDoc) ensureDocTuneStructs(curDoc);
 
   const actionableAlerts = regAlerts.filter(a => (a.applicability_code || 'ACTION_NEEDED') === 'ACTION_NEEDED' && !a.staff_decision);
   const firstActionIdx = actionableAlerts.length > 0 ? regAlerts.indexOf(actionableAlerts[0]) : 0;
@@ -4881,32 +5608,32 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
     ${actionableAlerts.length > 0 ? `
       <div class="reg-alert-banner" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <div style="font-size:12.6px; color:#78350F; font-weight:800;">
-          🔔 사내 기준서 대조 결과 <b>개정 필요(미반영) ${actionableAlerts.length}건</b>이 확인되었습니다: “${esc(actionableAlerts[0].law_name)}”
+          🔔 사내 기준서 본문 대조 결과 <b>개정 필요(미반영) ${actionableAlerts.length}건</b>이 확인되었습니다: “${esc(actionableAlerts[0].law_name)}”
         </div>
         <div style="display:flex; gap:6px;">
-          <button type="button" class="btn btn-sm" onclick="REVISION_STATE.subView='regulatory'; renderMainShell();">대조 결과 상세 보기</button>
+          <button type="button" class="btn btn-sm" onclick="REVISION_STATE.subView='regulatory'; renderMainShell();">본문 발췌 대조 보기</button>
           <button type="button" class="btn btn-sm btn-warn" onclick="applyRegulatoryAlertToForm(${firstActionIdx})">바로 반영 검토 ➔</button>
         </div>
       </div>
     ` : (regAlerts.length > 0 ? `
       <div style="margin-bottom:12px; padding:9px 14px; background:#ECFDF5; border:1px solid #6EE7B7; border-radius:9px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; font-size:12.4px; color:#065F46; font-weight:800;">
-        <span>✅ 최근 포착된 법령·고시 ${regAlerts.length}건은 모두 아산공장 기준서에 기반영 완료되었거나 검토 완료 상태입니다.</span>
+        <span>✅ 최근 포착된 법령·고시 ${regAlerts.length}건은 모두 아산공장 기준서에 기반영 완료되었거나 해당 없음/검토 완료 상태입니다.</span>
         <button type="button" class="btn btn-sm" onclick="REVISION_STATE.subView='regulatory'; renderMainShell();">대조 내역 보기</button>
       </div>
     ` : '')}
 
     <div class="rev-stepper">
       <button type="button" class="rev-step-pill ${st.step === 1 ? 'active' : (hasPlans ? 'done' : '')}" onclick="REVISION_STATE.step=1; renderMainShell();">
-        <div>STEP 1</div><div>📝 사유 · 인증서 입력</div>
+        <div>STEP 1</div><div>📝 사유 · 빠른 수동선택</div>
       </button>
       <button type="button" class="rev-step-pill ${st.step === 2 ? 'active' : (hasPlans && st.step > 2 ? 'done' : '')}" onclick="if(${hasPlans}){REVISION_STATE.step=2; renderMainShell();}">
-        <div>STEP 2</div><div>🔗 3층위 연쇄개정 초안</div>
+        <div>STEP 2</div><div>🎯 변경 문서 · 페이지 특정</div>
       </button>
       <button type="button" class="rev-step-pill ${st.step === 3 ? 'active' : (hasPlans && st.step > 3 ? 'done' : '')}" onclick="if(${hasPlans}){REVISION_STATE.step=3; renderMainShell();}">
-        <div>STEP 3</div><div>📐 대비표 · 6열 공정도 보정</div>
+        <div>STEP 3</div><div>📐 좌우비교 · 흑백 미세보정</div>
       </button>
       <button type="button" class="rev-step-pill ${st.step === 4 ? 'active' : (st.qaVerified ? 'done' : '')}" onclick="if(${hasPlans}){REVISION_STATE.step=4; renderMainShell();}">
-        <div>STEP 4</div><div>🔍 AI 교차 품질검증 게이트</div>
+        <div>STEP 4</div><div>🔍 품질검증 · 신구 종합대조</div>
       </button>
       <button type="button" class="rev-step-pill ${st.step === 5 ? 'active' : (st.lastAppliedResult ? 'done' : '')}" onclick="if(${hasPlans}){REVISION_STATE.step=5; renderMainShell();}">
         <div>STEP 5</div><div>🚀 담당자 확인 · 최종 적용</div>
@@ -4914,13 +5641,30 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
     </div>
 
     ${st.step === 1 ? `
+      ${(!hasPlans && st.savedDraftMeta) ? `
+        <div style="margin-bottom:12px; padding:10px 14px; background:#EFF6FF; border:1.5px solid #60A5FA; border-radius:10px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div style="font-size:12.6px; color:#1E3A8A; font-weight:800;">
+            💾 이전에 편집 중이던 <b>[${esc(st.savedDraftMeta.scope)}]</b> 개정 초안(${st.savedDraftMeta.count}건 · 저장시각: ${esc(st.savedDraftMeta.savedAt)})이 자동 임시저장되어 있습니다.
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="btn btn-sm btn-primary" onclick="restoreSavedRevisionDraft()">📂 이어서 불러오기</button>
+            <button type="button" class="btn btn-sm" onclick="clearSavedRevisionDraft(false)">임시저장 비우기</button>
+          </div>
+        </div>
+      ` : ''}
+
       <div class="card">
         <div class="card-hdr">
-          <div class="card-title">STEP 1. 신규·변경 인증서 업로드 또는 개정 내용 입력</div>
-          <label class="btn btn-sm btn-primary" style="cursor:pointer;">
-            <span>📜 신규·변경 인증서(PDF/이미지) 업로드로 자동 채우기</span>
-            <input type="file" accept=".pdf,.png,.jpg,.jpeg" style="display:none;" onchange="handleRevisionCertUpload(this)" />
-          </label>
+          <div class="card-title">STEP 1. 신규·변경 인증서 업로드, AI 핀포인트 분석 또는 직접 수동 개정</div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-ok" onclick="openManualRevisionModal()">
+              ⚡ AI 분석 없이 기존 문서 불러와 빠른 수동 개정
+            </button>
+            <label class="btn btn-sm btn-primary" style="cursor:pointer;">
+              <span>📜 신규·변경 인증서 업로드로 자동 채우기</span>
+              <input type="file" accept=".pdf,.png,.jpg,.jpeg" style="display:none;" onchange="handleRevisionCertUpload(this)" />
+            </label>
+          </div>
         </div>
 
         <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:10px; margin-bottom:10px;">
@@ -4935,7 +5679,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
           <div>
             <label style="font-size:12px; font-weight:800; color:var(--sub);">동일 설비 문구 참조 품목 (이식용)</label>
             <select id="revDonorScope" class="form-select" onchange="REVISION_STATE.form.donorScope=this.value">
-              <option value="">참조 없음 (단독 개정)</option>
+              <option value="" ${!fm.donorScope ? 'selected' : ''}>참조 없음 (해당 품목 단독 개정 · 권장)</option>
               ${st.haccpProducts.map(p => `<option value="${esc(p)}" ${fm.donorScope === p ? 'selected' : ''}>${esc(p)} 기준서 문구·설비 참조</option>`).join('')}
             </select>
           </div>
@@ -4946,7 +5690,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
             </select>
           </div>
           <div>
-            <label style="font-size:12px; font-weight:800; color:var(--sub);">개정 · 시행일자</label>
+            <label style="font-size:12px; font-weight:800; color:var(--sub);">개정 · 시행일자 (전 페이지 일괄 반영)</label>
             <input type="date" id="revEffDate" class="form-input" value="${esc(fm.effectiveDate)}" onchange="REVISION_STATE.form.effectiveDate=this.value" />
           </div>
         </div>
@@ -4971,13 +5715,13 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
             📋 추가·변경된 공정, 설비, 한계기준 또는 고시 개정 내용 입력
           </label>
           <textarea id="revReasonTxt" class="form-textarea" rows="4"
-            placeholder="예: 원액두유 기존 살균 후 탱크로리 벌크 출하 공정 외에 테트라팩·콤비팩 멸균 무균포장 판매 공정을 신규 인증받아 추가함 (가공두유와 동일하게 유액멸균 CCP-1B, 여과 1.0Φ CCP-2P, 포장지 멸균 과산화수소 CCP-3B 및 내·외포장재 공정 반영)"
+            placeholder="예: 원액두유 기존 살균 후 탱크로리 벌크 출하 공정 외에 테트라팩·콤비팩 멸균 무균포장 판매 공정을 신규 인증받아 추가함 (이 경우에만 참조 품목을 '두유'로 선택)"
             oninput="REVISION_STATE.form.reasonText=this.value">${esc(fm.reasonText)}</textarea>
         </div>
 
         <div style="display:flex; justify-content:flex-end;">
           <button type="button" class="btn btn-primary" style="padding:10px 18px; font-size:14px;" onclick="runGenerateRevisionPlan()">
-            🧠 AI 3층위 연쇄 개정안 및 6열 제조공정도 자동 설계 시작 ➤
+            🎯 실제 변경 대상 문서 · 페이지 핀포인트 분석 시작 ➤
           </button>
         </div>
       </div>
@@ -4986,51 +5730,76 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
     ${(st.step === 2 && hasPlans) ? `
       <div class="card">
         <div class="card-hdr">
-          <div class="card-title">STEP 2. AI 3층위(HACCP · 선행요건 · FSSC/QC공정도) 연쇄 개정 대상 분석 결과</div>
+          <div class="card-title">STEP 2. 무엇을 · 어느 문서의 몇 페이지에서 바꾸는지 확인 및 부분 채택</div>
           <div style="display:flex; gap:6px;">
             <button type="button" class="btn btn-sm" onclick="REVISION_STATE.step=1; renderMainShell();">◀ 사유 수정</button>
-            <button type="button" class="btn btn-sm btn-primary" onclick="REVISION_STATE.step=3; renderMainShell();">STEP 3. 대비표 · 공정도 확인 및 미리보기 ➤</button>
+            <button type="button" class="btn btn-sm btn-primary" onclick="REVISION_STATE.step=3; renderMainShell(); previewDraftDocInRightViewer(REVISION_STATE.selectedDocIdx);">STEP 3. 좌우 나란히 비교 · 미세보정 ➤</button>
           </div>
         </div>
 
-        <div style="padding:10px 13px; background:#EFF6FF; border:1px solid #93C5FD; border-radius:9px; font-size:13px; color:#1E3A8A; font-weight:700; margin-bottom:12px;">
-          📌 ${esc(st.impactSummary || '연쇄 개정 영향도 분석이 완료되었습니다.')}
+        <div class="what-changes-box">
+          <div style="font-weight:900; color:var(--navy); font-size:13.6px; margin-bottom:5px;">
+            🎯 이번 개정 핵심 요약: ${esc(st.impactSummary || '실제 본문 수정이 필요한 문서와 페이지를 특정했습니다.')}
+          </div>
+          ${(st.whatChangesDetail && st.whatChangesDetail.length > 0) ? `
+            <ul style="padding-left:18px; font-size:12.5px; color:var(--text); line-height:1.6;">
+              ${st.whatChangesDetail.map(item => `<li><b>${esc(item)}</b></li>`).join('')}
+            </ul>
+          ` : ''}
+          <div style="margin-top:6px; font-size:11.6px; color:var(--muted);">
+            ※ 본문이 바뀌지 않는 나머지 원본 페이지들은 기존 표·도면을 100% 그대로 보존하며, 상단 머리글 우측의 <b>개정일자(${esc((st.commonMeta && st.commonMeta.effective_date) || fm.effectiveDate)})</b>만 순수 흑백 굵은 글씨로 일괄 통일됩니다.
+          </div>
         </div>
 
-        ${st.docPlans.map((d, idx) => `
-          <div class="doc-row">
-            <div style="display:flex; align-items:flex-start; gap:9px; flex:1; min-width:0;">
-              <input type="checkbox" style="margin-top:4px;" ${d.include ? 'checked' : ''}
-                onchange="REVISION_STATE.docPlans[${idx}].include=this.checked; markRevisionDraftDirty(); renderMainShell();" />
-              <div style="flex:1; min-width:0;">
-                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                  <span class="badge ${d.track === 'DIRECT' ? 'b-ok' : 'b-warn'}">${d.track === 'DIRECT' ? '직접 조판·등록' : '타부서 협조권고'}</span>
-                  <span class="badge b-info">${esc(d.doc_code || '')}</span>
-                  <strong style="font-size:13.5px; color:var(--navy);">${esc(d.new_file_name)}</strong>
-                  ${d.has_flowchart ? `<span class="badge b-dark">📐 6열 공정도 작도 포함</span>` : ''}
+        ${st.docPlans.map((d, idx) => {
+          const secs = d.sections || [];
+          return `
+            <div class="doc-row" style="flex-direction:column; align-items:stretch; gap:8px;">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
+                <div style="display:flex; align-items:flex-start; gap:9px; flex:1; min-width:240px;">
+                  <input type="checkbox" style="margin-top:4px; width:16px; height:16px;" ${d.include ? 'checked' : ''}
+                    onchange="REVISION_STATE.docPlans[${idx}].include=this.checked; markRevisionDraftDirty(); renderMainShell();" />
+                  <div style="flex:1; min-width:0;">
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                      <span class="badge b-dark">${esc(d.corp_name || '연세대학교 연세유업')}</span>
+                      <span class="badge b-info">${esc(d.doc_code || '')}</span>
+                      <strong style="font-size:13.6px; color:var(--navy);">${esc(d.new_file_name)}</strong>
+                      <span style="font-size:11.4px; color:var(--muted);">(제정일 ${esc(d.est_date || '-')} 자동 승계 · 원본 총 ${d.orig_total_pages || '-'}면)</span>
+                    </div>
+                    <div style="font-size:12.4px; color:var(--sub); margin-top:4px;"><b>• 수정 요지:</b> ${esc(d.change_highlight || '')}</div>
+                    <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">
+                      원본 파일: ${esc(d.orig_file_name || '(신규 제정)')} &nbsp;|&nbsp; 보관 폴더: ${esc(d.folder_path || '-')}
+                    </div>
+                  </div>
                 </div>
-                <div style="font-size:12.2px; color:var(--sub); margin-top:3px;">• 변경 요약: ${esc(d.change_highlight || '')}</div>
-                <div style="font-size:11.5px; color:var(--muted); margin-top:2px;">
-                  기존 파일: ${esc(d.orig_file_name || '(신규 생성)')} &nbsp;|&nbsp; 보관 위치: ${esc(d.folder_path || '-')}
-                  ${(d.keep_pages_before || d.keep_pages_after) ? ` &nbsp;|&nbsp; 원본 도면 보존 페이지: 앞[${esc(d.keep_pages_before || '-')}] / 뒤[${esc(d.keep_pages_after || '-')}]` : ''}
+                <div style="display:flex; gap:5px; flex-shrink:0;">
+                  <button type="button" class="btn btn-sm" onclick="REVISION_STATE.selectedDocIdx=${idx}; REVISION_STATE.step=3; renderMainShell();">✏️ 상세 편집 · 미세보정</button>
+                  <button type="button" class="btn btn-sm btn-primary" onclick="REVISION_STATE.selectedDocIdx=${idx}; previewDraftDocInRightViewer(${idx})">◫ 원본 : 개정본 나란히 비교</button>
                 </div>
               </div>
-            </div>
-            <div style="display:flex; gap:5px; flex-shrink:0;">
-              <button type="button" class="btn btn-sm" onclick="REVISION_STATE.selectedDocIdx=${idx}; REVISION_STATE.step=3; renderMainShell();">✏️ 상세 편집</button>
-              <button type="button" class="btn btn-sm btn-primary" onclick="previewDraftDocInRightViewer(${idx})">👁️ 우측 뷰어 미리보기</button>
-            </div>
-          </div>
-        `).join('')}
 
-        ${(st.advisoryRequests && st.advisoryRequests.length > 0) ? `
-          <div style="margin-top:12px; padding:11px 13px; background:#FFFBEB; border:1px solid #FCD34D; border-radius:9px;">
-            <strong style="color:#92400E; font-size:12.8px;">🤝 타 주관부서 FSSC 규정 연쇄 개정 협조 · 오기재 정정 안내</strong>
-            <ul style="margin-top:6px; padding-left:18px; font-size:12.3px; color:#78350F;">
-              ${st.advisoryRequests.map(ar => `<li><b>[${esc(ar.target_dept)}] ${esc(ar.doc_name)}</b> — ${esc(ar.reason)}</li>`).join('')}
-            </ul>
-          </div>
-        ` : ''}
+              ${secs.length > 0 ? `
+                <div style="margin-left:24px; background:#F8FAFC; border:1px solid var(--border-soft); border-radius:8px; padding:8px 10px;">
+                  <div style="font-size:11.6px; font-weight:800; color:var(--navy); margin-bottom:5px;">📌 페이지·조항별 부분 채택 스위치 (체크 해제 시 해당 원본 페이지 그대로 유지):</div>
+                  ${secs.map((s, sIdx) => `
+                    <div style="padding:5px 0; border-top:${sIdx > 0 ? '1px dashed var(--border-soft)' : 'none'}; font-size:12.1px;">
+                      <label style="display:flex; align-items:center; gap:7px; font-weight:800; cursor:pointer; color:var(--navy);">
+                        <input type="checkbox" ${s.enabled !== false ? 'checked' : ''}
+                          onchange="REVISION_STATE.docPlans[${idx}].sections[${sIdx}].enabled=this.checked; markRevisionDraftDirty(); renderMainShell();" />
+                        <span class="badge b-warn">${s.target_orig_page > 0 ? `원본 p.${s.target_orig_page} 1:1 교체` : '말미 신규 페이지 추가'}</span>
+                        <span>${esc(s.section_title || '개정 조항')}</span>
+                      </label>
+                      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:4px; margin-left:22px; font-size:11.7px;">
+                        <div style="background:#FFF1F2; padding:5px 8px; border-radius:5px; color:#9F1239;"><b>[변경 전]</b> ${esc(s.old_text || d.old_excerpt || '-')}</div>
+                        <div style="background:#ECFDF5; padding:5px 8px; border-radius:5px; color:#065F46;"><b>[변경 후]</b> ${esc(s.new_text || d.new_excerpt || '-')}</div>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('')}
 
         ${(st.followUpNotes && st.followUpNotes.length > 0) ? `
           <div style="margin-top:10px; padding:11px 13px; background:#F8FAFC; border:1px solid var(--border); border-radius:9px;">
@@ -5046,71 +5815,134 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
     ${(st.step === 3 && curDoc) ? `
       <div class="card">
         <div class="card-hdr">
-          <div class="card-title">STEP 3. 문서별 신·구 대비표 편집 &amp; 6열 제조공정도 미세 보정</div>
+          <div class="card-title">STEP 3. 흑백 원본 양식 · 스탬프 미세 보정 &amp; 페이지별 1:1 교체 편집</div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm btn-ok" onclick="previewDraftDocInRightViewer(${curIdx})">👁️ 우측 한쪽맞춤 뷰어로 완성 PDF 미리보기</button>
-            <button type="button" class="btn btn-sm btn-primary" onclick="runRevisionQualityGate()">STEP 4. AI 교차 품질검증 실행 ➤</button>
+            <button type="button" class="btn btn-sm" onclick="REVISION_STATE.step=2; renderMainShell();">◀ 대상 목록</button>
+            <button type="button" class="btn btn-sm btn-ok" onclick="previewDraftDocInRightViewer(${curIdx})">◫ 우측 원본 : 개정본 나란히 비교 새로고침</button>
+            <button type="button" class="btn btn-sm btn-primary" onclick="runRevisionQualityGate()">STEP 4. 품질검증 및 종합 비교 ➤</button>
           </div>
         </div>
 
         <div class="subtab-bar">
           ${st.docPlans.map((d, i) => `
             <button type="button" class="subtab-pill ${i === curIdx ? 'active' : ''}"
-              onclick="REVISION_STATE.selectedDocIdx=${i}; REVISION_STATE.selectedNodeId=''; renderMainShell();">
+              onclick="REVISION_STATE.selectedDocIdx=${i}; REVISION_STATE.selectedNodeId=''; renderMainShell(); previewDraftDocInRightViewer(${i});">
               ${d.has_flowchart ? '📐 ' : '📄 '}${esc(d.new_file_name)}
             </button>
           `).join('')}
         </div>
 
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:8px; margin-bottom:11px; background:#F8FAFC; padding:10px; border-radius:8px; border:1px solid var(--border-soft);">
+        <!-- 원클릭 양식·스탬프 미세 조정 패널 -->
+        <div class="micro-tune-panel">
+          <div class="micro-tune-row">
+            <div style="font-size:12.3px; font-weight:900; color:var(--navy);">
+              🎛️ 원클릭 흑백 양식 · 전 페이지 ‘개정일자’ 스탬프 미세 보정 <span style="font-weight:600; color:var(--muted); font-size:11.4px;">(버튼 클릭 시 우측 비교 뷰어에 즉시 반영됩니다)</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11.8px; font-weight:800; cursor:pointer;">
+                <input type="checkbox" ${curDoc.include_rev_cover !== false ? 'checked' : ''}
+                  onchange="REVISION_STATE.docPlans[${curIdx}].include_rev_cover=this.checked; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
+                맨 앞장 흑백 제·개정이력 전용 1면 포함 ${curDoc.has_existing_rev_cover ? '(기존 1면 자동 갱신)' : ''}
+              </label>
+              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11.8px; font-weight:800; cursor:pointer;">
+                <input type="checkbox" ${curDoc.stamp_opts.enable_stamp !== false ? 'checked' : ''}
+                  onchange="toggleDocStampEnable(${curIdx}, this.checked)" />
+                미수정 페이지 상단 ‘개정일자’ 일괄 덮어쓰기
+              </label>
+            </div>
+          </div>
+
+          <div class="micro-tune-row">
+            <div class="tune-btn-grp">
+              <span style="font-size:11.4px; font-weight:800; color:var(--sub); margin-right:3px;">📍 날짜 스탬프 위치 (X:${curDoc.stamp_opts.dx_pt} / Y:${curDoc.stamp_opts.dy_pt}):</span>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStamp(${curIdx}, -1.5, 0, 0)">◀ 좌</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStamp(${curIdx}, 1.5, 0, 0)">▶ 우</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStamp(${curIdx}, 0, 1.5, 0)">▲ 상</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStamp(${curIdx}, 0, -1.5, 0)">▼ 하</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStamp(${curIdx}, 0, 0, -0.4)">날짜작게</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStamp(${curIdx}, 0, 0, 0.4)">날짜크게</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="resetDocStampOffset(${curIdx})">↺ 초기화</button>
+            </div>
+
+            <div class="tune-btn-grp">
+              <span style="font-size:11.4px; font-weight:800; color:var(--sub); margin-right:3px;">✒️ 교체 페이지 글꼴·간격:</span>
+              <button type="button" class="btn btn-sm ${curDoc.style_opts.font_family !== 'serif' ? 'btn-primary' : ''}" style="padding:2px 8px;"
+                onclick="setDocStyleOption(${curIdx}, 'font_family', 'gothic')">고딕체(표준표)</button>
+              <button type="button" class="btn btn-sm ${curDoc.style_opts.font_family === 'serif' ? 'btn-primary' : ''}" style="padding:2px 8px;"
+                onclick="setDocStyleOption(${curIdx}, 'font_family', 'serif')">명조체(서술형)</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStyleFont(${curIdx}, -0.4)">글자 −</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStyleFont(${curIdx}, 0.4)">글자 +</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStyleRowPad(${curIdx}, -0.8)">행간 좁게</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 7px;" onclick="nudgeDocStyleRowPad(${curIdx}, 0.8)">행간 넓게</button>
+              <select class="form-select" style="width:auto; padding:2px 7px; font-size:11.4px;"
+                onchange="setDocStyleOption(${curIdx}, 'table_align', this.value)">
+                <option value="auto" ${curDoc.style_opts.table_align === 'auto' ? 'selected' : ''}>표 정렬: 자동(원본식)</option>
+                <option value="center" ${curDoc.style_opts.table_align === 'center' ? 'selected' : ''}>표 정렬: 전체 가운데</option>
+                <option value="left" ${curDoc.style_opts.table_align === 'left' ? 'selected' : ''}>표 정렬: 전체 좌측</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- 원본 승계 상단 머리글 메타데이터 편집 -->
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:11px; background:#F8FAFC; padding:10px; border-radius:8px; border:1px solid var(--border-soft);">
           <div>
             <span style="font-size:11px; font-weight:800; color:var(--muted);">신규 저장 파일명</span>
             <input class="form-input" value="${esc(curDoc.new_file_name || '')}"
               onchange="REVISION_STATE.docPlans[${curIdx}].new_file_name=this.value; markRevisionDraftDirty();" />
           </div>
           <div>
-            <span style="font-size:11px; font-weight:800; color:var(--muted);">상단 머리글 코드</span>
+            <span style="font-size:11px; font-weight:800; color:var(--muted);">머리글 좌상단 법인명 (원본 승계)</span>
+            <input class="form-input" value="${esc(curDoc.corp_name || '연세대학교 연세유업')}"
+              onchange="REVISION_STATE.docPlans[${curIdx}].corp_name=this.value; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
+          </div>
+          <div>
+            <span style="font-size:11px; font-weight:800; color:var(--muted);">머리글 문서코드</span>
             <input class="form-input" value="${esc(curDoc.doc_code || '')}"
-              onchange="REVISION_STATE.docPlans[${curIdx}].doc_code=this.value; markRevisionDraftDirty();" />
+              onchange="REVISION_STATE.docPlans[${curIdx}].doc_code=this.value; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
           </div>
           <div>
-            <span style="font-size:11px; font-weight:800; color:var(--muted);">머리글 좌측 문서구분</span>
-            <input class="form-input" value="${esc(curDoc.doc_section || '')}"
-              onchange="REVISION_STATE.docPlans[${curIdx}].doc_section=this.value; markRevisionDraftDirty();" />
+            <span style="font-size:11px; font-weight:800; color:var(--muted);">제정일자 (원본 자동승계)</span>
+            <input type="date" class="form-input" value="${esc(curDoc.est_date || '2015-05-01')}"
+              onchange="REVISION_STATE.docPlans[${curIdx}].est_date=this.value; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
           </div>
           <div>
-            <span style="font-size:11px; font-weight:800; color:var(--muted);">머리글 개정일자</span>
+            <span style="font-size:11px; font-weight:800; color:var(--muted);">개정일자 (전 페이지 일괄적용)</span>
             <input type="date" class="form-input" value="${esc(curDoc.rev_date || (st.commonMeta && st.commonMeta.effective_date) || '')}"
-              onchange="REVISION_STATE.docPlans[${curIdx}].rev_date=this.value; markRevisionDraftDirty();" />
-          </div>
-          <div>
-            <span style="font-size:11px; font-weight:800; color:var(--muted);">원본 PDF 뒤쪽 보존 페이지 (예: 13-15)</span>
-            <input class="form-input" value="${esc(curDoc.keep_pages_after || '')}" placeholder="없으면 비움"
-              onchange="REVISION_STATE.docPlans[${curIdx}].keep_pages_after=this.value; markRevisionDraftDirty();" />
+              onchange="REVISION_STATE.docPlans[${curIdx}].rev_date=this.value; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
           </div>
         </div>
 
-        <div class="diff-grid">
-          <div class="diff-old-box">
-            <strong style="color:#9F1239; display:block; margin-bottom:4px;">[변경 전 기존 내용 요약]</strong>
-            <div>${esc(curDoc.old_excerpt || '(신규 추가 항목)')}</div>
+        <!-- 원본 특정 페이지(p.X) 직접 불러와 1:1 교체 섹션 추가 바 -->
+        ${curDoc.orig_file_id ? `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding:9px 12px; background:#EFF6FF; border:1px solid #93C5FD; border-radius:8px; margin-bottom:10px;">
+            <div style="font-size:12px; font-weight:800; color:#1E3A8A;">
+              📥 원본 PDF의 특정 페이지를 그대로 읽어와 표·문구만 고쳐서 1:1 갈아끼우기:
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <select id="selLoadOrigPage_${curIdx}" class="form-select" style="width:auto; max-width:340px; padding:4px 8px; font-size:12px;">
+                ${((curDoc.page_outlines && curDoc.page_outlines.length)
+                  ? curDoc.page_outlines
+                  : Array.from({length: Math.max(1, curDoc.orig_total_pages || 1)}, (_, k) => ({page_no: k + 1, section: '', snippet: ''}))
+                ).map(po => `
+                  <option value="${po.page_no}">원본 p.${po.page_no} ${po.section ? `[${esc(po.section)}] ` : ''}— ${esc((po.snippet || '').slice(0, 38))}</option>
+                `).join('')}
+              </select>
+              <button type="button" class="btn btn-sm btn-primary" onclick="loadOrigPageIntoDocPlan(${curIdx}, true)">📥 이 페이지 원문 표 불러와 수정 추가</button>
+              <button type="button" class="btn btn-sm" onclick="addBlankReplacementSection(${curIdx})">➕ 빈 표 섹션 추가</button>
+            </div>
           </div>
-          <div class="diff-new-box">
-            <strong style="color:#065F46; display:block; margin-bottom:4px;">[변경 후 개정 반영 요약]</strong>
-            <textarea class="form-textarea" rows="2" style="font-size:12.2px;"
-              onchange="REVISION_STATE.docPlans[${curIdx}].new_excerpt=this.value; markRevisionDraftDirty();">${esc(curDoc.new_excerpt || curDoc.change_highlight || '')}</textarea>
-          </div>
-        </div>
+        ` : ''}
 
-        <!-- 문서 내부 개정이력표 직접 편집 -->
+        <!-- 맨 앞장 제·개정이력표 편집 -->
         <div class="card" style="padding:11px 12px; margin-bottom:10px; background:#F8FAFC;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <strong style="font-size:12.6px; color:var(--navy);">📝 문서 내부 제·개정이력표 (PDF 1면 자동 수록)</strong>
+            <strong style="font-size:12.6px; color:var(--navy);">📝 맨 앞장(1면 단독) 순수 흑백 제·개정이력표</strong>
             <button type="button" class="btn btn-sm" onclick="addDocRevHistoryRow(${curIdx})">➕ 이력 행 추가</button>
           </div>
           <div class="tbl-wrap">
             <table class="std-tbl">
-              <thead><tr><th>개정일자</th><th>개정번호</th><th>제·개정 사유 및 주요 내용</th><th>작성자</th><th>승인자</th></tr></thead>
+              <thead><tr><th>개정일자</th><th>개정번호</th><th>제·개정 사유 및 주요 변경 내용</th><th>작성자</th><th>승인자</th></tr></thead>
               <tbody>
                 ${(curDoc.rev_history_rows || []).map((rr, rIdx) => `
                   <tr>
@@ -5131,22 +5963,55 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; font-weight:800; color:var(--navy); cursor:pointer;">
             <input type="checkbox" ${curDoc.has_flowchart ? 'checked' : ''}
               onchange="REVISION_STATE.docPlans[${curIdx}].has_flowchart=this.checked; markRevisionDraftDirty(); renderMainShell();" />
-            이 문서에 아산공장 표준 6열 제조공정도(박스·화살표 도면) 페이지 포함
+            이 문서에 아산공장 표준 흑백 6열 제조공정도(박스·화살표 도면) 개정 포함 (체크 해제 시 원본 공정도 도면 100% 유지)
           </label>
         </div>
 
         ${curDoc.has_flowchart ? renderInteractiveFlowchartEditorHtml(curIdx, curDoc) : ''}
 
         ${(curDoc.sections || []).map((sec, sIdx) => `
-          <div class="card" style="margin-top:10px; padding:12px;">
+          <div class="card" style="margin-top:10px; padding:12px; opacity:${sec.enabled === false ? '0.6' : '1'};">
+            <div class="clause-toggle-hdr">
+              <label style="display:flex; align-items:center; gap:7px; font-weight:900; color:var(--navy); cursor:pointer;">
+                <input type="checkbox" style="width:16px; height:16px;" ${sec.enabled !== false ? 'checked' : ''}
+                  onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].enabled=this.checked; markRevisionDraftDirty(); renderMainShell(); scheduleLiveTunePreview(${curIdx});" />
+                <span>변경 조항 #${sIdx + 1} 반영</span>
+              </label>
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span style="font-size:11.6px; font-weight:800; color:var(--sub);">교체할 원본 페이지 번호(0=맨뒤 추가):</span>
+                <input type="number" min="0" max="${curDoc.orig_total_pages || 200}" class="form-input" style="width:68px; padding:3px 6px; font-weight:800;"
+                  value="${Number(sec.target_orig_page || 0)}"
+                  onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].target_orig_page=Number(this.value); markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
+                <input type="text" class="form-input" style="width:155px; padding:3px 7px; font-size:11.8px;" placeholder="이 면 좌측 머리글명"
+                  value="${esc(sec.page_doc_section || '')}"
+                  onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].page_doc_section=this.value; markRevisionDraftDirty();" />
+                ${sec.target_orig_page > 0 ? `
+                  <button type="button" class="btn btn-sm btn-ok" onclick="openChangedOrigPageInSplitViewer(${curIdx}, ${Number(sec.target_orig_page)})">◫ 우측에서 원본 p.${sec.target_orig_page} 와 비교</button>
+                ` : ''}
+                <button type="button" class="btn btn-sm" style="color:#B91C1C;" onclick="removeReplacementSection(${curIdx}, ${sIdx})">섹션 삭제</button>
+              </div>
+            </div>
+
+            <div class="diff-grid">
+              <div class="diff-old-box">
+                <strong style="color:#9F1239; display:block; margin-bottom:3px;">[변경 전 원본 문구·수치 (p.${sec.target_orig_page || '-'})]</strong>
+                <div style="white-space:pre-line;">${esc(sec.old_text || curDoc.old_excerpt || '(신규 조항)')}</div>
+              </div>
+              <div class="diff-new-box">
+                <strong style="color:#065F46; display:block; margin-bottom:3px;">[변경 후 반영 요약]</strong>
+                <input class="form-input" style="font-size:12px;" value="${esc(sec.new_text || sec.change_reason || '')}"
+                  onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].new_text=this.value; markRevisionDraftDirty();" />
+              </div>
+            </div>
+
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:7px;">
-              <input class="form-input" style="font-weight:800; color:var(--navy);" value="${esc(sec.section_title || '')}"
+              <input class="form-input" style="font-weight:800; color:var(--navy);" value="${esc(sec.section_title || '')}" placeholder="페이지 내 장·절 제목"
                 onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].section_title=this.value; markRevisionDraftDirty();" />
               ${(sec.table_headers && sec.table_headers.length) ? `
                 <button type="button" class="btn btn-sm" onclick="addSectionTableRow(${curIdx}, ${sIdx})">➕ 표 행 추가</button>
               ` : ''}
             </div>
-            <textarea class="form-textarea" rows="2" style="font-size:12.4px; margin-bottom:8px;" placeholder="조항 본문 설명 (선택)"
+            <textarea class="form-textarea" rows="2" style="font-size:12.4px; margin-bottom:8px;" placeholder="조항 서술 본문 (표만 있는 페이지면 비워두세요)"
               onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].body_text=this.value; markRevisionDraftDirty();">${esc(sec.body_text || '')}</textarea>
 
             ${(sec.table_headers && sec.table_headers.length) ? `
@@ -5154,7 +6019,12 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                 <table class="std-tbl">
                   <thead>
                     <tr>
-                      ${sec.table_headers.map(h => `<th>${esc(h)}</th>`).join('')}
+                      ${sec.table_headers.map((h, hIdx) => `
+                        <th>
+                          <input class="form-input" style="padding:3px 5px; font-size:11.8px; font-weight:800;" value="${esc(h)}"
+                            onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].table_headers[${hIdx}]=this.value; markRevisionDraftDirty();" />
+                        </th>
+                      `).join('')}
                       <th style="width:46px;">삭제</th>
                     </tr>
                   </thead>
@@ -5182,12 +6052,12 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
     ${(st.step === 4 && hasPlans) ? `
       <div class="card">
         <div class="card-hdr">
-          <div class="card-title">STEP 4. 최종 배포 전 AI 교차 품질검증 게이트 &amp; 예상 질문 시뮬레이션</div>
+          <div class="card-title">STEP 4. AI 선임심사원 통합 품질검증 게이트 &amp; 문서별 변경점 종합 대조</div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm" onclick="REVISION_STATE.step=3; renderMainShell();">◀ 편집 화면으로</button>
-            <button type="button" class="btn btn-sm btn-primary" onclick="runRevisionQualityGate()">🔄 5대 품질검증 다시 실행</button>
+            <button type="button" class="btn btn-sm" onclick="REVISION_STATE.step=3; renderMainShell();">◀ 편집·미세보정으로</button>
+            <button type="button" class="btn btn-sm btn-primary" onclick="runRevisionQualityGate()">🔄 품질검증 다시 실행</button>
             ${(st.qaReport && (st.qaReport.fail_count > 0 || st.qaReport.warn_count > 0)) ? `
-              <button type="button" class="btn btn-sm btn-warn" onclick="autoFixRevisionIssues()">⚡ 검출된 불일치 원클릭 자동 교정</button>
+              <button type="button" class="btn btn-sm btn-warn" onclick="autoFixRevisionIssues()">⚡ 규칙 불일치 자동 교정</button>
             ` : ''}
             ${st.qaVerified ? `
               <button type="button" class="btn btn-sm btn-ok" onclick="REVISION_STATE.step=5; renderMainShell();">STEP 5. 최종 확인 및 적용하기 ➤</button>
@@ -5196,22 +6066,65 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
         </div>
 
         ${!st.qaReport
-          ? `<div style="padding:26px; text-align:center;"><button class="btn btn-primary" onclick="runRevisionQualityGate()">🔍 지금 5대 교차 품질검증 및 모의심사 실행</button></div>`
+          ? `<div style="padding:26px; text-align:center;"><button class="btn btn-primary" onclick="runRevisionQualityGate()">🔍 지금 통합 품질검증 및 신·구 비교 리포트 생성</button></div>`
           : `
-            <div style="margin-bottom:12px; padding:11px 14px; border-radius:9px; background:${st.qaReport.passed ? '#ECFDF5' : '#FEF2F2'}; border:1px solid ${st.qaReport.passed ? '#6EE7B7' : '#FCA5A5'};">
-              <div style="font-weight:900; font-size:14px; color:${st.qaReport.passed ? '#065F46' : '#B91C1C'};">
+            <div style="margin-bottom:12px; padding:12px 15px; border-radius:9px; background:${st.qaReport.passed ? '#ECFDF5' : '#FEF2F2'}; border:1.5px solid ${st.qaReport.passed ? '#10B981' : '#EF4444'};">
+              <div style="font-weight:900; font-size:14.2px; color:${st.qaReport.passed ? '#065F46' : '#B91C1C'};">
                 ${st.qaReport.passed
-                  ? `🟢 품질검증 통과 (필수 불일치 0건 / 확인 권장 ${st.qaReport.warn_count}건) — 5단계 최종 승인·적용이 가능합니다.`
-                  : `🔴 필수 교정 필요 (${st.qaReport.fail_count}건 불일치 발견) — 우측 상단 [⚡ 원클릭 자동 교정] 또는 3단계 편집 후 재검증해 주세요.`}
+                  ? `🟢 통합 품질검증 통과 (필수 불일치 0건 / 확인 권장 ${st.qaReport.warn_count}건) — 우측 나란히 비교 화면으로 최종 확인 후 5단계 승인이 가능합니다.`
+                  : `🔴 승인 잠금 — 필수 보완 필요 (${st.qaReport.fail_count}건 불일치·상충 검출): 아래 지적사항을 3단계 편집 화면에서 수정한 뒤 재검증해 주세요.`}
               </div>
-              <div style="font-size:12.4px; color:var(--sub); margin-top:5px;">
-                <b>🤖 AI 선임심사원 최종 모의심사평:</b> ${esc(st.qaReport.ai_auditor_comment || '')}
+              <div style="font-size:12.5px; color:var(--text); margin-top:6px;">
+                <b>🤖 AI 선임심사원 최종 심사평:</b> ${esc(st.qaReport.ai_auditor_comment || '')}
               </div>
             </div>
 
+            <!-- 문서·페이지별 무엇이 어떻게 바뀌었는지 한눈에 보여주는 종합 비교 카드 + 우측 좌우 비교 직결 버튼 -->
+            ${(st.qaReport.change_digest && st.qaReport.change_digest.length > 0) ? `
+              <div class="card" style="background:#F8FAFC; border:1.5px solid var(--mid); margin-bottom:12px;">
+                <div style="font-weight:900; color:var(--navy); font-size:13.5px; margin-bottom:8px;">
+                  📋 이번 개정 문서·페이지별 변경 전(구본) ↔ 변경 후(신본) 종합 대조 (버튼 클릭 시 우측에 나란히 표시)
+                </div>
+                ${st.qaReport.change_digest.map(cd => `
+                  <div style="background:#FFFFFF; border:1px solid var(--border); border-radius:8px; padding:9px 11px; margin-bottom:8px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                      <div>
+                        <strong style="color:var(--navy); font-size:13px;">📄 ${esc(cd.new_file_name)}</strong>
+                        <span style="font-size:11.4px; color:var(--muted); margin-left:6px;">(제정: ${esc(cd.est_date)} / 전 페이지 개정일자 스탬프: ${esc(cd.rev_date)})</span>
+                      </div>
+                      <button type="button" class="btn btn-sm btn-primary" onclick="previewDraftDocInRightViewer(${cd.doc_idx})">
+                        ◫ 우측에 원본 : 개정본 나란히 띄우기
+                      </button>
+                    </div>
+                    ${(!cd.changes || cd.changes.length === 0)
+                      ? `<div style="font-size:12px; color:var(--muted);">• 본문 교체 페이지 없음 (1면 개정이력 및 전 페이지 상단 개정일자만 갱신)</div>`
+                      : cd.changes.map(ch => `
+                          <div style="border-top:1px dashed var(--border-soft); padding-top:6px; margin-top:6px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+                              <span style="font-size:12px; font-weight:800; color:var(--mid);">
+                                📌 ${ch.target_orig_page > 0 ? `원본 p.${ch.target_orig_page} 1:1 교체` : '신규 페이지 추가'} — ${esc(ch.section_title)}
+                              </span>
+                              ${ch.target_orig_page > 0 ? `
+                                <button type="button" class="btn btn-sm btn-ok" style="padding:2px 8px; font-size:11.3px;"
+                                  onclick="openChangedOrigPageInSplitViewer(${cd.doc_idx}, ${ch.target_orig_page})">
+                                  🔍 이 페이지만 좌우 비교 (원본 p.${ch.target_orig_page})
+                                </button>
+                              ` : ''}
+                            </div>
+                            <div class="diff-grid" style="margin-bottom:2px;">
+                              <div class="diff-old-box" style="padding:6px 9px;"><b>[이전]</b> ${esc(ch.old_text || '-')}</div>
+                              <div class="diff-new-box" style="padding:6px 9px;"><b>[개정]</b> ${esc(ch.new_text || '-')}</div>
+                            </div>
+                          </div>
+                        `).join('')}
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+
             ${(st.qaReport.checks || []).map(chk => {
               const bCls = chk.status === 'PASS' ? 'b-ok' : (chk.status === 'WARN' ? 'b-warn' : 'b-err');
-              const bTxt = chk.status === 'PASS' ? '🟢 적합' : (chk.status === 'WARN' ? '🟡 확인권장' : '🔴 불일치');
+              const bTxt = chk.status === 'PASS' ? '🟢 적합' : (chk.status === 'WARN' ? '🟡 확인권장' : '🔴 보완필수(잠금)');
               return `
                 <div class="qa-check-row">
                   <div>
@@ -5228,7 +6141,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
           <strong style="color:var(--navy); font-size:13px; display:block; margin-bottom:6px;">🧪 배포 전 사전 질의 테스트 (이 개정본으로 등록했을 때 AI 답변 미리 확인)</strong>
           <div style="display:flex; gap:7px;">
             <input type="text" id="inpRevMockQ" class="form-input" value="${esc(st.mockQuestion)}"
-              placeholder="예: 원액두유 포장지 멸균 과산화수소 기준과 모니터링 일보는 무엇인가요?" />
+              placeholder="예: 이번 개정으로 바뀐 규격 수치와 시행일자는 어떻게 되나요?" />
             <button type="button" class="btn btn-primary btn-sm" onclick="runPreDeployMockQa()">사전 답변 테스트</button>
           </div>
           ${st.mockAnswer ? `
@@ -5244,7 +6157,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
       <div class="card">
         <div class="card-hdr">
           <div class="card-title">STEP 5. 담당자 최종 확인 완료 및 시스템 일괄 적용 (2단계 승인 잠금)</div>
-          <button type="button" class="btn btn-sm" onclick="REVISION_STATE.step=4; renderMainShell();">◀ 품질검증 리포트 보기</button>
+          <button type="button" class="btn btn-sm" onclick="REVISION_STATE.step=4; renderMainShell();">◀ 품질검증 · 비교 리포트 보기</button>
         </div>
 
         ${!isAdmin ? `
@@ -5255,13 +6168,13 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
 
         <div class="approval-lock-box">
           <div style="font-weight:900; color:var(--navy); font-size:14.5px; margin-bottom:8px;">
-            📋 최종 반영 예정 문서 (${st.docPlans.filter(d => d.include).length}건) — 구버전 파일 자동 보존
+            📋 최종 반영 예정 문서 (${st.docPlans.filter(d => d.include).length}건) — 구버전 파일 자동 보존 및 언제든 롤백 가능
           </div>
           <ul style="padding-left:18px; font-size:12.8px; color:var(--sub); margin-bottom:12px;">
             ${st.docPlans.filter(d => d.include).map(d => `
-              <li style="margin-bottom:4px;">
+              <li style="margin-bottom:5px;">
                 <b>[${esc(d.folder_path)}]</b> ${esc(d.orig_file_name || '(신규)')} ➔ <strong style="color:var(--mid);">${esc(d.new_file_name)}</strong>
-                <button type="button" class="btn btn-sm" style="margin-left:6px; padding:2px 7px;" onclick="previewDraftDocInRightViewer(${st.docPlans.indexOf(d)})">원문 미리보기</button>
+                <button type="button" class="btn btn-sm" style="margin-left:6px; padding:2px 8px;" onclick="previewDraftDocInRightViewer(${st.docPlans.indexOf(d)})">◫ 원본 : 개정본 최종 비교</button>
               </li>
             `).join('')}
           </ul>
@@ -5271,7 +6184,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
               ${st.staffConfirmed ? 'checked' : ''}
               ${!st.qaVerified ? 'disabled' : ''}
               onchange="REVISION_STATE.staffConfirmed=this.checked; renderMainShell();" />
-            <span>[담당자 최종 확인] 4단계 AI 교차 품질검증 통과 결과 및 우측 완성본 원문·6열 공정도를 직접 확인하였으며, 현행 기준서 반영을 승인합니다. (승인자: ${esc((CURRENT_USER || {}).name || fm.author)})</span>
+            <span>[담당자 최종 확인] 4단계 품질검증 통과 결과 및 우측 좌우 비교 뷰어에서 흑백 양식·개정일자 스탬프·본문 교체 페이지를 직접 확인하였으며, 현행 기준서 반영을 승인합니다. (승인자: ${esc((CURRENT_USER || {}).name || fm.author)})</span>
           </label>
 
           <div style="display:flex; justify-content:flex-end; gap:8px;">
@@ -5298,7 +6211,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                   📄 등록된 현행본 열람: ${esc(af.file_name)}
                 </button>
               `).join('')}
-              <button type="button" class="btn btn-sm" onclick="REVISION_STATE.subView='history'; renderMainShell();">📜 개정이력 대장 확인 ➔</button>
+              <button type="button" class="btn btn-sm" onclick="REVISION_STATE.subView='history'; renderMainShell();">📜 개정이력 대장 · 롤백 관리 확인 ➔</button>
             </div>
           </div>
         ` : ''}
