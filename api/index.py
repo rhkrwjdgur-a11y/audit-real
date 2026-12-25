@@ -70,6 +70,10 @@ try:
         QUICK_AUDIT_GROUPS,
         SYSTEM_VERSION,
     )
+    try:
+        from api.audit_config import DOC_SUBHEADING_TAGS, GW_FORM_SUBTOPIC_ALIASES
+    except ImportError:
+        DOC_SUBHEADING_TAGS, GW_FORM_SUBTOPIC_ALIASES = [], {}
 except ImportError:
     from audit_config import (
         ARCHIVE_CATEGORIES,
@@ -82,6 +86,10 @@ except ImportError:
         QUICK_AUDIT_GROUPS,
         SYSTEM_VERSION,
     )
+    try:
+        from audit_config import DOC_SUBHEADING_TAGS, GW_FORM_SUBTOPIC_ALIASES
+    except ImportError:
+        DOC_SUBHEADING_TAGS, GW_FORM_SUBTOPIC_ALIASES = [], {}
 
 # ==============================================================================
 # 0. FastAPI 앱 & Vercel 경로 복원 미들웨어 & 전역 에러 JSON 방어막
@@ -470,7 +478,7 @@ def load_users_from_sheet(force: bool = False) -> List[Dict[str, str]]:
 # 3. 날짜 정규화 · 드라이브 실물 + 마스터 시트(DB) 정밀 결합 및 최신/구버전 슬롯 엔진
 # ==============================================================================
 def _clean_match_str(s: str) -> str:
-    return re.sub(r"[\sㆍ·•._\-]+", "", str(s or "")).lower()
+    return re.sub(r"[\sㆍ·•._\-,/()\[\]]+", "", str(s or "")).lower()
 
 
 def _safe_ymd(y: Any, m: Any, d: Any) -> Optional[Tuple[int, int, int]]:
@@ -921,7 +929,68 @@ def select_active_and_upcoming_docs(files: List[Dict[str, Any]], slot_fn: Callab
     return [x[1] for x in selected]
 
 
-def build_instant_launcher_catalog(all_files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+_AUDIT_DETAIL_SCAN_TERMS: List[str] = [
+    "조도", "온습도", "환기", "배수", "방충", "방서", "포충등", "트랩", "청결구역", "준청결구역", "동선", "평면도",
+    "복장", "위생복", "위생화", "손소독", "발판소독조", "포미", "건강상태", "식중독", "휴대폰", "CIP", "가성소다", "질산", "수세미",
+    "장갑", "라텍스", "니트릴", "목장갑", "면장갑", "칼", "가위", "칼가위", "커터칼", "스테이플러", "유리", "테이프", "자석봉", "영구자석", "가우스",
+    "금속검출기", "여과망", "메쉬", "mesh", "알러겐", "알레르기", "전용도구", "교차오염", "해동", "보관온도", "냉장", "냉동", "예비냉각",
+    "검교정", "계측기", "온도계", "저울", "비중계", "유량계", "자가품질검사", "병원성", "PCR", "숙련도", "배지",
+    "시운전", "설비폐기", "압축공기", "먹는물", "상수도", "지하수", "노로바이러스", "저수조", "물탱크", "마이크로필터", "활성탄", "이온교환수지",
+    "회수등급", "회수계획서", "모의회수", "추적성", "부적합", "클레임", "시정조치", "문서번호", "양식번호", "보존연한", "보존년한", "보관기간",
+    "식품보안", "시건장치", "CCTV", "식품사기", "취약성", "협력업체", "반할두", "침지", "마쇄", "원심분리", "유액멸균", "포장지멸균",
+    "과산화수소", "테트라팩", "콤비팩", "카톤팩", "eBeam", "유당분해", "락토프리", "청정기", "그릭요거트", "호상발효유", "배양",
+    "균질", "스위플", "세브란스케어", "바나나우유", "고칼슘두유", "약콩두유", "A2", "원유저장", "저유조", "탱크로리",
+]
+
+
+def _extract_doc_subtopics_and_pages(nm: str, fp: str, pages_list: List[str]) -> Tuple[List[str], Dict[str, int]]:
+    comb_target = f"{fp} {nm}".lower()
+    comb_compact = _clean_match_str(comb_target)
+    curated_tags: List[str] = []
+    for triggers, tag_list in (DOC_SUBHEADING_TAGS or []):
+        if any((tr.lower() in comb_target) or (_clean_match_str(tr) in comb_compact) for tr in triggers):
+            for tg in tag_list:
+                if tg not in curated_tags:
+                    curated_tags.append(tg)
+
+    topic_pages: Dict[str, int] = {}
+    extracted_headings: List[str] = []
+    if pages_list:
+        norm_pages = [_clean_match_str(p) for p in pages_list]
+        candidate_terms = list(dict.fromkeys(curated_tags + _AUDIT_DETAIL_SCAN_TERMS))
+        for term in candidate_terms:
+            tc = _clean_match_str(term)
+            if len(tc) < 2:
+                continue
+            for p_idx, p_norm in enumerate(norm_pages):
+                if tc in p_norm:
+                    topic_pages[term] = p_idx + 1
+                    if term not in curated_tags and len(curated_tags) < 36:
+                        curated_tags.append(term)
+                    break
+
+        hdr_pat = re.compile(r"(?:^|\s)(?:\d+[-.]\d+\.?|제\s*\d+\s*조|■|●|[가-하]\.)\s*([가-힣A-Za-z0-9·,/()\s]{3,22})")
+        for p_idx, raw_p in enumerate(pages_list[:25]):
+            if not raw_p:
+                continue
+            for m_h in hdr_pat.finditer(raw_p):
+                h_clean = re.sub(r"\s+", " ", m_h.group(1)).strip()
+                if 3 <= len(h_clean) <= 20 and not any(bad in h_clean for bad in ("목차", "개정이력", "페이지", "연세유업")):
+                    if h_clean not in extracted_headings:
+                        extracted_headings.append(h_clean)
+                        hc_key = h_clean.split(" ")[0]
+                        if len(hc_key) >= 2 and hc_key not in topic_pages:
+                            topic_pages[hc_key] = p_idx + 1
+                    if len(extracted_headings) >= 14:
+                        break
+            if len(extracted_headings) >= 14:
+                break
+
+    merged_sub_tags = list(dict.fromkeys(curated_tags + extracted_headings))[:42]
+    return merged_sub_tags, topic_pages
+
+
+def build_instant_launcher_catalog(all_files: List[Dict[str, Any]], idx_docs: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """
     좌측 상단 '파스퇴르식 실시간 자동완성 빠른 호출창' 전용 경량 카탈로그:
     타이핑 즉시 서버 왕복(0ms) 없이 유형별 인증서 -> 인허가 -> 기준서·규정 -> 법정검사·교육 순으로 깔끔한 선택 버튼을 노출합니다.
@@ -1052,6 +1121,9 @@ def build_instant_launcher_catalog(all_files: List[Dict[str, Any]]) -> List[Dict
                 short_title = re.sub(r"^\([^)]*\)\s*", "", clean_nm)
                 aliases.extend(["추적성", "리콜", "회수훈련"])
 
+        pages_for_doc = ((idx_docs or {}).get(f["id"]) or {}).get("pages") or []
+        sub_tags, topic_pages = _extract_doc_subtopics_and_pages(nm, fp, pages_for_doc)
+
         out.append({
             "id": f["id"],
             "name": nm,
@@ -1070,7 +1142,9 @@ def build_instant_launcher_catalog(all_files: List[Dict[str, Any]]) -> List[Dict
             "webViewLink": f.get("webViewLink", f"https://drive.google.com/file/d/{f['id']}/view"),
             "older_count": f.get("older_count", 0),
             "history_versions": f.get("history_versions", []),
-            "search_blob": f"{short_title} {type_badge} {nm} {fp} {f.get('rtitle', '')} {' '.join(aliases)}",
+            "sub_tags": sub_tags,
+            "topic_pages": topic_pages,
+            "search_blob": f"{short_title} {type_badge} {nm} {fp} {f.get('rtitle', '')} {' '.join(aliases)} {' '.join(sub_tags)}",
         })
 
     out.sort(key=lambda x: (x["group_rank"], x["type_badge"], x["short_title"]))
@@ -2153,9 +2227,14 @@ def expand_related_title_terms(keyword: str) -> List[str]:
 
 
 def _escape_with_korean_variants(token: str) -> str:
+    t_clean = re.sub(r"[\sㆍ·•._\-,/]+", "", str(token or "").strip())
+    if len(t_clean) >= 2:
+        sep = r"[\sㆍ·•.,/\-]*"
+        chars_pat = sep.join(re.escape(ch) for ch in t_clean)
+        chars_pat = chars_pat.replace(f"연{sep}한", f"[연년]{sep}한").replace(f"년{sep}한", f"[연년]{sep}한")
+        return chars_pat
     esc_tk = re.escape(token)
-    esc_tk = esc_tk.replace("연한", "[연년]한").replace("년한", "[연년]한")
-    return esc_tk
+    return esc_tk.replace("연한", "[연년]한").replace("년한", "[연년]한")
 
 
 def search_pages_in_index_entry(pages: List[str], keyword: str) -> Tuple[List[int], str]:
@@ -2283,7 +2362,8 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
         cyc = int(meta["주기"])
         gw_form = meta.get("gw", "")
         if gw_form and key not in db_dict:
-            gw_link = f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword={urllib.parse.quote(gw_form)}"
+            gw_st = "title" if gw_form in ("방역", "위생교육", "모의회수") else "formName"
+            gw_link = f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?searchtype={gw_st}&keyword={urllib.parse.quote(gw_form)}"
             rows_out.append({
                 "code": key, "label": meta["표시명"], "cycle": cyc,
                 "file_name": f"[그룹웨어 전자결재] {gw_form}", "file_id": "",
@@ -2742,6 +2822,7 @@ class BriefingPayload(BaseModel):
     file_name: str
     mime_type: str = "application/pdf"
     context_label: str = ""
+    raw_text_override: str = ""
 
 
 class CreateSubfolderPayload(BaseModel):
@@ -2915,7 +2996,7 @@ def api_bootstrap(refresh: bool = False, user: Dict[str, Any] = Depends(require_
     all_files, subfolders_map, _ = load_entire_drive_workspace(force=refresh)
     idx_data = load_persistent_search_index(force=refresh)
     cache_nm = get_active_gemini_cache_name()
-    instant_docs = build_instant_launcher_catalog(all_files)
+    instant_docs = build_instant_launcher_catalog(all_files, idx_data.get("docs", {}))
 
     return {
         "ok": True,
@@ -2924,6 +3005,7 @@ def api_bootstrap(refresh: bool = False, user: Dict[str, Any] = Depends(require_
         "quick_audit_groups": QUICK_AUDIT_GROUPS,
         "archive_categories": ARCHIVE_CATEGORIES,
         "gw_doc_list": GW_DOC_LIST,
+        "gw_subtopic_aliases": GW_FORM_SUBTOPIC_ALIASES,
         "instant_docs": instant_docs,
         "total_drive_files": len(all_files),
         "indexed_pdf_count": len(idx_data.get("docs", {})),
@@ -3000,7 +3082,8 @@ def api_quick_match(body: QuickMatchPayload, _user: Dict[str, Any] = Depends(req
     gw_links = [
         {
             "label": g_kw,
-            "url": f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword={urllib.parse.quote(g_kw)}",
+            "search_type": "title" if g_kw in ("방역", "위생교육", "모의회수") else "formName",
+            "url": f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?searchtype={'title' if g_kw in ('방역', '위생교육', '모의회수') else 'formName'}&keyword={urllib.parse.quote(g_kw)}",
         }
         for g_kw in gw_list
     ]
@@ -3014,6 +3097,44 @@ def api_quick_match(body: QuickMatchPayload, _user: Dict[str, Any] = Depends(req
         "subtabs": non_empty_subtabs,
         "aux_files": aux_sorted,
     }
+
+
+def _match_gw_forms_for_keyword(keyword: str, related_terms: List[str]) -> List[Dict[str, str]]:
+    kw_c = _clean_match_str(keyword)
+    if not kw_c:
+        return []
+    rel_c = [_clean_match_str(r) for r in (related_terms or []) if len(_clean_match_str(r)) >= 2]
+    scored_gw: List[Tuple[int, str, str, str]] = []
+    for gw_nm in (GW_DOC_LIST or []):
+        gn_c = _clean_match_str(gw_nm)
+        sub_list = (GW_FORM_SUBTOPIC_ALIASES or {}).get(gw_nm, [])
+        sub_c_map = [(al, _clean_match_str(al)) for al in sub_list]
+
+        sc = 0
+        matched_tag = ""
+        if kw_c in gn_c:
+            sc = 100
+        else:
+            hit_al = next((orig_al for orig_al, ac in sub_c_map if kw_c in ac or (len(ac) >= 2 and ac in kw_c)), "")
+            if hit_al:
+                sc = 85
+                matched_tag = hit_al
+            else:
+                hit_rel = next((r for r in rel_c if r in gn_c), "")
+                if hit_rel:
+                    sc = 65
+                    matched_tag = hit_rel
+
+        if sc > 0:
+            st = "title" if gw_nm in ("방역", "위생교육", "모의회수") else "formName"
+            url = f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?searchtype={st}&keyword={urllib.parse.quote(gw_nm)}"
+            scored_gw.append((sc, gw_nm, matched_tag, url))
+
+    scored_gw.sort(key=lambda x: (-x[0], x[1]))
+    return [
+        {"label": item[1], "matched_subtopic": item[2], "url": item[3]}
+        for item in scored_gw[:8]
+    ]
 
 
 @app.post("/api/audit/deep-search")
@@ -3038,38 +3159,25 @@ def api_deep_search(body: DeepSearchPayload, _user: Dict[str, Any] = Depends(req
         meta_comp = _clean_match_str(f"{f.get('kw', '')} {f.get('reason', '')}")
 
         direct_t = (compact_kw in title_comp) or (tokens and all(_clean_match_str(tk) in title_comp for tk in tokens))
-        related_t, matched_syn = False, ""
-        if not direct_t:
-            for rt in related_terms:
-                rt_c = _clean_match_str(rt)
-                if rt_c in title_comp or (f.get("kw") not in ("", "매뉴얼", "기타") and rt_c in meta_comp):
-                    related_t, matched_syn = True, rt
-                    break
 
         entry = idx_store.get(fid)
         pages = entry.get("pages", []) if entry else []
-        m_pages, snip_txt = search_pages_in_index_entry(pages, keyword) if pages else ([], "")
-        if not m_pages and pages:
-            if related_t and matched_syn:
-                m_pages, snip_txt = search_pages_in_index_entry(pages, matched_syn)
-            elif not direct_t and related_terms:
-                for rt in related_terms[:8]:
-                    cand_p, cand_s = search_pages_in_index_entry(pages, rt)
-                    if cand_p:
-                        related_t, matched_syn, m_pages, snip_txt = True, rt, cand_p, cand_s
-                        break
+        direct_body_pages, direct_snip = search_pages_in_index_entry(pages, keyword) if pages else ([], "")
 
         dt_rank = parse_doc_date_tuple(nm, f.get("issue_date", ""), f.get("modifiedTime", ""))
-        if m_pages and not related_t:
+
+        if direct_body_pages:
             results.append({
                 **f,
                 "match_tier": "direct",
-                "matched_pages": m_pages,
-                "snippet": snip_txt,
+                "matched_pages": direct_body_pages,
+                "snippet": direct_snip,
                 "highlight_term": keyword,
-                "_rank": (3 if direct_t else 2, len(m_pages), dt_rank),
+                "_rank": (3 if direct_t else 2, len(direct_body_pages), dt_rank),
             })
-        elif direct_t:
+            continue
+
+        if direct_t:
             snip = f"[문서명 일치] {f.get('rtitle', nm)} | 기준일: {f.get('doc_date', '-')} | 만료일: {f.get('expire_date') or '-'}"
             results.append({
                 **f,
@@ -3079,18 +3187,38 @@ def api_deep_search(body: DeepSearchPayload, _user: Dict[str, Any] = Depends(req
                 "highlight_term": keyword,
                 "_rank": (3, 1, dt_rank),
             })
-        elif related_t:
+            continue
+
+        related_t, matched_syn = False, ""
+        for rt in related_terms:
+            rt_c = _clean_match_str(rt)
+            if rt_c and (rt_c in title_comp or (f.get("kw") not in ("", "매뉴얼", "기타") and rt_c in meta_comp)):
+                related_t, matched_syn = True, rt
+                break
+
+        rel_pages, rel_snip = ([], "")
+        if pages:
+            if related_t and matched_syn:
+                rel_pages, rel_snip = search_pages_in_index_entry(pages, matched_syn)
+            if not rel_pages and related_terms:
+                for rt in related_terms[:10]:
+                    cand_p, cand_s = search_pages_in_index_entry(pages, rt)
+                    if cand_p:
+                        related_t, matched_syn, rel_pages, rel_snip = True, rt, cand_p, cand_s
+                        break
+
+        if related_t:
             snip = (
-                f"[연관 항목 '{matched_syn}' 포함] {snip_txt}"
-                if snip_txt else f"[연관 증빙 ('{matched_syn}')] {f.get('rtitle', nm)}"
+                f"[연관 항목 '{matched_syn}' 포함] {rel_snip}"
+                if rel_snip else f"[연관 증빙 ('{matched_syn}')] {f.get('rtitle', nm)}"
             )
             results.append({
                 **f,
                 "match_tier": "related",
-                "matched_pages": m_pages or [1],
+                "matched_pages": rel_pages or [1],
                 "snippet": snip,
                 "highlight_term": matched_syn or keyword,
-                "_rank": (1, len(m_pages), dt_rank),
+                "_rank": (1, len(rel_pages), dt_rank),
             })
 
     results.sort(key=lambda x: x["_rank"], reverse=True)
@@ -3098,12 +3226,15 @@ def api_deep_search(body: DeepSearchPayload, _user: Dict[str, Any] = Depends(req
         r.pop("_rank", None)
 
     direct_cnt = sum(1 for x in results if x["match_tier"] == "direct")
+    gw_matches = _match_gw_forms_for_keyword(keyword, related_terms)
+
     return {
         "ok": True,
         "keyword": keyword,
         "total": len(results),
         "direct_count": direct_cnt,
         "related_count": len(results) - direct_cnt,
+        "gw_matches": gw_matches,
         "items": results[:50],
     }
 
@@ -3152,7 +3283,10 @@ def api_generate_doc_briefing(body: BriefingPayload, _user: Dict[str, Any] = Dep
     cache_nm = get_active_gemini_cache_name()
     kb_str = json.dumps(KNOWLEDGE_BASE, ensure_ascii=False)
 
-    if entry and entry.get("pages"):
+    if body.raw_text_override and body.raw_text_override.strip():
+        parts = [{"text": f"{prompt}\n\n[그룹웨어 전자결재 승인 원문 추출 텍스트]\n{body.raw_text_override.strip()[:28000]}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"}]
+        brief_txt = gemini_generate_json_or_text(parts, cached_content_name=cache_nm)
+    elif entry and entry.get("pages"):
         joined_txt = "\n".join([f"[p.{i+1}] {t}" for i, t in enumerate(entry["pages"][:25]) if t])
         parts = [{"text": f"{prompt}\n\n[문서 원문 추출 텍스트]\n{joined_txt[:28000]}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"}]
         brief_txt = gemini_generate_json_or_text(parts, cached_content_name=cache_nm)
