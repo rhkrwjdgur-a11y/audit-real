@@ -873,6 +873,154 @@
       border-radius: 12px;
       padding: 15px 16px;
     }
+
+    /* [전자결재 실시간 열람] 상단 첨부파일 전환 바 & 다우오피스 결재선·기안문 A4 정밀 렌더링 */
+    .gw-attach-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      background: #EFF6FF;
+      border: 1px solid #93C5FD;
+      padding: 6px 9px;
+      border-radius: 8px;
+    }
+    .gw-attach-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 7px;
+      border: 1px solid #93C5FD;
+      background: #FFFFFF;
+      color: #1E3A8A;
+      font-size: 11.8px;
+      font-weight: 800;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.13s;
+      max-width: 100%;
+    }
+    .gw-attach-pill:hover { background: #DBEAFE; border-color: #2563EB; }
+    .gw-attach-pill.active {
+      background: var(--navy);
+      color: #FFFFFF;
+      border-color: var(--navy);
+      box-shadow: 0 2px 6px rgba(0, 38, 89, 0.2);
+    }
+    .gw-paper-outer {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      overflow: auto;
+      padding: 14px;
+    }
+    .gw-paper-sheet {
+      width: 840px;
+      min-height: 980px;
+      background: #FFFFFF;
+      color: #000000;
+      padding: 28px 24px 36px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.24);
+      border-radius: 3px;
+      transform-origin: top center;
+      font-family: 'Malgun Gothic', '맑은 고딕', dotum, sans-serif;
+      line-height: 1.5;
+    }
+    .gw-paper-meta-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 7px 12px;
+      margin-bottom: 14px;
+      background: #F8FAFC;
+      border: 1px solid #CBD5E1;
+      border-left: 4px solid var(--navy);
+      border-radius: 6px;
+      font-size: 12px;
+      color: #334155;
+    }
+    /* 다우오피스(SmartOffice) 전자결재 표준 결재선(.sign_type1_inline) 정밀 복원 스타일 */
+    .gw-doc-body table { max-width: 100%; }
+    .gw-doc-body .sign_type1_inline {
+      display: inline-table !important;
+      border-collapse: collapse !important;
+      border: 1px solid #1E293B !important;
+      background: #FFFFFF !important;
+      vertical-align: top !important;
+      text-align: center !important;
+      font-size: 11.5px !important;
+      line-height: 1.25 !important;
+    }
+    .gw-doc-body .sign_type1_inline .sign_tit_wrap {
+      display: table-cell !important;
+      width: 24px !important;
+      vertical-align: middle !important;
+      border: 1px solid #1E293B !important;
+      background: #F1F5F9 !important;
+      padding: 6px 3px !important;
+      text-align: center !important;
+    }
+    .gw-doc-body .sign_type1_inline .sign_tit {
+      display: inline-block !important;
+      writing-mode: vertical-rl !important;
+      letter-spacing: 3px !important;
+      font-weight: 800 !important;
+      color: #0F172A !important;
+    }
+    .gw-doc-body .sign_type1_inline .sign_member_wrap {
+      display: table-cell !important;
+      width: 78px !important;
+      min-width: 74px !important;
+      border: 1px solid #1E293B !important;
+      vertical-align: top !important;
+    }
+    .gw-doc-body .sign_type1_inline .sign_member {
+      display: block !important;
+      width: 100% !important;
+    }
+    .gw-doc-body .sign_type1_inline .sign_rank_wrap {
+      display: block !important;
+      height: 22px !important;
+      line-height: 22px !important;
+      background: #F8FAFC !important;
+      border-bottom: 1px solid #1E293B !important;
+      font-size: 11px !important;
+      font-weight: 700 !important;
+      text-align: center !important;
+    }
+    .gw-doc-body .sign_type1_inline .sign_wrap {
+      display: flex !important;
+      flex-direction: column !important;
+      align-items: center !important;
+      justify-content: center !important;
+      min-height: 58px !important;
+      padding: 4px 2px !important;
+      border-bottom: 1px solid #1E293B !important;
+      text-align: center !important;
+    }
+    .gw-doc-body .sign_type1_inline .sign_stamp img {
+      max-width: 40px !important;
+      max-height: 40px !important;
+      display: block !important;
+      margin: 0 auto 2px !important;
+    }
+    .gw-doc-body .sign_type1_inline .sign_name {
+      font-size: 11.5px !important;
+      font-weight: 800 !important;
+      color: #0F172A !important;
+    }
+    .gw-doc-body .sign_type1_inline .sign_date_wrap {
+      display: block !important;
+      height: 20px !important;
+      line-height: 20px !important;
+      font-size: 10.5px !important;
+      color: #334155 !important;
+      text-align: center !important;
+    }
   </style>
 </head>
 <body>
@@ -924,8 +1072,24 @@ let AUDIT_STATE = {
   chosenSubtab: '',
   searchQuery: '',
   searchRes: null,
+  gwQuery: '',
+  gwSearchMode: 'auto', // 'auto' | 'title' | 'formName'
+  gwDuration: 'all', // 'all' | '1m' | '3m' | '1y'
+  gwSubFilter: '',
+  gwChosenForm: 'ALL',
+  gwSearchRes: null,
   briefingText: '',
   briefingFileId: ''
+};
+
+// 다우오피스 전자결재 전용 확장프로그램(v1.2.0) 실시간 브릿지 상태
+let GW_BRIDGE_STATE = {
+  installed: false,
+  gwConnected: false,
+  totalDocs: 0,
+  statusMsg: '미감지',
+  docCache: {},
+  attachCache: {}
 };
 
 // 탭 2 (문서 보관함 · 버전 등록) 상태
@@ -1013,6 +1177,11 @@ let VIEWER_STATE = {
   matchedPages: [],
   historyVersions: [],
   pdfDocCache: {},
+  isGwDoc: false,
+  gwDocData: null,
+  gwActiveTab: 'BODY', // 'BODY' | attachId
+  gwBodyScaleMode: 'fit-width', // 'fit-width' | '1.0' | '1.15'
+  gwPlainText: '',
   renderSeq: 0
 };
 
@@ -1263,6 +1432,7 @@ function renderMainShell() {
       </nav>
 
       <div class="user-tools">
+        ${renderGwBridgeStatusBadgeHtml()}
         ${cacheBadge}
         <button class="btn btn-ghost-light" onclick="openSyncModal()" title="드라이브 신규 파일 DB 반영 및 본문 텍스트 인덱싱">🔄 동기화 (${BOOT_DATA.indexed_pdf_count})</button>
         ${isAdmin ? `<button class="btn btn-ghost-light" onclick="openAdminUsersModal()">👥 계정</button>` : ''}
@@ -1344,7 +1514,7 @@ function attachViewerResizeObserver() {
       if (Math.abs(w - lastW) > 12 || Math.abs(h - lastH) > 12) {
         lastW = w;
         lastH = h;
-        if (VIEWER_STATE.zoomMode === 'fit-page' || VIEWER_STATE.zoomMode === 'fit-width') {
+        if ((VIEWER_STATE.isGwDoc && VIEWER_STATE.gwActiveTab === 'BODY') || VIEWER_STATE.zoomMode === 'fit-page' || VIEWER_STATE.zoomMode === 'fit-width') {
           clearTimeout(_resizeTimer);
           _resizeTimer = setTimeout(() => paintActiveDocumentInViewer(), 110);
         }
@@ -1386,8 +1556,20 @@ const INSTANT_SYNONYMS = {
   '알레르기': '알러겐',
   '알러지': '알러겐',
   '과수': '과산화수소',
-  '리콜': '회수'
+  '리콜': '회수',
+  '럭스': '조도',
+  'lux': '조도',
+  '스왑': 'atp',
+  'swab': 'atp',
+  '가우스': '자석봉',
+  '콤비블럭': '콤비팩'
 };
+
+const DEFAULT_GW_SUBTOPIC_ALIASES = {"측정기기 공인기관 검·교정 결과": ["계측기", "측정기", "저울", "분동", "온도계", "비중계", "압력계", "타이머", "pH미터", "브릭스계", "굴절계", "외부교정", "공인교정", "검교정성적서"], "현장 온도센서 공인기관 검·교정 결과": ["온도계", "온도센서", "살균기온도계", "멸균기온도계", "창고온도계", "저유조온도계", "검교정", "공인교정"], "유량계 공인기관 교정 결과": ["유량계", "유량센서", "살균유량", "멸균유량", "계측기", "검교정"], "자체 측정기기 검·교정결과": ["사내교정", "내부교정", "자체교정", "계측기", "저울", "온도계", "비중계", "검교정"], "자력기기 점검 결과": ["자석봉", "영구자석", "가우스", "gauss", "10000가우스", "철편", "금속이물", "자력측정"], "자가품질검사 검사결과": ["자가검사", "자가품질성적서", "법정검사", "완제품검사", "가공유", "바나나우유", "우유", "멸균유", "두유", "발효유", "음료", "환자식"], "알러겐 및 미생물 검증 결과": ["알레르기", "알러지", "알러겐키트", "reveal", "cip검증", "세척검증", "교차오염검증"], "용수 검사 성적서": ["수질검사", "자체수질", "월간용수", "음용수", "먹는물", "상수도", "지하수", "제품수", "정제수"], "온/습도, 조도 측정 결과": ["온습도", "조도", "럭스", "lux", "540lux", "220lux", "작업장온도", "작업장습도", "작업장조도", "분기조도"], "작업자 손 위생검사 결과": ["손소독", "손세척", "개인위생", "작업자손", "종사자위생", "손미생물"], "낙하세균 검사 결과": ["공중낙하균", "부유세균", "작업장공기", "청결구역미생물", "환경미생물"], "클린벤치 낙하세균 검사 결과": ["무균대", "실험실낙하균", "미생물실", "환경미생물"], "미생물실 낙하세균 검사 결과": ["실험실낙하균", "검사실공기", "환경미생물"], "표면오염도 검사 결과": ["ATP", "스왑", "swab", "설비표면", "접촉면미생물", "세척효과"], "압축공기 미생물검사 결과": ["에어라인", "공기미생물", "유틸리티검사", "압축에어"], "응결수 미생물검사 결과": ["결로", "천장응결수", "배관결로", "환경미생물"], "세척.소독제 농도 검증 결과": ["세척소독제", "세척제", "소독제", "CIP", "가성소다", "질산", "알코올", "포미", "발판소독조", "200ppm", "잔류세제", "pH페이퍼"], "미생물 검사 일보": ["세균수", "대장균군", "살모넬라", "리스테리아", "황색포도상구균", "원료미생물", "공정미생물"], "병원성 미생물 배지 수불부": ["배지관리", "PCR", "시약수불", "살모넬라배지", "리스테리아배지"], "상업적 무균테스트 결과 보고서": ["무균시험", "멸균검증", "인큐베이션", "배양시험"], "상온제품 배양검사 일보": ["멸균팩배양", "두유배양", "음료배양", "환자식배양", "30도배양", "55도배양", "보존시험"], "우유류 샘플 상온검사일보": ["멸균우유배양", "상온보존", "관능검사", "pH검사"], "병포장기 제품 상온검사 일보": ["병우유상온", "병제품배양", "보존검사"], "테트라팩 과산화수소 잔류여부 검증 결과": ["과수", "H2O2", "포장지멸균", "무균포장", "잔류과수", "CCP3B", "eBeam"], "콤비팩 과산화수소 잔류여부 검증 결과": ["콤비블럭", "과수", "H2O2", "포장지멸균", "무균포장", "잔류과수", "CCP3B"], "카톤팩 과산화수소 잔류여부 검증 결과": ["카톤포장", "과수", "H2O2", "포장재살균", "잔류과수"], "상온제품 소비기한 만료 검증 결과": ["유통기한", "보존기한", "경시변화", "상온보관검증"], "우유류 냉장 보관 소비기한 경과 후 검사 결과": ["유통기한", "냉장보존", "경시변화", "소비기한검증"], "우유 포장 공정관리 일보": ["시유", "살균우유", "카톤우유", "병우유", "여과망", "CCP일보", "바나나우유", "A2우유", "락토프리", "유당분해"], "우유류 제품검사 일보": ["완제품검사", "비중", "산도", "유지방", "세브란스케어", "A2우유"], "우유류(멸균) 일반검사 일보": ["멸균유", "UHT", "유당분해우유", "락토프리"], "가공유(멸균) 일반검사 일보": ["바나나우유", "초코우유", "딸기우유", "멸균가공유"], "발효유 공정관리 일보": ["요거트", "유산균배양", "배양액살균", "그릭요거트", "호상발효유", "CCP일보"], "발효유 포장 공정관리 일보": ["호상발효유", "병발효유", "금속검출기", "여과망", "CCP3P"], "발효유 제품검사 일보": ["유산균수", "산도", "요거트검사", "그릭요거트"], "두유액(원액두유) 공정관리 일보": ["원액두유", "탱크로리출하", "30메쉬", "두유액살균", "CCP1P", "CCP2B"], "두유액(원액두유) 일반 검사 일보": ["원액두유검사", "고형분", "브릭스", "관능"], "두유류 일반검사 일보": ["가공두유", "고칼슘두유", "약콩두유", "검은콩두유", "세브란스케어"], "상온제품 공정 관리 일보": ["멸균팩공정", "테트라팩", "콤비팩", "무균충전", "유액멸균", "CCP1B"], "음료류 일반검사 일보": ["과채주스", "과채음료", "혼합음료", "유산균음료", "커피", "액상차", "스위플", "A2프로틴"], "중국 수출 우유 제품검사 일보": ["중국수출", "수출우유", "조제유", "병우유", "PCR"], "OEM 제품검사 일보": ["외주제품", "유통전문판매", "위탁생산"], "원자재 입고 검수서": ["원료입고", "수입검사", "원부자재검수", "성적서확인"], "부자재 입고 검수서": ["포장재입고", "멸균팩입고", "병입고", "라벨검수", "수입검사"], "대두 입고 검수 일보": ["원료콩", "수입대두", "국산콩", "대두검수"], "특등급 대두 입고 검수 일보": ["국산특등급콩", "원료콩검수"], "탈지분유 입고 검수 일보": ["분유입고", "원료검수"], "상온제품 OEM 입고 검수서": ["OEM입고", "완제품입고검수"], "냉장/냉동 보관 창고 온도 일보(주간)": ["창고온도", "냉장창고", "냉동창고", "보관온도", "온도모니터링"], "냉장고 일지": ["시료냉장고", "보관냉장고", "온도점검"], "집유장 위생관리 점검표": ["원유집유", "수유실", "저유조", "탱크로리CIP", "원유저장탱크"], "소비자 클레임 현황(제조단계, 공장)": ["고객불만", "이물클레임", "소비자불만", "클레임분석"], "대리점 클레임 현황": ["유통클레임", "파손", "변질", "영업클레임"], "품질(제품, 원·부자재) 부적합 현황 보고": ["부적합품", "격리폐기", "원료부적합", "공정부적합"], "문제점 개선 대책 결과 보고": ["시정조치", "개선대책", "재발방지", "CAPA"], "시정조치요구보고서 및 원인분석서": ["부적합원인분석", "시정조치", "CAPA", "개선조치"], "교육결과보고": ["위생교육", "HACCP교육", "정기교육", "신규자교육", "직무교육", "훈련결과"], "방역": ["방충방서", "해충", "벌레", "포충등", "트랩", "끈끈이", "쥐", "바퀴", "파리", "나방", "삼양인터내셔날", "소독증명"], "위생교육": ["법정위생교육", "보수교육", "정기교육", "HACCP팀장교육", "교육훈련"], "모의회수": ["리콜", "추적성", "회수훈련", "모의훈련", "1시간이내"], "아이스크림 미생물 검사 일보": ["빙과미생물", "아이스크림검사", "세균수", "대장균군"], "크림빵 미생물 검사 결과": ["베이커리미생물", "연세우유크림빵", "빵미생물", "황색포도상구균", "살모넬라"], "크림떡 검사 일보": ["떡미생물", "크림떡검사", "OEM간식"], "시생산 결과보고": ["신제품시생산", "테스트생산", "설비적합성", "공정검증"], "본생산 결과 보고": ["초도생산", "신제품본생산", "양산검증"]};
+
+function getGwAliasesMap() {
+  return Object.assign({}, DEFAULT_GW_SUBTOPIC_ALIASES, (BOOT_DATA && BOOT_DATA.gw_subtopic_aliases) || {});
+}
 
 function extractChoseongStr(str) {
   let out = '';
@@ -1404,16 +1586,18 @@ function extractChoseongStr(str) {
 }
 
 function cleanCompactStr(s) {
-  return String(s || '').toLowerCase().replace(/[\sㆍ·•._\-()\[\]]+/g, '');
+  return String(s || '').toLowerCase().replace(/[\sㆍ·•._\-,/()\[\]]+/g, '');
 }
 
 function expandInstantTokenVariants(rawTk) {
   const base = cleanCompactStr(rawTk);
   const variants = new Set([base]);
   Object.keys(INSTANT_SYNONYMS).forEach(k => {
-    if (base.includes(k)) {
-      variants.add(base.replace(k, INSTANT_SYNONYMS[k]));
-      variants.add(INSTANT_SYNONYMS[k]);
+    const kc = cleanCompactStr(k);
+    const vc = cleanCompactStr(INSTANT_SYNONYMS[k]);
+    if (base.includes(kc)) {
+      variants.add(base.replace(kc, vc));
+      variants.add(vc);
     }
   });
   return Array.from(variants).filter(Boolean);
@@ -1421,32 +1605,58 @@ function expandInstantTokenVariants(rawTk) {
 
 let _INSTANT_MATCH_CACHE = [];
 
+function resolveTopicPageForDoc(docObj, rawQuery, variants) {
+  const tp = (docObj && docObj.topic_pages) || {};
+  const keys = Object.keys(tp);
+  if (!keys.length) return { page: 0, tag: '' };
+  const qComp = cleanCompactStr(rawQuery);
+  for (const k of keys) {
+    const kc = cleanCompactStr(k);
+    if (kc === qComp) return { page: Number(tp[k]) || 0, tag: k };
+  }
+  for (const k of keys) {
+    const kc = cleanCompactStr(k);
+    if ((qComp.length >= 2 && kc.includes(qComp)) || variants.some(v => v.length >= 2 && (kc === v || kc.includes(v)))) {
+      return { page: Number(tp[k]) || 0, tag: k };
+    }
+  }
+  return { page: 0, tag: '' };
+}
+
 function getInstantMatchedItems(rawQuery, catFilter = 'all') {
   const qTrim = String(rawQuery || '').trim();
   if (!qTrim) return { totalCounts: {}, items: [] };
 
   const tokens = qTrim.split(/\s+/).filter(Boolean).map(tk => ({
     raw: tk.toLowerCase(),
+    compact: cleanCompactStr(tk),
     variants: expandInstantTokenVariants(tk),
     isChoseongOnly: /^[ㄱ-ㅎ]+$/.test(tk)
   }));
+  const allVariantsFlat = Array.from(new Set(tokens.flatMap(t => t.variants)));
 
   const docs = (BOOT_DATA && BOOT_DATA.instant_docs) || [];
   const gwList = (BOOT_DATA && BOOT_DATA.gw_doc_list) || [];
+  const gwAliasesMap = getGwAliasesMap();
 
   const matchedAll = [];
 
   docs.forEach(d => {
-    const blobNorm = cleanCompactStr(d.search_blob || `${d.short_title} ${d.name} ${d.folder_path}`);
-    const titleNorm = cleanCompactStr(`${d.type_badge} ${d.short_title}`);
-    const choNorm = extractChoseongStr(`${d.short_title} ${d.name}`).replace(/[\sㆍ·•._\-()\[\]]+/g, '');
+    const subTags = d.sub_tags || [];
+    const blobNorm = cleanCompactStr(`${d.search_blob || ''} ${subTags.join(' ')}`);
+    const titleNorm = cleanCompactStr(`${d.type_badge} ${d.short_title} ${d.name}`);
+    const choNorm = extractChoseongStr(`${d.short_title} ${d.name}`).replace(/[\sㆍ·•._\-,/()\[\]]+/g, '');
 
     let allHit = true;
+    let directTitleCount = 0;
     let score = 0;
+    let matchedSubTag = '';
+
     for (const tk of tokens) {
       if (tk.isChoseongOnly) {
         if (choNorm.includes(tk.raw)) {
-          score += 25;
+          directTitleCount++;
+          score += 35;
         } else {
           allHit = false;
           break;
@@ -1455,9 +1665,14 @@ function getInstantMatchedItems(rawQuery, catFilter = 'all') {
         const hitTitle = tk.variants.some(v => titleNorm.includes(v));
         const hitBlob = tk.variants.some(v => blobNorm.includes(v));
         if (hitTitle) {
-          score += 40;
+          directTitleCount++;
+          score += 52;
         } else if (hitBlob) {
-          score += 18;
+          score += 24;
+          if (!matchedSubTag) {
+            const tagHit = subTags.find(st => tk.variants.some(v => cleanCompactStr(st).includes(v)));
+            if (tagHit) matchedSubTag = tagHit;
+          }
         } else {
           allHit = false;
           break;
@@ -1465,35 +1680,79 @@ function getInstantMatchedItems(rawQuery, catFilter = 'all') {
       }
     }
     if (allHit) {
-      matchedAll.push({ kind: 'doc', group_code: d.group_code, group_rank: d.group_rank, score, doc: d });
+      const isDirect = (directTitleCount === tokens.length);
+      const tpHit = !isDirect ? resolveTopicPageForDoc(d, qTrim, allVariantsFlat) : resolveTopicPageForDoc(d, qTrim, []);
+      const dispSubTag = matchedSubTag || tpHit.tag || (!isDirect ? qTrim : '');
+      matchedAll.push({
+        kind: 'doc',
+        group_code: d.group_code,
+        group_rank: d.group_rank,
+        directHit: isDirect ? 1 : 0,
+        score,
+        matchedSubTag: dispSubTag,
+        matchedPage: tpHit.page || 0,
+        doc: d
+      });
     }
   });
 
   gwList.forEach(gwName => {
-    const gNorm = cleanCompactStr(`그룹웨어 전자결재 일보 ${gwName}`);
-    const gCho = extractChoseongStr(gwName).replace(/\s+/g, '');
+    const subAliases = gwAliasesMap[gwName] || [];
+    const gwTitleNorm = cleanCompactStr(gwName);
+    const gwFullNorm = cleanCompactStr(`그룹웨어 전자결재 일보 ${gwName} ${subAliases.join(' ')}`);
+    const gCho = extractChoseongStr(gwName).replace(/[\sㆍ·•._\-,/()\[\]]+/g, '');
+
     let ok = true;
+    let directGwCount = 0;
+    let score = 0;
+    let matchedAlias = '';
+
     for (const tk of tokens) {
-      if (tk.isChoseongOnly ? !gCho.includes(tk.raw) : !tk.variants.some(v => gNorm.includes(v))) {
-        ok = false;
-        break;
+      if (tk.isChoseongOnly) {
+        if (gCho.includes(tk.raw)) {
+          directGwCount++;
+          score += 36;
+        } else {
+          ok = false;
+          break;
+        }
+      } else {
+        const hitGwTitle = tk.variants.some(v => gwTitleNorm.includes(v));
+        const hitGwAlias = tk.variants.some(v => gwFullNorm.includes(v));
+        if (hitGwTitle) {
+          directGwCount++;
+          score += 58;
+        } else if (hitGwAlias) {
+          score += 27;
+          if (!matchedAlias) {
+            const alHit = subAliases.find(al => tk.variants.some(v => cleanCompactStr(al).includes(v) || (cleanCompactStr(al).length >= 2 && v.includes(cleanCompactStr(al)))));
+            if (alHit) matchedAlias = alHit;
+          }
+        } else {
+          ok = false;
+          break;
+        }
       }
     }
     if (ok) {
+      const isDirectGw = (directGwCount === tokens.length);
       matchedAll.push({
         kind: 'gw',
         group_code: 'gw',
         group_rank: 5,
-        score: 15,
+        directHit: isDirectGw ? 1 : 0,
+        score,
+        matchedSubTag: !isDirectGw ? (matchedAlias || qTrim) : '',
         gw_label: gwName,
-        gw_url: `https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=${encodeURIComponent(gwName)}`
+        gw_url: `https://gw.yonseidairy.com/app/approval/doclist/viewer/all?searchtype=${['방역','위생교육','모의회수'].includes(gwName) ? 'title' : 'formName'}&keyword=${encodeURIComponent(gwName)}`
       });
     }
   });
 
   matchedAll.sort((a, b) => {
-    if (a.group_rank !== b.group_rank) return a.group_rank - b.group_rank;
+    if (b.directHit !== a.directHit) return b.directHit - a.directHit;
     if (b.score !== a.score) return b.score - a.score;
+    if (a.group_rank !== b.group_rank) return a.group_rank - b.group_rank;
     const ta = a.kind === 'doc' ? a.doc.short_title : a.gw_label;
     const tb = b.kind === 'doc' ? b.doc.short_title : b.gw_label;
     return ta.localeCompare(tb, 'ko');
@@ -1506,7 +1765,7 @@ function getInstantMatchedItems(rawQuery, catFilter = 'all') {
     ? matchedAll
     : matchedAll.filter(it => it.group_code === catFilter);
 
-  return { totalCounts: counts, items: filtered.slice(0, 36) };
+  return { totalCounts: counts, items: filtered.slice(0, 38) };
 }
 
 function buildInstantLauncherInnerHtml() {
@@ -1535,37 +1794,43 @@ function buildInstantLauncherInnerHtml() {
 
   const chipDefs = [
     { k: 'all', lbl: `전체 ${totalCounts.all || 0}` },
+    { k: 'gw', lbl: `💻결재 ${totalCounts.gw || 0}` },
+    { k: 'std', lbl: `📘기준·규정 ${totalCounts.std || 0}` },
     { k: 'cert', lbl: `🥇인증 ${totalCounts.cert || 0}` },
     { k: 'lic', lbl: `🏢인허가 ${totalCounts.lic || 0}` },
-    { k: 'std', lbl: `📘기준·규정 ${totalCounts.std || 0}` },
-    { k: 'rec', lbl: `💧검사·교육 ${totalCounts.rec || 0}` },
-    { k: 'gw', lbl: `💻결재 ${totalCounts.gw || 0}` }
+    { k: 'rec', lbl: `💧검사·교육 ${totalCounts.rec || 0}` }
   ].filter(c => c.k === 'all' || (totalCounts[c.k] || 0) > 0);
 
   const secNames = {
-    cert: '🥇 국내외 인증서 (유형별 즉시 열람)',
+    cert: '🥇 국내외 인증서',
     lic: '🏢 영업 인허가 · 공장등록 · 건축물',
     std: '📘 HACCP · 선행요건 · FSSC 기준서',
     rec: '💧 수질 · 교육 · 회수 · 설비 증빙',
-    gw: '💻 그룹웨어 전자결재 문서함'
+    gw: '💻 그룹웨어 전자결재 실시간 기록'
   };
 
-  let lastGrp = '';
+  let lastSectionKey = '';
   const listHtml = items.map((it, idx) => {
+    const curSecKey = `${it.directHit ? 'D' : 'S'}_${it.group_code}`;
     let hdr = '';
-    if (AUDIT_STATE.instantCat === 'all' && it.group_code !== lastGrp) {
-      lastGrp = it.group_code;
-      hdr = `<div class="inst-sec-hdr">${esc(secNames[it.group_code] || '관련 증빙')}</div>`;
+    if (AUDIT_STATE.instantCat === 'all' && curSecKey !== lastSectionKey) {
+      lastSectionKey = curSecKey;
+      const tierPrefix = it.directHit ? '' : '📌 [세부항목·소제목 연관] ';
+      hdr = `<div class="inst-sec-hdr">${esc(tierPrefix + (secNames[it.group_code] || '관련 증빙'))}</div>`;
     }
     const isFocused = idx === AUDIT_STATE.instantFocusIdx;
     if (it.kind === 'gw') {
+      const subBadge = it.matchedSubTag
+        ? `<div style="font-size:10.8px; color:#1D4ED8; font-weight:700;">📌 세부항목 매칭: ${esc(it.matchedSubTag)}</div>`
+        : '';
       return `
         ${hdr}
         <button type="button" class="inst-item-btn ${isFocused ? 'kbd-focus' : ''}" onclick="triggerInstantItemByIndex(${idx})">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:5px; width:100%;">
             <span style="font-size:12.3px; font-weight:800; color:#1E3A8A;">💻 ${highlightKeywordInSnippet(it.gw_label, qTrim)}</span>
-            <span class="badge b-info" style="font-size:10.5px; padding:1px 6px;">GW결재 ↗</span>
+            <span class="badge b-info" style="font-size:10.5px; padding:1px 6px;">${GW_BRIDGE_STATE.installed ? '💻 즉시열람' : 'GW결재 ↗'}</span>
           </div>
+          ${subBadge}
         </button>
       `;
     }
@@ -1574,6 +1839,10 @@ function buildInstantLauncherInnerHtml() {
     const futBadge = d.is_future_effective
       ? `<span class="badge b-warn" style="font-size:10px; padding:1px 5px;">${esc(d.effective_date_iso)} 시행예정</span>`
       : '';
+    const pageHintTxt = it.matchedPage > 0 ? ` · p.${it.matchedPage} 바로이동` : '';
+    const subDocBadge = it.matchedSubTag
+      ? `<div style="font-size:10.8px; color:#047857; font-weight:800;">📌 소제목·항목: ${esc(it.matchedSubTag)}${esc(pageHintTxt)}</div>`
+      : (it.matchedPage > 1 ? `<div style="font-size:10.8px; color:#047857; font-weight:800;">📌 본문 p.${it.matchedPage} 수록</div>` : '');
     return `
       ${hdr}
       <button type="button" class="inst-item-btn ${isViewing ? 'active' : ''} ${isFocused ? 'kbd-focus' : ''}"
@@ -1587,6 +1856,7 @@ function buildInstantLauncherInnerHtml() {
           </span>
           ${futBadge}
         </div>
+        ${subDocBadge}
         <div style="font-size:11px; color:var(--muted); width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
           ${esc(d.doc_date)} · ${highlightKeywordInSnippet(d.name, qTrim)}
         </div>
@@ -1604,11 +1874,15 @@ function buildInstantLauncherInnerHtml() {
     <div style="max-height:52vh; overflow-y:auto; padding-right:2px; margin-top:4px;">
       ${items.length > 0
         ? listHtml
-        : `<div style="padding:12px 6px; text-align:center; font-size:12px; color:var(--muted); font-weight:700;">문서 제목에 직접 일치하는 항목이 없습니다.<br/>아래 본문 정밀 검색으로 페이지 내부를 찾아보세요.</div>`}
+        : `<div style="padding:12px 6px; text-align:center; font-size:12px; color:var(--muted); font-weight:700;">즉시 호출 목록에 일치 항목이 없습니다.<br/>아래 버튼으로 기준서 본문 또는 전자결재 전체를 바로 조회하세요.</div>`}
     </div>
     <button type="button" class="btn btn-sm btn-primary" style="width:100%; margin-top:6px;"
       onclick="runDeepSearchFromInstant()">
-      🔍 ‘${esc(qTrim)}’ 문서 본문 페이지(형광펜)까지 정밀 검색 ➔
+      🔍 ‘${esc(qTrim)}’ 기준서 본문 페이지(형광펜) 정밀 검색 ➔
+    </button>
+    <button type="button" class="btn btn-sm" style="width:100%; margin-top:4px; background:#EFF6FF; border-color:#93C5FD; color:#1E3A8A;"
+      onclick="runGwSearchFromInstant()">
+      💻 ‘${esc(qTrim)}’ 그룹웨어 전자결재(양식·제목) 실시간 검색 ➔
     </button>
   `;
 }
@@ -1680,18 +1954,19 @@ function onInstantInputKeydown(ev) {
 function triggerInstantItemByIndex(idx) {
   const item = _INSTANT_MATCH_CACHE[idx];
   if (!item) return;
+  const qTrim = String(AUDIT_STATE.instantQuery || '').trim();
   if (item.kind === 'gw') {
-    window.open(item.gw_url, '_blank', 'noopener');
+    openGwApprovalSearch(item.gw_label, item.gw_url);
     return;
   }
   const d = item.doc;
-  // 중앙 패널에도 선택한 문서와 같은 그룹(예: HACCP 인증서 전체 / 해당 품목 기준서 전체)을 함께 펼쳐주어 비교·AI 브리핑이 즉시 가능하게 연동
   const allDocs = (BOOT_DATA && BOOT_DATA.instant_docs) || [];
   const siblings = allDocs.filter(x => x.root_cat === d.root_cat && x.type_badge === d.type_badge);
   const orderedSibs = [d, ...siblings.filter(x => x.id !== d.id)];
 
   AUDIT_STATE.activeBtnId = '';
   AUDIT_STATE.searchRes = null;
+  AUDIT_STATE.gwSearchRes = null;
   AUDIT_STATE.briefingText = '';
   AUDIT_STATE.chosenSubtab = `⚡ ${d.type_badge}`;
   AUDIT_STATE.quickRes = {
@@ -1701,7 +1976,17 @@ function triggerInstantItemByIndex(idx) {
     subtabs: { [`⚡ ${d.type_badge}`]: orderedSibs },
     aux_files: []
   };
-  openDocumentInViewer(d, { page: 1, highlightKw: '' }, true);
+
+  const targetPage = item.matchedPage > 0 ? item.matchedPage : 1;
+  const hlKw = (!item.directHit || item.matchedPage > 0) ? (item.matchedSubTag || qTrim) : '';
+  const needClientScan = (!item.directHit && !item.matchedPage && qTrim.length >= 2) ? qTrim : '';
+
+  openDocumentInViewer(d, {
+    page: targetPage,
+    highlightKw: hlKw,
+    autoFindKw: needClientScan,
+    reason: item.matchedSubTag ? `세부항목 ‘${item.matchedSubTag}’ 수록 기준서` : ''
+  }, true);
 }
 
 function runDeepSearchFromInstant() {
@@ -1728,7 +2013,7 @@ function renderAuditSidebarHtml() {
         <div class="instant-inp-wrap">
           <input type="text" id="inpInstantDoc" class="instant-inp"
             value="${esc(AUDIT_STATE.instantQuery)}"
-            placeholder="HACCP, 두유, 지하수, 초성(ㅇㅇㄷㅇ)..."
+            placeholder="조도, 온습도, 저울, 자석봉, 두유, 초성..."
             autocomplete="off"
             oninput="onInstantFilterInput(this.value)"
             onkeydown="onInstantInputKeydown(event)" />
@@ -1778,6 +2063,7 @@ function renderAuditSidebarHtml() {
               </div>
             </details>
           `).join('')}
+          ${renderSidebarGwLiveGroupHtml()}
         `}
       </div>
     </aside>
@@ -1787,6 +2073,7 @@ function renderAuditSidebarHtml() {
 async function executeQuickAudit(btnId) {
   AUDIT_STATE.activeBtnId = btnId;
   AUDIT_STATE.searchRes = null;
+  AUDIT_STATE.gwSearchRes = null;
   AUDIT_STATE.briefingText = '';
   try {
     const res = await apiCall('/api/audit/quick-match', {
@@ -1813,6 +2100,7 @@ async function executeDeepSearch() {
   AUDIT_STATE.searchQuery = q;
   AUDIT_STATE.activeBtnId = '';
   AUDIT_STATE.quickRes = null;
+  AUDIT_STATE.gwSearchRes = null;
   AUDIT_STATE.briefingText = '';
   try {
     const res = await apiCall('/api/audit/deep-search', {
@@ -1856,9 +2144,31 @@ function highlightKeywordInSnippet(text, kw) {
 }
 
 function renderAuditCenterHtml() {
+  if (AUDIT_STATE.gwSearchRes) {
+    return renderGwApprovalCenterHtml();
+  }
   if (AUDIT_STATE.searchRes) {
     const sr = AUDIT_STATE.searchRes;
+    const gwMatches = sr.gw_matches || [];
     return `
+      ${gwMatches.length > 0 ? `
+        <div class="card" style="background:#EFF6FF; border-color:#93C5FD;">
+          <div style="font-weight:800; color:#1E3A8A; margin-bottom:7px;">
+            💻 ‘${esc(sr.keyword)}’ 연관 그룹웨어 전자결재 실시간 기록 (${gwMatches.length}종)
+          </div>
+          <div style="display:flex; gap:7px; flex-wrap:wrap;">
+            ${gwMatches.map(g => `
+              <div style="display:inline-flex; gap:3px;">
+                <button type="button" class="btn btn-primary btn-sm"
+                  onclick="openGwApprovalSearch('${esc(g.label)}', '${esc(g.url)}')">
+                  💻 [${esc(g.label)}] 전자결재 바로 열람${g.matched_subtopic ? ` (${esc(g.matched_subtopic)})` : ''}
+                </button>
+                <a href="${esc(g.url)}" target="_blank" rel="noopener" class="btn btn-sm" title="다우오피스 새 탭">↗</a>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
       <div class="card">
         <div class="card-hdr">
           <div class="card-title">
@@ -1911,10 +2221,21 @@ function renderAuditCenterHtml() {
     return `
       ${(qr.gw_links && qr.gw_links.length > 0) ? `
         <div class="card" style="background:#EFF6FF; border-color:#93C5FD;">
-          <div style="font-weight:800; color:#1E3A8A; margin-bottom:7px;">💻 사내 그룹웨어(전자결재) 실시간 승인 기록 바로가기</div>
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:7px;">
+            <div style="font-weight:800; color:#1E3A8A;">💻 사내 그룹웨어(전자결재) 실시간 승인 기록 열람</div>
+            <span style="font-size:11.3px; color:#1D4ED8; font-weight:700;">
+              ${GW_BRIDGE_STATE.installed ? '🟢 클릭 시 새 창 이동 없이 기안문·첨부 성적서를 바로 불러옵니다' : '⚪ 전용 확장프로그램 설치 시 화면 내 즉시 열람 지원'}
+            </span>
+          </div>
           <div style="display:flex; gap:7px; flex-wrap:wrap;">
             ${qr.gw_links.map(g => `
-              <a href="${esc(g.url)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">📄 [${esc(g.label)}] 결재문서함 ↗</a>
+              <div style="display:inline-flex; gap:3px;">
+                <button type="button" class="btn btn-primary btn-sm"
+                  onclick="openGwApprovalSearch('${esc(g.label)}', '${esc(g.url)}')">
+                  💻 [${esc(g.label)}] 전자결재 바로 열람
+                </button>
+                <a href="${esc(g.url)}" target="_blank" rel="noopener" class="btn btn-sm" title="다우오피스 새 탭 열기">↗</a>
+              </div>
             `).join('')}
           </div>
         </div>
@@ -2007,13 +2328,17 @@ async function requestAiDocBriefing() {
   if (!VIEWER_STATE.fileId) return;
   openProgress('🤖 열람 중인 문서의 적합성 및 연계 기준 브리핑 생성 중...', 45, VIEWER_STATE.fileName);
   try {
+    const ctxTitle = (AUDIT_STATE.gwSearchRes && AUDIT_STATE.gwSearchRes.keyword)
+      || (AUDIT_STATE.quickRes && AUDIT_STATE.quickRes.title)
+      || VIEWER_STATE.fileName;
     const res = await apiCall('/api/doc/briefing', {
       method: 'POST',
       body: JSON.stringify({
         file_id: VIEWER_STATE.fileId,
         file_name: VIEWER_STATE.fileName,
         mime_type: VIEWER_STATE.mimeType,
-        context_label: (AUDIT_STATE.quickRes && AUDIT_STATE.quickRes.title) || VIEWER_STATE.fileName
+        context_label: ctxTitle,
+        raw_text_override: VIEWER_STATE.isGwDoc ? (VIEWER_STATE.gwPlainText || '') : ''
       })
     });
     AUDIT_STATE.briefingText = res.briefing;
@@ -2409,7 +2734,9 @@ function renderDeadlineCenterHtml() {
                     <td>
                       ${r.file_id
                         ? `<button class="btn btn-sm btn-primary" onclick="openRegDoc('${esc(regDoc({id: r.file_id, name: r.file_name, webViewLink: r.view_url, mimeType: 'application/pdf'}, {page: 1}))}')">📄 원문</button>`
-                        : (r.view_url ? `<a href="${esc(r.view_url)}" target="_blank" class="btn btn-sm">GW 조회 ↗</a>` : '-')}
+                        : (r.view_url ? (GW_BRIDGE_STATE.installed && r.view_url.includes('gw.yonseidairy.com')
+                        ? `<button type="button" class="btn btn-sm btn-primary" onclick="openGwFromDeadlineRow('${esc(r.file_name)}', '${esc(r.view_url)}')">💻 결재 열람</button>`
+                        : `<a href="${esc(r.view_url)}" target="_blank" class="btn btn-sm">GW 조회 ↗</a>`) : '-')}
                     </td>
                   </tr>
                 `).join('')}
@@ -2700,14 +3027,21 @@ function openDocumentInViewer(docObj, opts = {}, triggerRender = true) {
     try { URL.revokeObjectURL(VIEWER_STATE.previewBlobUrl); } catch (_e) {}
     VIEWER_STATE.previewBlobUrl = '';
   }
+  const effMime = docObj.mimeType || docObj.mime_type || 'application/pdf';
   const pB64 = opts.previewBase64 || '';
   if (pB64) {
     const binS = atob(pB64);
     const u8 = new Uint8Array(binS.length);
     for (let b_i = 0; b_i < binS.length; b_i++) u8[b_i] = binS.charCodeAt(b_i);
-    VIEWER_STATE.previewBlobUrl = URL.createObjectURL(new Blob([u8], { type: 'application/pdf' }));
+    VIEWER_STATE.previewBlobUrl = URL.createObjectURL(new Blob([u8], { type: effMime }));
   }
 
+  if (!opts.keepGwDoc) {
+    VIEWER_STATE.isGwDoc = false;
+    VIEWER_STATE.gwDocData = null;
+    VIEWER_STATE.gwActiveTab = 'BODY';
+    VIEWER_STATE.gwPlainText = '';
+  }
   VIEWER_STATE.open = true;
   VIEWER_STATE.fileId = fid;
   VIEWER_STATE.previewBase64 = pB64;
@@ -2718,6 +3052,7 @@ function openDocumentInViewer(docObj, opts = {}, triggerRender = true) {
   VIEWER_STATE.mimeType = docObj.mimeType || docObj.mime_type || 'application/pdf';
   VIEWER_STATE.page = Number(opts.page || 1);
   VIEWER_STATE.highlightKw = opts.highlightKw !== undefined ? String(opts.highlightKw || '') : '';
+  VIEWER_STATE.autoFindKw = opts.autoFindKw ? String(opts.autoFindKw) : '';
   VIEWER_STATE.matchedPages = opts.matchedPages || [];
   VIEWER_STATE.useDriveIframe = isExcel;
 
@@ -2811,6 +3146,8 @@ function renderRightViewerShellHtml() {
         </div>
       </div>
 
+      ${(v.isGwDoc && v.gwDocData) ? renderGwViewerAttachmentBarHtml(v.gwDocData, v.gwActiveTab) : ''}
+
       ${hist.length > 1 ? `
         <div style="display:flex; align-items:center; gap:7px; background:#F8FAFC; padding:5px 9px; border-radius:7px; border:1px solid var(--border-soft); min-width:0;">
           <span style="font-size:11.8px; font-weight:800; color:var(--navy); white-space:nowrap; flex-shrink:0;">🕒 버전·연도 전환 (${hist.length}):</span>
@@ -2826,7 +3163,7 @@ function renderRightViewerShellHtml() {
       ` : ''}
     </div>
 
-    ${!isImg ? `
+    ${(v.isGwDoc && v.gwActiveTab === 'BODY') ? renderGwBodyToolbarHtml() : (!isImg ? `
       <div class="viewer-toolbar">
         <div style="display:flex; align-items:center; gap:5px;">
           <button class="btn btn-sm" onclick="changeViewerPage(-1)" ${v.useDriveIframe ? 'disabled' : ''}>◀</button>
@@ -2859,7 +3196,7 @@ function renderRightViewerShellHtml() {
           </button>
         </div>
       </div>
-    ` : ''}
+    ` : '')}
 
     ${(v.highlightKw && !v.useDriveIframe) ? `
       <div style="background:#ECFDF5; border-bottom:1px solid #A7F3D0; padding:4px 12px; font-size:11.8px; color:#065F46; font-weight:800; display:flex; justify-content:space-between; flex-wrap:wrap; flex-shrink:0;">
@@ -2893,10 +3230,17 @@ async function paintActiveDocumentInViewer() {
 
   const seq = ++VIEWER_STATE.renderSeq;
   const fid = VIEWER_STATE.fileId;
-  const streamUrl = `/api/doc/stream/${encodeURIComponent(fid)}?auth_token=${encodeURIComponent(AUTH_TOKEN)}`;
-  const isImg = /image/i.test(VIEWER_STATE.mimeType) || /\.(png|jpg|jpeg)$/i.test(VIEWER_STATE.fileName);
 
-  // 이미지 파일도 기본적으로 가로·세로 모두 화면 안에 한눈에 들어오도록 처리
+  // 다우오피스 전자결재 기안문 원문(결재선 + 본문 HTML) 우선 표시 모드
+  if (VIEWER_STATE.isGwDoc && VIEWER_STATE.gwActiveTab === 'BODY' && VIEWER_STATE.gwDocData) {
+    paintGwApprovalBodyInStage(stage, VIEWER_STATE.gwDocData);
+    return;
+  }
+
+  const streamUrl = VIEWER_STATE.previewBlobUrl || `/api/doc/stream/${encodeURIComponent(fid)}?auth_token=${encodeURIComponent(AUTH_TOKEN)}`;
+  const isImg = /image/i.test(VIEWER_STATE.mimeType) || /\.(png|jpg|jpeg|gif|webp)$/i.test(VIEWER_STATE.fileName);
+
+  // 이미지 파일(전자결재 첨부 이미지 포함) 가로·세로 화면 맞춤 표시
   if (isImg) {
     stage.style.padding = '12px';
     stage.innerHTML = `<img src="${streamUrl}" style="max-width:100%; max-height:100%; object-fit:contain; margin:auto; border-radius:6px; box-shadow:0 4px 16px rgba(0,0,0,0.22);" />`;
@@ -2935,6 +3279,24 @@ async function paintActiveDocumentInViewer() {
     if (seq !== VIEWER_STATE.renderSeq) return;
 
     VIEWER_STATE.totalPages = pdfDoc.numPages;
+    if (VIEWER_STATE.autoFindKw) {
+      const targetKw = cleanCompactStr(VIEWER_STATE.autoFindKw);
+      const rawFind = VIEWER_STATE.autoFindKw;
+      VIEWER_STATE.autoFindKw = '';
+      if (targetKw.length >= 2) {
+        const scanMax = Math.min(pdfDoc.numPages, 40);
+        for (let sp = 1; sp <= scanMax; sp++) {
+          const pgObj = await pdfDoc.getPage(sp);
+          const tc = await pgObj.getTextContent();
+          const joinedP = cleanCompactStr((tc.items || []).map(it => it.str || '').join(''));
+          if (joinedP.includes(targetKw)) {
+            VIEWER_STATE.page = sp;
+            if (!VIEWER_STATE.highlightKw) VIEWER_STATE.highlightKw = rawFind;
+            break;
+          }
+        }
+      }
+    }
     if (VIEWER_STATE.page > pdfDoc.numPages) VIEWER_STATE.page = 1;
     const lbl = document.getElementById('viewerPageLabel');
     if (lbl) lbl.textContent = `${VIEWER_STATE.page} / ${pdfDoc.numPages} 면`;
@@ -4620,6 +4982,571 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
       </div>
     ` : ''}
   `;
+}
+
+
+// ==============================================================================
+// 10. 다우오피스 전자결재(참조/열람문서함) 전용 확장프로그램 브릿지 & 결재원문·첨부 뷰어 엔진
+// ==============================================================================
+const _GW_BRIDGE_CALLBACKS = {};
+
+window.addEventListener('message', (ev) => {
+  if (ev.source !== window || !ev.data || typeof ev.data !== 'object') return;
+  const d = ev.data;
+  if (d.type === 'YHACCP_GW_BRIDGE_READY') {
+    if (!GW_BRIDGE_STATE.installed) {
+      GW_BRIDGE_STATE.installed = true;
+      pingGwExtensionBridge(false);
+    }
+    return;
+  }
+  if (d.type === 'YHACCP_GW_PONG') {
+    GW_BRIDGE_STATE.installed = true;
+    GW_BRIDGE_STATE.gwConnected = Boolean(d.gwConnected);
+    GW_BRIDGE_STATE.totalDocs = Number(d.totalDocs || 0);
+    GW_BRIDGE_STATE.statusMsg = d.gwConnected
+      ? `연결됨 (${GW_BRIDGE_STATE.totalDocs.toLocaleString()}건)`
+      : (d.statusMsg || '로그인 대기');
+    if (_GW_BRIDGE_CALLBACKS[d.reqId]) {
+      _GW_BRIDGE_CALLBACKS[d.reqId](d);
+      delete _GW_BRIDGE_CALLBACKS[d.reqId];
+    } else if (BOOT_DATA) {
+      renderMainShell();
+    }
+    return;
+  }
+  if (['YHACCP_GW_SEARCH_RES', 'YHACCP_GW_DOC_RES', 'YHACCP_GW_ATTACH_RES'].includes(d.type)) {
+    const cb = _GW_BRIDGE_CALLBACKS[d.reqId];
+    if (cb) {
+      delete _GW_BRIDGE_CALLBACKS[d.reqId];
+      cb(d);
+    }
+  }
+});
+
+function callGwBridge(reqType, payload = {}, timeoutMs = 24000) {
+  return new Promise((resolve, reject) => {
+    const reqId = `gw_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const tid = setTimeout(() => {
+      delete _GW_BRIDGE_CALLBACKS[reqId];
+      reject(new Error('전자결재 연동 확장프로그램 응답 시간이 초과되었습니다. 크롬 우측 상단 확장프로그램 상태를 확인해 주세요.'));
+    }, timeoutMs);
+
+    _GW_BRIDGE_CALLBACKS[reqId] = (res) => {
+      clearTimeout(tid);
+      resolve(res);
+    };
+    window.postMessage(Object.assign({ type: reqType, reqId: reqId }, payload), '*');
+  });
+}
+
+async function pingGwExtensionBridge(showFeedback = false) {
+  try {
+    const res = await callGwBridge('YHACCP_GW_PING', {}, 1500);
+    GW_BRIDGE_STATE.installed = true;
+    GW_BRIDGE_STATE.gwConnected = Boolean(res && res.gwConnected);
+    GW_BRIDGE_STATE.totalDocs = Number((res && res.totalDocs) || 0);
+    if (BOOT_DATA) renderMainShell();
+    if (showFeedback) {
+      if (GW_BRIDGE_STATE.gwConnected) {
+        showToast(`🟢 다우오피스 전자결재 연동 정상 (열람문서 ${GW_BRIDGE_STATE.totalDocs.toLocaleString()}건)`);
+      } else {
+        showToast('🟠 확장프로그램이 감지되었습니다. 다우오피스 로그인 또는 팝업 계정 설정을 확인해 주세요.');
+      }
+    }
+    return true;
+  } catch (_e) {
+    if (showFeedback) {
+      alert('HACCP 전자결재 실시간 연동 확장프로그램(v1.2.0)이 아직 감지되지 않았습니다.\n\n1) 크롬 주소창에 chrome://extensions 입력\n2) 우측 상단 [개발자 모드] 켜기\n3) 압축 해제한 [HACCP_전자결재연동기_v1.2.0] 폴더 로드 후 본 페이지를 새로고침(F5) 해주세요.');
+    }
+    return false;
+  }
+}
+
+setTimeout(() => { pingGwExtensionBridge(false); }, 350);
+
+function renderGwBridgeStatusBadgeHtml() {
+  if (GW_BRIDGE_STATE.installed && GW_BRIDGE_STATE.gwConnected) {
+    return `<button type="button" class="btn btn-ghost-light" style="border-color:#6EE7B7; color:#A7F3D0;"
+      onclick="pingGwExtensionBridge(true)" title="다우오피스 참조/열람문서함 실시간 연동 활성 중">🟢 GW 전자결재 연동</button>`;
+  }
+  if (GW_BRIDGE_STATE.installed) {
+    return `<button type="button" class="btn btn-ghost-light" style="border-color:#FCD34D; color:#FDE68A;"
+      onclick="pingGwExtensionBridge(true)" title="확장프로그램 설치됨 — 클릭하여 다우오피스 세션 재확인">🟠 GW 로그인대기</button>`;
+  }
+  return `<button type="button" class="btn btn-ghost-light"
+    onclick="pingGwExtensionBridge(true)" title="클릭하여 전자결재 실시간 연동 확장프로그램 상태 확인">⚪ GW 새창모드</button>`;
+}
+
+function filterSidebarGwButtons(val) {
+  const raw = String(val || '').trim();
+  const variants = raw ? expandInstantTokenVariants(raw) : [];
+  const aliasesMap = getGwAliasesMap();
+  const listEl = document.getElementById('sidebarGwFormsScroll');
+  if (!listEl) return;
+  Array.from(listEl.querySelectorAll('button.qa-btn')).forEach(btn => {
+    if (!variants.length) {
+      btn.style.display = '';
+      return;
+    }
+    const rawForm = String(btn.getAttribute('data-gwform') || '');
+    const subAls = aliasesMap[rawForm] || [];
+    const blob = cleanCompactStr(`${rawForm} ${subAls.join(' ')}`);
+    const hit = variants.some(v => blob.includes(v));
+    btn.style.display = hit ? '' : 'none';
+  });
+}
+
+function renderSidebarGwLiveGroupHtml() {
+  const gwForms = (BOOT_DATA && BOOT_DATA.gw_doc_list) || [];
+  if (!gwForms.length) return '';
+  const titleRoutedSet = new Set(['방역', '위생교육', '모의회수']);
+  return `
+    <details class="qa-group">
+      <summary>💻 전자결재 성적서 · 일보 (${gwForms.length}종)</summary>
+      <div class="qa-btn-list">
+        <div style="display:flex; gap:4px; margin-bottom:4px;">
+          <input type="text" id="inpSidebarGwKw" class="form-input" style="padding:5px 8px; font-size:12px;"
+            placeholder="양식 필터 또는 자유 검색..."
+            oninput="filterSidebarGwButtons(this.value)"
+            onkeydown="if(event.key==='Enter'){ event.preventDefault(); openGwApprovalSearch(this.value); }" />
+          <button type="button" class="btn btn-sm btn-primary"
+            onclick="openGwApprovalSearch(document.getElementById('inpSidebarGwKw').value)">조회</button>
+        </div>
+        <div id="sidebarGwFormsScroll" style="max-height:300px; overflow-y:auto; display:flex; flex-direction:column; gap:4px; padding-right:2px;">
+          ${gwForms.map(fn => {
+            const isAct = AUDIT_STATE.gwSearchRes && AUDIT_STATE.gwQuery === fn;
+            const isTitleTopic = titleRoutedSet.has(fn);
+            return `
+              <button type="button" class="qa-btn ${isAct ? 'active' : ''}" data-gwform="${esc(fn)}"
+                onclick="openGwApprovalSearch('${esc(fn)}')">
+                ${isTitleTopic ? '🔎 [제목조회] ' : '💻 '}${esc(fn)}
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    </details>
+  `;
+}
+
+function runGwSearchFromInstant() {
+  const q = (AUDIT_STATE.instantQuery || '').trim();
+  if (!q) return;
+  AUDIT_STATE.instantQuery = '';
+  openGwApprovalSearch(q);
+}
+
+function openGwFromDeadlineRow(fileNameLabel, fallbackUrl) {
+  const kw = String(fileNameLabel || '').replace(/^\[그룹웨어 전자결재\]\s*/, '').trim();
+  if (ACTIVE_TAB !== 'audit') ACTIVE_TAB = 'audit';
+  openGwApprovalSearch(kw, fallbackUrl);
+}
+
+function computeDateRangeForDuration(durKey) {
+  if (!durKey || durKey === 'all') return { duration: 'all', fromDate: '', toDate: '' };
+  const now = new Date();
+  const toIso = now.toISOString().slice(0, 10);
+  const from = new Date(now);
+  if (durKey === '1m') from.setMonth(from.getMonth() - 1);
+  else if (durKey === '3m') from.setMonth(from.getMonth() - 3);
+  else if (durKey === '1y') from.setFullYear(from.getFullYear() - 1);
+  const fromIso = from.toISOString().slice(0, 10);
+  return { duration: 'custom', fromDate: fromIso, toDate: toIso };
+}
+
+async function openGwApprovalSearch(keyword, fallbackUrl = '') {
+  const kwTrim = String(keyword || '').trim();
+  const fbUrl = fallbackUrl || `https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=${encodeURIComponent(kwTrim)}`;
+
+  if (!GW_BRIDGE_STATE.installed) {
+    const alive = await pingGwExtensionBridge(false);
+    if (!alive) {
+      window.open(fbUrl, '_blank', 'noopener');
+      return;
+    }
+  }
+
+  AUDIT_STATE.activeBtnId = '';
+  AUDIT_STATE.searchRes = null;
+  AUDIT_STATE.briefingText = '';
+  AUDIT_STATE.gwQuery = kwTrim;
+  AUDIT_STATE.gwSubFilter = '';
+  AUDIT_STATE.gwChosenForm = 'ALL';
+
+  const rng = computeDateRangeForDuration(AUDIT_STATE.gwDuration);
+  openProgress(`💻 다우오피스 참조/열람문서함에서 ‘${kwTrim || '최근 문서'}’ 결재내역 조회 중...`, 45, '결재양식 및 제목 동시 탐색');
+  try {
+    const res = await callGwBridge('YHACCP_GW_SEARCH_REQ', {
+      keyword: kwTrim,
+      searchMode: AUDIT_STATE.gwSearchMode || 'auto',
+      duration: rng.duration,
+      fromDate: rng.fromDate,
+      toDate: rng.toDate,
+      page: 0,
+      offset: 40
+    });
+    closeProgress();
+    if (!res || !res.ok) {
+      alert('전자결재 목록 조회 안내:\n' + ((res && res.error) || '조회 실패'));
+      return;
+    }
+    GW_BRIDGE_STATE.gwConnected = true;
+    AUDIT_STATE.gwSearchRes = res;
+
+    // 조회 결과 최상위 최신 결재문서 1건을 자동으로 우측 뷰어에 [결재 기안문 원문] 우선 모드로 즉시 표시
+    if (res.items && res.items.length > 0) {
+      await openGwApprovalDocInRightViewer(res.items[0].id, false);
+    }
+    renderMainShell();
+  } catch (e) {
+    closeProgress();
+    if (confirm(`${e.message}\n\n다우오피스 새 탭에서 직접 여시겠습니까?`)) {
+      window.open(fbUrl, '_blank', 'noopener');
+    }
+  }
+}
+
+function renderGwApprovalCenterHtml() {
+  const gr = AUDIT_STATE.gwSearchRes || { keyword: '', total: 0, items: [], formCounts: {} };
+  const allItems = gr.items || [];
+  const formKeys = Object.keys(gr.formCounts || {});
+  const curForm = AUDIT_STATE.gwChosenForm || 'ALL';
+  const subQ = (AUDIT_STATE.gwSubFilter || '').trim().toLowerCase();
+
+  let rows = curForm === 'ALL' ? allItems : allItems.filter(x => x.formName === curForm);
+  if (subQ) {
+    rows = rows.filter(x =>
+      `${x.title} ${x.formName} ${x.drafterName} ${x.drafterDeptName} ${x.docNum} ${x.draftedAt}`.toLowerCase().includes(subQ)
+    );
+  }
+
+  return `
+    <div class="card">
+      <div class="card-hdr">
+        <div>
+          <div class="card-title">
+            💻 전자결재 실시간 승인 증빙 — ‘${esc(gr.keyword || '전체')}’
+            <span style="color:var(--mid);">(${rows.length}건)</span>
+          </div>
+          <div style="font-size:11.8px; color:var(--muted); margin-top:2px;">
+            문서를 선택하면 우측에 <b>결재 기안문(결재선·본문)</b>이 먼저 열리며, 우측 상단 첨부파일 버튼으로 성적서 PDF를 바로 전환해 볼 수 있습니다.
+          </div>
+        </div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          ${VIEWER_STATE.isGwDoc ? `<button type="button" class="btn btn-sm btn-ok" onclick="requestAiDocBriefing()">🤖 열람 결재문서 AI 심사 브리핑</button>` : ''}
+          <a href="https://gw.yonseidairy.com/app/approval/doclist/viewer/all?keyword=${encodeURIComponent(gr.keyword || '')}"
+            target="_blank" rel="noopener" class="btn btn-sm">↗ 다우오피스 원문함</a>
+        </div>
+      </div>
+
+      <!-- 검색 조건 및 결과 내 즉시 필터 바 -->
+      <div style="display:grid; grid-template-columns: 1.5fr 0.9fr 0.9fr auto; gap:7px; margin-bottom:9px; background:#F8FAFC; padding:9px 10px; border-radius:9px; border:1px solid var(--border-soft);">
+        <input type="text" id="inpGwCenterKw" class="form-input" value="${esc(AUDIT_STATE.gwQuery)}"
+          placeholder="전자결재 양식명 또는 제목 검색어..."
+          onkeydown="if(event.key==='Enter'){ event.preventDefault(); openGwApprovalSearch(this.value); }" />
+        <select class="form-select" onchange="AUDIT_STATE.gwSearchMode=this.value; openGwApprovalSearch(document.getElementById('inpGwCenterKw').value);">
+          <option value="auto" ${AUDIT_STATE.gwSearchMode === 'auto' ? 'selected' : ''}>양식+제목 통합</option>
+          <option value="title" ${AUDIT_STATE.gwSearchMode === 'title' ? 'selected' : ''}>결재 제목만</option>
+          <option value="formName" ${AUDIT_STATE.gwSearchMode === 'formName' ? 'selected' : ''}>결재 양식명만</option>
+        </select>
+        <select class="form-select" onchange="AUDIT_STATE.gwDuration=this.value; openGwApprovalSearch(document.getElementById('inpGwCenterKw').value);">
+          <option value="all" ${AUDIT_STATE.gwDuration === 'all' ? 'selected' : ''}>전체 기간</option>
+          <option value="1m" ${AUDIT_STATE.gwDuration === '1m' ? 'selected' : ''}>최근 1개월</option>
+          <option value="3m" ${AUDIT_STATE.gwDuration === '3m' ? 'selected' : ''}>최근 3개월</option>
+          <option value="1y" ${AUDIT_STATE.gwDuration === '1y' ? 'selected' : ''}>최근 1년</option>
+        </select>
+        <button type="button" class="btn btn-primary btn-sm"
+          onclick="openGwApprovalSearch(document.getElementById('inpGwCenterKw').value)">🔍 재조회</button>
+      </div>
+
+      <div style="margin-bottom:10px;">
+        <input type="text" class="form-input" value="${esc(AUDIT_STATE.gwSubFilter)}"
+          placeholder="⚡ 현재 목록 내 품목·일자·기안자 즉시 필터 (예: 가공유, 두유, 26.11, 장영진...)"
+          oninput="AUDIT_STATE.gwSubFilter=this.value; renderMainShell();" />
+      </div>
+
+      ${formKeys.length > 1 ? `
+        <div class="subtab-bar">
+          <button type="button" class="subtab-pill ${curForm === 'ALL' ? 'active' : ''}"
+            onclick="AUDIT_STATE.gwChosenForm='ALL'; renderMainShell();">전체 양식 (${allItems.length})</button>
+          ${formKeys.map(fk => `
+            <button type="button" class="subtab-pill ${curForm === fk ? 'active' : ''}"
+              onclick="AUDIT_STATE.gwChosenForm='${esc(fk)}'; renderMainShell();">
+              📋 ${esc(fk)} (${gr.formCounts[fk]})
+            </button>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${AUDIT_STATE.briefingText ? `
+        <div style="margin-bottom:11px; padding:12px 14px; background:#ECFDF5; border:1px solid #6EE7B7; border-radius:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <strong style="color:#065F46;">📋 AI 심사원 대응 요약 브리핑</strong>
+            <button class="btn btn-sm" onclick="AUDIT_STATE.briefingText=''; renderMainShell();">닫기</button>
+          </div>
+          <div class="md-body" style="font-size:13px;">${renderMarkdownSafe(AUDIT_STATE.briefingText)}</div>
+        </div>
+      ` : ''}
+
+      ${rows.length === 0
+        ? `<div style="padding:28px; text-align:center; color:var(--muted); font-weight:700;">조건에 일치하는 완료 결재문서가 없습니다. 검색어를 짧게(예: 교정, 자가품질, 일보) 입력해 보세요.</div>`
+        : rows.map((d, idx) => {
+            const isCurr = VIEWER_STATE.open && VIEWER_STATE.isGwDoc && VIEWER_STATE.gwDocData && String(VIEWER_STATE.gwDocData.id) === String(d.id);
+            const draftDate = String(d.draftedAt || '').slice(0, 10);
+            const attBadge = d.attachCount > 0
+              ? `<span class="badge b-info" title="결재 열람 후 우측 상단에서 첨부 성적서 클릭 열람">📎 첨부 ${d.attachCount}건</span>`
+              : '';
+            return `
+              <div class="doc-row ${isCurr ? 'viewing' : ''}">
+                <div style="flex:1; min-width:0;">
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <span class="badge b-ok">${esc(d.docStatusName || '완료')}</span>
+                    <span class="badge b-gray">${esc(d.formName)}</span>
+                    <strong style="font-size:13.5px; color:var(--navy); word-break:break-all;">
+                      ${idx + 1}. ${highlightKeywordInSnippet(d.title, gr.keyword)}
+                    </strong>
+                    ${attBadge}
+                  </div>
+                  <div style="font-size:11.7px; color:var(--muted); margin-top:3px;">
+                    기안일: <b>${esc(draftDate)}</b> &nbsp;|&nbsp;
+                    기안: ${esc(d.drafterDeptName)} ${esc(d.drafterName)} ${esc(d.drafterPositionName)} &nbsp;|&nbsp;
+                    최종결재: ${esc(d.finalActivityUsers || '-')} &nbsp;|&nbsp;
+                    문서번호: ${esc(d.docNum || '-')}
+                  </div>
+                </div>
+                <div style="display:flex; gap:5px; flex-shrink:0;">
+                  <button type="button" class="btn btn-sm ${isCurr ? 'btn-primary' : ''}"
+                    onclick="openGwApprovalDocInRightViewer('${esc(d.id)}', true)">
+                    ${isCurr ? '✓ 열람 중' : '📄 결재 열람'}
+                  </button>
+                  <a href="${esc(d.gwWebUrl)}" target="_blank" rel="noopener" class="btn btn-sm" title="다우오피스 새 창">↗</a>
+                </div>
+              </div>
+            `;
+          }).join('')}
+    </div>
+  `;
+}
+
+function extractPlainTextFromHtml(htmlStr) {
+  const tmp = document.createElement('div');
+  tmp.innerHTML = String(htmlStr || '');
+  return (tmp.innerText || tmp.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+async function openGwApprovalDocInRightViewer(docId, triggerRender = true) {
+  if (!docId) return;
+  let docObj = GW_BRIDGE_STATE.docCache[docId];
+  if (!docObj) {
+    openProgress('📄 전자결재 기안문(결재선 · 본문) 및 첨부 목록 불러오는 중...', 55);
+    try {
+      const res = await callGwBridge('YHACCP_GW_DOC_REQ', { docId: String(docId) });
+      closeProgress();
+      if (!res || !res.ok || !res.doc) {
+        alert('결재문서 상세 조회 실패: ' + ((res && res.error) || '데이터 없음'));
+        return;
+      }
+      docObj = res.doc;
+      GW_BRIDGE_STATE.docCache[docId] = docObj;
+    } catch (e) {
+      closeProgress();
+      alert('결재문서 상세 조회 오류: ' + e.message);
+      return;
+    }
+  }
+
+  if (VIEWER_STATE.previewBlobUrl) {
+    try { URL.revokeObjectURL(VIEWER_STATE.previewBlobUrl); } catch (_e) {}
+    VIEWER_STATE.previewBlobUrl = '';
+  }
+
+  // 핵심 원칙: 무작정 첨부파일을 먼저 열지 않고, 반드시 결재 기안문 원문(BODY)을 먼저 표시!
+  VIEWER_STATE.open = true;
+  VIEWER_STATE.isGwDoc = true;
+  VIEWER_STATE.gwDocData = docObj;
+  VIEWER_STATE.gwActiveTab = 'BODY';
+  VIEWER_STATE.fileId = `GW_DOC_${docObj.id}`;
+  VIEWER_STATE.previewBase64 = '';
+  VIEWER_STATE.fileName = `[전자결재] ${docObj.title}`;
+  VIEWER_STATE.folderPath = `${docObj.formName} · ${docObj.docNum}`;
+  VIEWER_STATE.reason = `${docObj.drafterDeptName} ${docObj.drafterName} 기안 (${String(docObj.draftedAt || '').slice(0, 10)}) · 첨부 ${docObj.attachCount}건`;
+  VIEWER_STATE.viewUrl = docObj.gwWebUrl;
+  VIEWER_STATE.mimeType = 'text/html';
+  VIEWER_STATE.historyVersions = [];
+  VIEWER_STATE.highlightKw = '';
+  VIEWER_STATE.useDriveIframe = false;
+  VIEWER_STATE.gwPlainText =
+    `문서번호: ${docObj.docNum}\n결재양식: ${docObj.formName}\n제목: ${docObj.title}\n` +
+    `기안자: ${docObj.drafterDeptName} ${docObj.drafterName} (${docObj.draftedAt})\n` +
+    `첨부파일: ${(docObj.attaches || []).map(a => a.name).join(', ') || '없음'}\n\n` +
+    extractPlainTextFromHtml(docObj.bodyHtml);
+
+  if (window.innerWidth < 1260 && ACTIVE_TAB === 'audit') {
+    AUDIT_STATE.sidebarCollapsed = true;
+  }
+
+  if (triggerRender) renderMainShell();
+}
+
+function renderGwViewerAttachmentBarHtml(gwDoc, activeTab) {
+  const attaches = gwDoc.attaches || [];
+  return `
+    <div class="gw-attach-bar">
+      <button type="button" class="gw-attach-pill ${activeTab === 'BODY' ? 'active' : ''}"
+        onclick="switchGwViewerTab('BODY')">
+        📝 결재 기안문 원문 (결재선·본문)
+      </button>
+      ${attaches.length === 0
+        ? `<span style="font-size:11.3px; color:#64748B; font-weight:700; margin-left:4px;">(첨부파일 없음)</span>`
+        : attaches.map((att, idx) => `
+            <button type="button" class="gw-attach-pill ${String(activeTab) === String(att.id) ? 'active' : ''}"
+              onclick="switchGwViewerTab('${esc(att.id)}')" title="${esc(att.name)} (${fmtSize(att.size)})">
+              📎 첨부 ${idx + 1}: ${esc(att.name)} <span style="opacity:0.78; font-weight:600;">(${fmtSize(att.size)})</span>
+            </button>
+          `).join('')}
+    </div>
+  `;
+}
+
+function renderGwBodyToolbarHtml() {
+  const m = VIEWER_STATE.gwBodyScaleMode || 'fit-width';
+  return `
+    <div class="viewer-toolbar">
+      <div style="display:flex; align-items:center; gap:7px;">
+        <span class="badge b-ok">✓ 전자결재 승인본</span>
+        <span style="font-weight:700; font-size:11.8px; color:#CBD5E1;">
+          ${esc((VIEWER_STATE.gwDocData && VIEWER_STATE.gwDocData.docNum) || '')}
+        </span>
+      </div>
+      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm ${m === 'fit-width' ? 'btn-ok' : 'btn-ghost-light'}"
+          onclick="VIEWER_STATE.gwBodyScaleMode='fit-width'; paintActiveDocumentInViewer();">↔ 화면 폭 맞춤</button>
+        <button type="button" class="btn btn-sm ${m === '1.0' ? 'btn-ok' : 'btn-ghost-light'}"
+          onclick="VIEWER_STATE.gwBodyScaleMode='1.0'; paintActiveDocumentInViewer();">100% 원본</button>
+        <button type="button" class="btn btn-sm btn-ghost-light" onclick="printCurrentGwApprovalBody()">🖨️ 인쇄 / PDF 저장</button>
+      </div>
+    </div>
+  `;
+}
+
+function paintGwApprovalBodyInStage(stage, gwDoc) {
+  stage.style.padding = '0';
+  const availW = Math.max(320, stage.clientWidth - 28);
+  const paperW = 840;
+  let scale = 1.0;
+  if ((VIEWER_STATE.gwBodyScaleMode || 'fit-width') === 'fit-width') {
+    scale = Math.min(1.08, availW / paperW);
+  }
+
+  stage.innerHTML = `
+    <div class="gw-paper-outer" id="gwPaperOuter">
+      <div class="gw-paper-sheet" id="gwPaperSheet" style="transform: scale(${scale.toFixed(3)});">
+        <div class="gw-paper-meta-strip">
+          <span><b>문서번호:</b> ${esc(gwDoc.docNum || '-')} &nbsp;|&nbsp; <b>양식:</b> ${esc(gwDoc.formName)}</span>
+          <span><b>기안:</b> ${esc(gwDoc.drafterDeptName)} ${esc(gwDoc.drafterName)} (${esc(String(gwDoc.draftedAt || '').slice(0, 16).replace('T', ' '))})</span>
+        </div>
+        <div class="gw-doc-body">${gwDoc.bodyHtml || '<div style="padding:30px; color:#64748B;">본문 내용이 없습니다.</div>'}</div>
+      </div>
+    </div>
+  `;
+
+  requestAnimationFrame(() => {
+    const sheetEl = document.getElementById('gwPaperSheet');
+    if (sheetEl && scale < 1.0) {
+      const naturalH = sheetEl.offsetHeight;
+      sheetEl.style.marginBottom = `-${Math.round(naturalH * (1 - scale))}px`;
+    }
+  });
+}
+
+function printCurrentGwApprovalBody() {
+  const gwDoc = VIEWER_STATE.gwDocData;
+  if (!gwDoc) return;
+  const w = window.open('', '_blank', 'width=900,height=950');
+  if (!w) return alert('팝업 차단을 해제한 뒤 다시 눌러주세요.');
+  const styles = Array.from(document.querySelectorAll('style')).map(s => s.innerHTML).join('\n');
+  w.document.write(`<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><title>${esc(gwDoc.title)}</title><style>${styles} body{background:#fff;padding:16px;} .gw-paper-sheet{box-shadow:none;width:100%;padding:0;}</style></head><body><div class="gw-paper-sheet"><div class="gw-doc-body">${gwDoc.bodyHtml}</div></div><script>window.onload=function(){setTimeout(function(){window.print();},250);};<\/script></body></html>`);
+  w.document.close();
+}
+
+async function switchGwViewerTab(tabKey) {
+  const gwDoc = VIEWER_STATE.gwDocData;
+  if (!gwDoc) return;
+
+  if (tabKey === 'BODY') {
+    VIEWER_STATE.gwActiveTab = 'BODY';
+    VIEWER_STATE.fileId = `GW_DOC_${gwDoc.id}`;
+    VIEWER_STATE.fileName = `[전자결재] ${gwDoc.title}`;
+    VIEWER_STATE.mimeType = 'text/html';
+    VIEWER_STATE.viewUrl = gwDoc.gwWebUrl;
+    VIEWER_STATE.previewBase64 = '';
+    renderMainShell();
+    return;
+  }
+
+  const att = (gwDoc.attaches || []).find(a => String(a.id) === String(tabKey));
+  if (!att) return;
+
+  const cacheKey = `${gwDoc.id}_${att.id}`;
+  let attData = GW_BRIDGE_STATE.attachCache[cacheKey];
+  if (!attData) {
+    openProgress(`📎 첨부파일 ‘${att.name}’ 실시간 불러오는 중...`, 55, fmtSize(att.size));
+    try {
+      const res = await callGwBridge('YHACCP_GW_ATTACH_REQ', {
+        docId: String(gwDoc.id),
+        attachId: String(att.id),
+        fileName: att.name
+      }, 36000);
+      closeProgress();
+      if (!res || !res.ok || !res.base64Data) {
+        alert('첨부파일 열람 실패: ' + ((res && res.error) || '데이터 없음'));
+        return;
+      }
+      attData = res;
+      GW_BRIDGE_STATE.attachCache[cacheKey] = attData;
+    } catch (e) {
+      closeProgress();
+      alert('첨부파일 다운로드 오류: ' + e.message);
+      return;
+    }
+  }
+
+  const fnLow = String(att.name || '').toLowerCase();
+  const isPdf = fnLow.endsWith('.pdf') || attData.mimeType === 'application/pdf';
+  const isImg = /\.(png|jpg|jpeg|gif|webp)$/i.test(fnLow) || /^image\//i.test(attData.mimeType);
+
+  const binS = atob(attData.base64Data);
+  const u8 = new Uint8Array(binS.length);
+  for (let i = 0; i < binS.length; i++) u8[i] = binS.charCodeAt(i);
+  const blobObj = new Blob([u8], { type: attData.mimeType || 'application/octet-stream' });
+
+  if (!isPdf && !isImg) {
+    // 엑셀·한글 등 비PDF/이미지 첨부파일은 즉시 PC 다운로드 제공
+    const dlUrl = URL.createObjectURL(blobObj);
+    const a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = att.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(dlUrl), 3000);
+    showToast(`💾 첨부파일(${att.name})을 다운로드했습니다.`);
+    return;
+  }
+
+  VIEWER_STATE.gwActiveTab = String(att.id);
+  VIEWER_STATE.zoomMode = 'fit-page';
+  VIEWER_STATE.continuous = false;
+  openDocumentInViewer({
+    id: `GW_ATT_${cacheKey}`,
+    name: `[결재첨부] ${att.name}`,
+    folder_path: `${gwDoc.formName} (${gwDoc.docNum})`,
+    mimeType: isPdf ? 'application/pdf' : attData.mimeType
+  }, {
+    page: 1,
+    previewBase64: attData.base64Data,
+    keepGwDoc: true,
+    reason: `원문 결재: ${gwDoc.title} · 상단 버튼으로 결재 기안문과 즉시 전환 가능`
+  }, true);
 }
 
 </script>
