@@ -48,6 +48,7 @@ try:
     from reportlab.lib.pagesizes import A4 as RL_A4
     from reportlab.pdfbase import pdfmetrics as rl_pdfmetrics
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont as RLUnicodeCIDFont
+    from reportlab.pdfbase.ttfonts import TTFont as RLTTFont
     from reportlab.pdfgen import canvas as rl_canvas
     rl_pdfmetrics.registerFont(RLUnicodeCIDFont("HYGothic-Medium"))
     REPORTLAB_INSTALLED = True
@@ -55,8 +56,105 @@ except ImportError:
     RL_A4 = (595.27, 841.89)
     rl_pdfmetrics = None
     RLUnicodeCIDFont = None
+    RLTTFont = None
     rl_canvas = None
     REPORTLAB_INSTALLED = False
+
+_EMBEDDED_KR_FONT_READY = False
+_FONT_INIT_LOCK = threading.Lock()
+
+
+def ensure_embedded_korean_pdf_font() -> str:
+    """PDF.js 한쪽 맞춤·형광펜 뷰어에서도 글자 빈칸이 발생하지 않도록 완성형 한글 TrueType(.ttf) 글꼴을 PDF에 직접 임베딩"""
+    global _EMBEDDED_KR_FONT_READY
+    if not REPORTLAB_INSTALLED or rl_pdfmetrics is None or RLTTFont is None:
+        return "HYGothic-Medium"
+    if _EMBEDDED_KR_FONT_READY:
+        return "YonseiNanumKR"
+
+    with _FONT_INIT_LOCK:
+        if _EMBEDDED_KR_FONT_READY:
+            return "YonseiNanumKR"
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        local_candidates = [
+            os.path.join(base_dir, "fonts", "NanumGothic.ttf"),
+            os.path.join(os.path.dirname(base_dir), "public", "fonts", "NanumGothic.ttf"),
+            "/tmp/YonseiNanumGothic.ttf",
+        ]
+        ttf_path = next((p for p in local_candidates if os.path.isfile(p) and os.path.getsize(p) > 500_000), "")
+
+        if not ttf_path:
+            font_urls = [
+                "https://github.com/google/fonts/raw/main/ofl/nanumgothic/NanumGothic-Regular.ttf",
+                "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/nanumgothic/NanumGothic-Regular.ttf",
+            ]
+            for f_url in font_urls:
+                try:
+                    resp_f = requests.get(f_url, timeout=12)
+                    if resp_f.status_code == 200 and len(resp_f.content) > 500_000 and resp_f.content[:4] == b"\x00\x01\x00\x00":
+                        ttf_path = "/tmp/YonseiNanumGothic.ttf"
+                        with open(ttf_path, "wb") as wf:
+                            wf.write(resp_f.content)
+                        break
+                except Exception:
+                    continue
+
+        if not ttf_path and os.path.isfile("/usr/share/fonts/NotoSansCJK-Regular.ttc"):
+            try:
+                from fontTools.ttLib import TTFont as _FTTTFont, newTable as _ftNewTable
+                from fontTools import subset as _ftSubset
+                from fontTools.pens.cu2quPen import Cu2QuPen as _Cu2QuPen
+                from fontTools.pens.ttGlyphPen import TTGlyphPen as _TTGlyphPen
+
+                _ft = _FTTTFont("/usr/share/fonts/NotoSansCJK-Regular.ttc", fontNumber=1)
+                _unis = (
+                    list(range(0x0020, 0x007F)) + list(range(0x00A0, 0x0100)) +
+                    list(range(0x0390, 0x03CA)) + list(range(0x2000, 0x2670)) +
+                    list(range(0x3000, 0x3400)) + list(range(0xAC00, 0xD7A4)) +
+                    list(range(0xFF01, 0xFF60))
+                )
+                _sub = _ftSubset.Subsetter(options=_ftSubset.Options(desubroutinize=True))
+                _sub.populate(unicodes=_unis)
+                _sub.subset(_ft)
+                _gorder = _ft.getGlyphOrder()
+                _gset = _ft.getGlyphSet()
+                _glyf = _ftNewTable("glyf")
+                _glyf.glyphs = {}
+                _glyf.glyphOrder = _gorder
+                for _gn in _gorder:
+                    _tp = _TTGlyphPen(None)
+                    _gset[_gn].draw(_Cu2QuPen(_tp, max_err=1.5, reverse_direction=True))
+                    _glyf.glyphs[_gn] = _tp.glyph()
+                del _ft["CFF "]
+                if "VORG" in _ft:
+                    del _ft["VORG"]
+                _ft.sfntVersion = "\x00\x01\x00\x00"
+                _ft["loca"] = _ftNewTable("loca")
+                _ft["glyf"] = _glyf
+                _maxp = _ftNewTable("maxp")
+                _maxp.tableVersion = 0x00010000
+                _maxp.maxZones = 1
+                _maxp.maxTwilightPoints = _maxp.maxStorage = _maxp.maxFunctionDefs = 0
+                _maxp.maxInstructionDefs = _maxp.maxStackElements = _maxp.maxSizeOfInstructions = 0
+                _maxp.maxComponentElements = _maxp.maxComponentDepth = 0
+                _ft["maxp"] = _maxp
+                _ft["post"].formatType = 3.0
+                _ft["cmap"].tables = [t for t in _ft["cmap"].tables if t.platformID == 3 and t.platEncID == 1 and t.format == 4]
+                ttf_path = "/tmp/YonseiNanumGothic.ttf"
+                _ft.save(ttf_path)
+            except Exception:
+                ttf_path = ""
+
+        if ttf_path:
+            try:
+                rl_pdfmetrics.registerFont(RLTTFont("YonseiNanumKR", ttf_path))
+                _EMBEDDED_KR_FONT_READY = True
+                return "YonseiNanumKR"
+            except Exception:
+                pass
+
+    return "HYGothic-Medium"
 
 try:
     from api.audit_config import (
@@ -2263,6 +2361,36 @@ def search_pages_in_index_entry(pages: List[str], keyword: str) -> Tuple[List[in
     return matched_pages, " / ".join(snippets)
 
 
+ALERT_TARGET_EMAIL = "rhkrwjdgur@yonseidairy.com"
+
+
+def classify_deadline_major_group(code: str) -> str:
+    """법정 기한 대시보드 4대 대분류: cert(인증서) / edu(교육·보건증) / insp(정기검사·사후관리) / lic(인허가·시설)"""
+    c = str(code or "").strip()
+    if c.startswith(("HACCP_", "FDA_")) or c in ("CHINA_HACCP", "FSSC22000", "K-MILK", "무항생제", "유기가공식품"):
+        return "cert"
+    if c.startswith(("법정위생교육_", "HACCP정기교육", "HACCP팀장", "보건증_")):
+        return "edu"
+    if c.startswith(("수질검사_", "방충방서_")) or c in ("저수조청소", "책임보험", "모의회수"):
+        return "insp"
+    return "lic"
+
+
+def classify_exclusive_deadline_bucket(status_code: str, d_num: int) -> str:
+    """30일(0~30) / 31~90일 / 91~180일 구간이 절대 중복 집계되지 않도록 상호 배타적 버킷 부여"""
+    if status_code in ("EXPIRED", "MISSING", "CHECK"):
+        return "expired_missing"
+    if status_code == "PERMANENT":
+        return "permanent"
+    if 0 <= d_num <= 30:
+        return "within_30"
+    if 31 <= d_num <= 90:
+        return "within_90"
+    if 91 <= d_num <= 180:
+        return "within_180"
+    return "valid_over_180"
+
+
 def build_legal_deadline_dashboard() -> Dict[str, Any]:
     all_files, _, _ = load_entire_drive_workspace(force=False)
     today = now_kst().date()
@@ -2345,17 +2473,56 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
             exp_dt = add_months_minus_one_day(datetime.date(dt_t[0], dt_t[1], dt_t[2]), int(cyc_m))
 
         if exp_dt is None:
-            return iss_clean, "확인 필요", "-", "CHECK", "⚠️ 일자 확인 필요", 0
+            return iss_clean, "확인 필요", "-", "CHECK", "⚠️ 일자 확인 필요", -50000
 
         d_day = (exp_dt - today).days
         if d_day < 0:
-            return iss_clean, exp_dt.strftime("%Y-%m-%d"), str(d_day), "EXPIRED", "🚨 기한 경과 (갱신 요망)", d_day
+            return iss_clean, exp_dt.strftime("%Y-%m-%d"), f"D+{abs(d_day)}", "EXPIRED", "🚨 기한 경과 (갱신 요망)", d_day
         if d_day <= 30:
-            return iss_clean, exp_dt.strftime("%Y-%m-%d"), str(d_day), "SOON_30", "⚠️ 만료 임박 (30일 이내)", d_day
-        return iss_clean, exp_dt.strftime("%Y-%m-%d"), str(d_day), "VALID", "🟢 적격 (유효)", d_day
+            return iss_clean, exp_dt.strftime("%Y-%m-%d"), f"D-{d_day}", "SOON_30", "🔴 30일 이내 임박", d_day
+        if d_day <= 90:
+            return iss_clean, exp_dt.strftime("%Y-%m-%d"), f"D-{d_day}", "SOON_90", "🟠 31~90일 도래", d_day
+        if d_day <= 180:
+            return iss_clean, exp_dt.strftime("%Y-%m-%d"), f"D-{d_day}", "SOON_180", "🟡 91~180일 도래", d_day
+        return iss_clean, exp_dt.strftime("%Y-%m-%d"), f"D-{d_day}", "VALID", "🟢 적격 (유효)", d_day
 
     rows_out: List[Dict[str, Any]] = []
     processed = set()
+
+    def _append_row(code_k: str, label_s: str, cyc_i: int, fn_s: str, fid_s: str, iss_s: str, exp_s: str, dd_s: str, st_c: str, st_t: str, v_url: str, d_n: int):
+        m_grp = classify_deadline_major_group(code_k)
+        bkt = classify_exclusive_deadline_bucket(st_c, d_n)
+        if st_c == "EXPIRED":
+            sort_rank = (0, d_n)
+        elif st_c == "MISSING":
+            sort_rank = (1, 0)
+        elif st_c == "CHECK":
+            sort_rank = (2, 0)
+        elif 0 <= d_n < 90000:
+            sort_rank = (3, d_n)
+        elif exp_s == "월간점검":
+            sort_rank = (4, 0)
+        else:
+            sort_rank = (5, 0)
+
+        rows_out.append({
+            "code": code_k,
+            "major_group": m_grp,
+            "bucket": bkt,
+            "is_health_card": code_k.startswith("보건증_"),
+            "label": label_s,
+            "cycle": cyc_i,
+            "file_name": fn_s,
+            "file_id": fid_s,
+            "issue_date": iss_s,
+            "expire_date": exp_s,
+            "d_day": dd_s,
+            "status_code": st_c,
+            "status_text": st_t,
+            "view_url": v_url,
+            "d_num": d_n,
+            "_sort_rank": sort_rank,
+        })
 
     for key, meta in MASTER_DOC_REQUIREMENTS.items():
         processed.add(key)
@@ -2364,34 +2531,24 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
         if gw_form and key not in db_dict:
             gw_st = "title" if gw_form in ("방역", "위생교육", "모의회수") else "formName"
             gw_link = f"https://gw.yonseidairy.com/app/approval/doclist/viewer/all?searchtype={gw_st}&keyword={urllib.parse.quote(gw_form)}"
-            rows_out.append({
-                "code": key, "label": meta["표시명"], "cycle": cyc,
-                "file_name": f"[그룹웨어 전자결재] {gw_form}", "file_id": "",
-                "issue_date": "상시결재", "expire_date": "월간점검", "d_day": "-",
-                "status_code": "VALID", "status_text": "🟢 적격 (그룹웨어 관리)",
-                "view_url": gw_link, "d_num": 99999,
-            })
+            _append_row(
+                key, meta["표시명"], cyc, f"[그룹웨어 전자결재] {gw_form}", "",
+                "상시결재", "월간점검", "-", "VALID", "🟢 적격 (그룹웨어 관리)", gw_link, 95000,
+            )
             continue
 
         if key in db_dict:
             doc = db_dict[key]
             iss_c, exp_c, d_s, st_c, st_t, d_n = _calc_status(doc, cyc, False)
-            rows_out.append({
-                "code": key, "label": meta["표시명"], "cycle": cyc,
-                "file_name": doc.get("파일명") or doc.get("문서_실제제목", ""),
-                "file_id": doc.get("파일 ID", ""),
-                "issue_date": iss_c, "expire_date": exp_c, "d_day": d_s,
-                "status_code": st_c, "status_text": st_t,
-                "view_url": doc.get("뷰어 링크", ""), "d_num": d_n,
-            })
+            _append_row(
+                key, meta["표시명"], cyc, doc.get("파일명") or doc.get("문서_실제제목", ""), doc.get("파일 ID", ""),
+                iss_c, exp_c, d_s, st_c, st_t, doc.get("뷰어 링크", ""), d_n,
+            )
         else:
-            rows_out.append({
-                "code": key, "label": meta["표시명"], "cycle": cyc,
-                "file_name": "-", "file_id": "",
-                "issue_date": "-", "expire_date": "-", "d_day": "-",
-                "status_code": "MISSING", "status_text": "🚨 미비 (문서 미등록)",
-                "view_url": "", "d_num": -99999,
-            })
+            _append_row(
+                key, meta["표시명"], cyc, "-", "", "-", "-", "-",
+                "MISSING", "🚨 미비 (문서 미등록)", "", -99999,
+            )
 
     allowed_dyn = ("가설건축물_", "보건증_", "법정위생교육_", "HACCP정기교육", "HACCP팀장및경영자교육")
     for key, doc in sorted(db_dict.items()):
@@ -2401,23 +2558,149 @@ def build_legal_deadline_dashboard() -> Dict[str, Any]:
             if key.startswith("가설건축물_"):
                 cyc = 36 if str(doc.get("만료일", "")) not in ("", "영구", "미상") else 0
             iss_c, exp_c, d_s, st_c, st_t, d_n = _calc_status(doc, cyc, is_edu)
-            rows_out.append({
-                "code": key, "label": doc.get("_disp_title") or doc.get("문서_실제제목", key), "cycle": cyc,
-                "file_name": doc.get("파일명", ""), "file_id": doc.get("파일 ID", ""),
-                "issue_date": iss_c, "expire_date": exp_c, "d_day": d_s,
-                "status_code": st_c, "status_text": st_t,
-                "view_url": doc.get("뷰어 링크", ""), "d_num": d_n,
-            })
+            _append_row(
+                key, doc.get("_disp_title") or doc.get("문서_실제제목", key), cyc,
+                doc.get("파일명", ""), doc.get("파일 ID", ""),
+                iss_c, exp_c, d_s, st_c, st_t, doc.get("뷰어 링크", ""), d_n,
+            )
+
+    rows_out.sort(key=lambda r: (r["_sort_rank"][0], r["_sort_rank"][1], r["label"]))
+    for r in rows_out:
+        r.pop("_sort_rank", None)
 
     summary = {
         "total": len(rows_out),
-        "expired_missing": sum(1 for r in rows_out if r["status_code"] in ("EXPIRED", "MISSING", "CHECK")),
-        "within_30": sum(1 for r in rows_out if 0 <= r["d_num"] <= 30),
-        "within_90": sum(1 for r in rows_out if 0 <= r["d_num"] <= 90),
-        "within_180": sum(1 for r in rows_out if 0 <= r["d_num"] <= 180),
-        "valid_perm": sum(1 for r in rows_out if r["status_code"] in ("VALID", "PERMANENT")),
+        "expired_missing": sum(1 for r in rows_out if r["bucket"] == "expired_missing"),
+        "within_30": sum(1 for r in rows_out if r["bucket"] == "within_30"),
+        "within_90": sum(1 for r in rows_out if r["bucket"] == "within_90"),
+        "within_180": sum(1 for r in rows_out if r["bucket"] == "within_180"),
+        "valid_perm": sum(1 for r in rows_out if r["bucket"] in ("valid_over_180", "permanent")),
     }
-    return {"summary": summary, "items": rows_out}
+    group_stats: Dict[str, Dict[str, int]] = {}
+    for gk in ("all", "cert", "edu", "insp", "lic"):
+        sub_r = rows_out if gk == "all" else [r for r in rows_out if r["major_group"] == gk]
+        group_stats[gk] = {
+            "total": len(sub_r),
+            "urgent": sum(1 for r in sub_r if r["bucket"] in ("expired_missing", "within_30")),
+            "soon": sum(1 for r in sub_r if r["bucket"] in ("within_90", "within_180")),
+        }
+
+    return {"summary": summary, "group_stats": group_stats, "items": rows_out}
+
+
+def dispatch_deadline_stage_email_alerts(force_test: bool = False) -> Dict[str, Any]:
+    """
+    180일(91~180) / 90일(31~90) / 30일(0~30) 도래 구간 진입 시에만 rhkrwjdgur@yonseidairy.com 으로 단계별 딱 1회 메일 발송
+    (경과 건은 발송 제외, 마스터 시트 [시스템캐시] DEADLINE_EMAIL_SENT_LOG 에 발송 이력 영구 기록)
+    """
+    webhook_url = os.environ.get("ALERT_WEBHOOK_URL", "").strip()
+    webhook_secret = os.environ.get("ALERT_WEBHOOK_SECRET", "").strip()
+    dash = build_legal_deadline_dashboard()
+    items = dash.get("items") or []
+
+    sent_state = _get_sys_state_value("DEADLINE_EMAIL_SENT_LOG") or {"records": {}, "last_sent_at": ""}
+    sent_records: Dict[str, List[int]] = sent_state.get("records") or {}
+
+    stage_map = {"within_30": 30, "within_90": 90, "within_180": 180}
+    group_kr = {"cert": "🥇 인증서", "edu": "🎓 교육·보건증", "insp": "💧 정기검사·사후관리", "lic": "🏢 인허가·시설"}
+
+    to_notify: List[Dict[str, Any]] = []
+    for r in items:
+        bkt = r.get("bucket", "")
+        if bkt not in stage_map:
+            continue
+        stage_num = stage_map[bkt]
+        rec_key = f"{r['code']}::{r.get('expire_date', '')}"
+        already_stages = sent_records.get(rec_key) or []
+        if force_test or (stage_num not in already_stages):
+            to_notify.append({**r, "stage_num": stage_num, "rec_key": rec_key, "group_label": group_kr.get(r["major_group"], "기타")})
+
+    if not to_notify:
+        return {
+            "ok": True,
+            "sent": False,
+            "count": 0,
+            "webhook_configured": bool(webhook_url),
+            "message": "현재 새로 진입한 180 / 90 / 30일 도래 알림 대상이 없습니다.",
+        }
+
+    if not webhook_url:
+        return {
+            "ok": True,
+            "sent": False,
+            "count": len(to_notify),
+            "webhook_configured": False,
+            "message": f"현재 180/90/30일 도래 대상 {len(to_notify)}건이 확인되었습니다. 마스터 시트 Apps Script 웹앱 주소를 Vercel 환경변수 ALERT_WEBHOOK_URL 에 등록하면 {ALERT_TARGET_EMAIL} 으로 자동 발송됩니다.",
+        }
+
+    to_notify.sort(key=lambda x: (x["stage_num"], x["d_num"]))
+    today_str = now_kst().strftime("%Y-%m-%d")
+    subject = f"[연세유업 아산공장] 법정 서류·인증 갱신 도래 알림 ({len(to_notify)}건 — 30/90/180일 점검)"
+
+    tr_html = "".join([
+        f"<tr>"
+        f"<td style='padding:8px 10px;border:1px solid #CBD5E1;font-weight:bold;color:#002659;'>{x['stage_num']}일 도래 ({x['d_day']})</td>"
+        f"<td style='padding:8px 10px;border:1px solid #CBD5E1;'>{x['group_label']}</td>"
+        f"<td style='padding:8px 10px;border:1px solid #CBD5E1;font-weight:bold;'>{x['label']}</td>"
+        f"<td style='padding:8px 10px;border:1px solid #CBD5E1;'>{x['file_name']}</td>"
+        f"<td style='padding:8px 10px;border:1px solid #CBD5E1;color:#B91C1C;font-weight:bold;'>{x['expire_date']}</td>"
+        f"</tr>"
+        for x in to_notify
+    ])
+    html_body = (
+        f"<div style='font-family:Malgun Gothic,sans-serif;font-size:13.5px;color:#0F172A;line-height:1.6;'>"
+        f"<h3 style='color:#002659;margin-bottom:6px;'>🛡️ 연세유업 아산공장 식품안전 · HACCP 법정 기한 도래 알림 ({today_str})</h3>"
+        f"<p style='margin-top:0;color:#334155;'>만료 <b>180일 / 90일 / 30일</b> 구간에 진입한 서류 현황입니다. 갱신 일정 및 성적서 등록을 확인해 주십시오.</p>"
+        f"<table style='border-collapse:collapse;width:100%;max-width:860px;font-size:12.8px;'>"
+        f"<thead><tr style='background:#002659;color:#FFFFFF;'>"
+        f"<th style='padding:8px 10px;border:1px solid #002659;text-align:left;'>알림단계 (D-Day)</th>"
+        f"<th style='padding:8px 10px;border:1px solid #002659;text-align:left;'>대분류</th>"
+        f"<th style='padding:8px 10px;border:1px solid #002659;text-align:left;'>관리 항목명</th>"
+        f"<th style='padding:8px 10px;border:1px solid #002659;text-align:left;'>현재 등록 파일명</th>"
+        f"<th style='padding:8px 10px;border:1px solid #002659;text-align:left;'>유효만료일</th>"
+        f"</tr></thead><tbody>{tr_html}</tbody></table></div>"
+    )
+    plain_body = "\n".join([f"[{x['stage_num']}일 도래 | {x['d_day']}] ({x['group_label']}) {x['label']} - 만료일: {x['expire_date']}" for x in to_notify])
+
+    resp = requests.post(
+        webhook_url,
+        json={
+            "to": ALERT_TARGET_EMAIL,
+            "subject": subject,
+            "html_body": html_body,
+            "plain_body": plain_body,
+            "secret": webhook_secret,
+        },
+        allow_redirects=True,
+        timeout=25,
+    )
+    if resp.status_code not in (200, 201, 302):
+        raise RuntimeError(f"알림 웹훅 호출 실패 (HTTP {resp.status_code}): {resp.text[:180]}")
+    try:
+        rj = resp.json()
+        if isinstance(rj, dict) and rj.get("ok") is False:
+            raise RuntimeError(f"Apps Script 발송 오류: {rj.get('error', '알 수 없는 오류')}")
+    except ValueError:
+        pass
+
+    if not force_test:
+        for x in to_notify:
+            rk = x["rec_key"]
+            cur_l = list(sent_records.get(rk) or [])
+            if x["stage_num"] not in cur_l:
+                cur_l.append(x["stage_num"])
+            sent_records[rk] = cur_l
+        sent_state = {"records": sent_records, "last_sent_at": now_kst().strftime("%Y-%m-%d %H:%M:%S"), "last_count": len(to_notify)}
+        _upsert_sys_state_value("DEADLINE_EMAIL_SENT_LOG", sent_state)
+
+    return {
+        "ok": True,
+        "sent": True,
+        "to": ALERT_TARGET_EMAIL,
+        "count": len(to_notify),
+        "webhook_configured": True,
+        "message": f"{ALERT_TARGET_EMAIL} 으로 도래 알림 {len(to_notify)}건 발송이 완료되었습니다.",
+    }
 
 
 def _derive_doc_group_info(doc_item: Dict[str, Any]) -> Tuple[str, str]:
@@ -3483,10 +3766,31 @@ def api_archive_finalize_resumable(body: ResumableFinalizePayload, _user: Dict[s
     return {"ok": True, "meta": meta}
 
 
+class DeadlineAlertTriggerPayload(BaseModel):
+    force_test: bool = True
+
+
 @app.get("/api/dashboard/deadlines")
 def api_dashboard_deadlines(_user: Dict[str, Any] = Depends(require_user)):
     data = build_legal_deadline_dashboard()
-    return {"ok": True, **data}
+    sent_log = _get_sys_state_value("DEADLINE_EMAIL_SENT_LOG") or {}
+    return {
+        "ok": True,
+        "alert_email": ALERT_TARGET_EMAIL,
+        "webhook_configured": bool(os.environ.get("ALERT_WEBHOOK_URL", "").strip()),
+        "last_email_sent_at": sent_log.get("last_sent_at", ""),
+        **data,
+    }
+
+
+@app.post("/api/dashboard/send-deadline-alert")
+def api_send_deadline_alert(body: DeadlineAlertTriggerPayload, _user: Dict[str, Any] = Depends(require_user)):
+    return dispatch_deadline_stage_email_alerts(force_test=body.force_test)
+
+
+@app.get("/api/cron/deadline-alerts")
+def api_cron_deadline_alerts():
+    return dispatch_deadline_stage_email_alerts(force_test=False)
 
 
 @app.get("/api/sync/pending-files")
@@ -4327,6 +4631,9 @@ def _render_standard_tables_to_pdf_bytes(
     if not REPORTLAB_INSTALLED:
         raise RuntimeError("서버에 reportlab 패키지가 설치되어 있지 않습니다. requirements.txt 에 reportlab 을 추가해 주세요.")
 
+    global FONT_KR_VEC
+    FONT_KR_VEC = ensure_embedded_korean_pdf_font()
+
     buf = io.BytesIO()
     c_obj = rl_canvas.Canvas(buf, pagesize=RL_A4)
     w, _ = RL_A4
@@ -4697,17 +5004,68 @@ def build_pure_xlsx_bytes(sheets: List[Tuple[str, List[List[Any]]]]) -> bytes:
     return buf.getvalue()
 
 
+def _build_plant_compliance_baseline_digest() -> Tuple[str, List[Dict[str, Any]]]:
+    """사내 [DB] 보유 인허가·인증, [텍스트인덱스] 현행 기준서 본문 발췌, [개정이력대장] 최근 개정 내역을 요약하여 고시 대조 기준선 생성"""
+    all_files, _, _ = load_entire_drive_workspace(force=False)
+    idx_store = load_persistent_search_index(force=False).get("docs", {})
+
+    lic_certs = sorted({
+        f"{f.get('kw')}: {f.get('rtitle') or f.get('name')}"
+        for f in all_files
+        if f.get("root_cat") in ("인허가 서류", "인증서") and f.get("kw") not in ("", "기타", "매뉴얼")
+    })
+
+    std_pool = [
+        f for f in all_files
+        if f.get("root_cat") in ("기준서", "선행요건", "FSSC22000")
+        and not is_blacklisted(f.get("name", ""))
+        and not is_excluded_from_ai_corpus(f.get("name", ""))
+    ]
+    latest_stds = select_active_and_upcoming_docs(std_pool, infer_general_doc_slot)
+
+    std_lines: List[str] = []
+    for d in latest_stds[:65]:
+        ent = idx_store.get(d["id"])
+        pages = (ent or {}).get("pages") or []
+        head_txt = " ".join(pages[:3])[:420] if pages else ""
+        eff_note = f" [시행예정:{d['effective_date_iso']}]" if d.get("is_future_effective") else ""
+        std_lines.append(f"- 파일ID:{d['id']} | 경로:{d.get('folder_path')} | 파일명:{d['name']}{eff_note} | 본문요약:{head_txt}")
+
+    rev_lines: List[str] = []
+    try:
+        sh = open_master_spreadsheet()
+        tabs = ensure_master_tabs(sh)
+        rv_recs = list(reversed(rows_to_records(api_call_with_retry(tabs["rev_history"].get_all_values))))[:15]
+        for r in rv_recs:
+            rev_lines.append(f"- [{r.get('개정시행일')}] {r.get('적용품목_체계')} / {r.get('신버전파일명')}: {r.get('개정사유요약')}")
+    except Exception:
+        pass
+
+    digest = (
+        "[아산공장 보유 인허가·인증 실물 현황]\n" + "\n".join(lic_certs[:40]) + "\n\n"
+        f"[아산공장 공장인증범위 및 핵심기준 요약]\n{KNOWLEDGE_BASE.get('공장현재인증현황', '')}\n\n"
+        "[최근 기준서 제·개정 완료 이력]\n" + ("\n".join(rev_lines) if rev_lines else "- 최근 자동개정 이력 없음") + "\n\n"
+        "[현행 사내 기준서·선행요건·FSSC 규정 목록 및 본문 요약]\n" + "\n".join(std_lines)
+    )
+    return digest, latest_stds
+
+
 def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, Any]:
     """
-    월 1회 정기(또는 수동/붙여넣기) 식약처 법령·고시(식품공전·HACCP고시·표시사항 등) 스캔:
-    - 식약처 공개 피드/웹 페이지 확인 + Gemini Google Search Grounding 교차 분석
-    - 연세유업 아산공장(유가공·두유·음료·환자식·집유장) 기준서 영향 항목 도출 후 [시스템캐시] 저장
+    월 1회 정기(또는 수동/붙여넣기) 식약처 법령·고시 스캔 + 아산공장 현행 기준서([텍스트인덱스])·개정이력 자동 대조:
+    - applicability_code: ACTION_NEEDED(개정 필요) | ALREADY_APPLIED(기반영 완료) | NOT_APPLICABLE(해당 없음)
     """
     api_key = _clean_gemini_api_key()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY 가 설정되지 않았습니다.")
 
     today_s = now_kst().strftime("%Y-%m-%d")
+    prev_state = _get_sys_state_value("REGULATORY_MONITOR_STATE") or {}
+    dismissed_map: Dict[str, str] = prev_state.get("dismissed_map") or {}
+
+    plant_digest, latest_stds = _build_plant_compliance_baseline_digest()
+    idx_store = load_persistent_search_index(force=False).get("docs", {})
+
     scraped_snippets: List[str] = []
     if custom_notice_text.strip():
         scraped_snippets.append(f"[담당자 직접 입력 고시·공문 원문]\n{custom_notice_text.strip()[:8000]}")
@@ -4732,24 +5090,36 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
 
     model_slug = _resolve_gemini_model(api_key)
     prompt = f"""오늘 날짜는 {today_s} 입니다.
-연세유업 아산공장(생산품목: 우유·멸균유·발효유·가공두유·원액두유·과채주스/음료·균형영양조제식품(환자식)·집유장 / 인증: 식약처 식품·축산물 HACCP, FSSC 22000)의 식품안전 기준서 담당자를 위해 최근 식약처(MFDS) 고시 개정·행정예고(식품의 기준 및 규격[식품공전], 식품 및 축산물 안전관리인증기준[HACCP 고시], 식품등의 표시기준 등) 중 사내 기준서·선행요건·FSSC 규정에 반영 검토가 필요한 주요 사항을 2~4건 정리하십시오.
+연세유업 아산공장 식품안전팀을 위해 최근 식약처(MFDS) 주요 법령·고시 개정·행정예고(식품의 기준 및 규격[식품공전], 식품 및 축산물 안전관리인증기준[HACCP 고시], 식품등의 표시기준 등) 2~4건을 도출하되,
+무조건 개정하라고 권고하지 말고 반드시 아래 **[아산공장 실물 인허가·현행 기준서·개정이력 현황]**과 대조하여 우리 공장에 실제 적용 대상인지, 이미 현행 기준서에 반영되어 있는지를 엄격히 판정하십시오.
 
 {chr(10).join(scraped_snippets) if scraped_snippets else "(웹 검색 지식을 활용하여 최근 식약처 주요 고시·행정예고 개정 사항을 도출하십시오.)"}
+
+{plant_digest[:18000]}
+
+[3단계 적합성 판정 규칙]
+- "ACTION_NEEDED": 아산공장 보유 인허가/생산품목에 해당하며 현행 기준서에 미반영되었거나 기준 수치가 달라 개정이 필요한 경우
+- "ALREADY_APPLIED": 아산공장 현행 기준서(또는 시행예정본/최근 개정이력)에 이미 동일하거나 더 엄격한 기준으로 수록되어 추가 개정이 불필요한 경우
+- "NOT_APPLICABLE": 아산공장이 생산하지 않는 식품유형/업종이거나 보유 설비·공정과 무관하여 적용 대상이 아닌 경우
 
 반드시 아래 JSON 형식으로만 응답하십시오:
 {{
   "checked_date": "{today_s}",
-  "overall_note": "이번 달 법령·고시 점검 1줄 요약",
+  "overall_note": "이번 달 법령·고시 점검 및 아산공장 현행 기준서 대조 총평 1줄",
   "alerts": [
     {{
       "id": "REG-01",
       "law_name": "고시·법령명 (예: 식품 및 축산물 안전관리인증기준 고시)",
       "status_badge": "행정예고 또는 개정고시",
       "effective_date": "시행(예정)일 (예: 2027-01-01 또는 확인 필요)",
-      "summary": "핵심 개정 내용 1~2문장 요약",
+      "summary": "고시 핵심 개정 내용 1~2문장 요약",
+      "applicability_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE",
+      "applicability_reason": "아산공장 인허가·품목 및 현행 기준서와 대조한 구체적 판정 근거 (1~2문장)",
+      "matched_internal_file": "대조한 사내 현행 기준서 실제 파일명 (없으면 빈문자열)",
+      "matched_internal_quote": "해당 사내 기준서에 적힌 관련 원문 핵심어 4~15자 (형광펜 탐색용, 없으면 빈문자열)",
       "impacted_targets": ["선행요건", "우유", "원액두유"],
       "suggested_scope": "선행요건",
-      "suggested_reason": "제·개정 입력창에 바로 넘길 구체적 개정 반영 지시문"
+      "suggested_reason": "개정 필요 시 제·개정 입력창에 바로 넘길 구체적 개정 반영 지시문"
     }}
   ]
 }}"""
@@ -4768,7 +5138,7 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:generateContent?key={api_key}",
                 json=payload,
-                timeout=36,
+                timeout=42,
             )
             r.encoding = "utf-8"
             if r.status_code != 200:
@@ -4785,11 +5155,52 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
         except Exception:
             continue
 
+    enriched_alerts: List[Dict[str, Any]] = []
+    for i, al in enumerate(parsed_res.get("alerts") or [], 1):
+        al_id = str(al.get("id") or f"REG-{i:02d}")
+        sig_key = _clean_match_str(f"{al.get('law_name', '')}_{al.get('effective_date', '')}")[:40] or al_id
+        m_fname = str(al.get("matched_internal_file") or "").strip()
+        m_quote = str(al.get("matched_internal_quote") or "").strip()
+
+        matched_fid, matched_real_nm, matched_vurl, matched_page = "", "", "", 1
+        if m_fname:
+            mf_c = _clean_match_str(re.sub(r"\.(?:pdf|xlsx)$", "", m_fname, flags=re.IGNORECASE))
+            hit_doc = next((d for d in latest_stds if mf_c and (mf_c in _clean_match_str(d["name"]) or _clean_match_str(re.sub(r"\.(?:pdf|xlsx)$", "", d["name"], flags=re.IGNORECASE)) in mf_c)), None)
+            if hit_doc:
+                matched_fid = hit_doc["id"]
+                matched_real_nm = hit_doc["name"]
+                matched_vurl = hit_doc.get("webViewLink", "")
+                pages_l = (idx_store.get(matched_fid) or {}).get("pages") or []
+                if pages_l and m_quote:
+                    mp_list, _ = search_pages_in_index_entry(pages_l, m_quote)
+                    if mp_list:
+                        matched_page = mp_list[0]
+
+        app_code = str(al.get("applicability_code") or "ACTION_NEEDED").upper()
+        if app_code not in ("ACTION_NEEDED", "ALREADY_APPLIED", "NOT_APPLICABLE"):
+            app_code = "ACTION_NEEDED"
+
+        al.update({
+            "id": al_id,
+            "sig_key": sig_key,
+            "applicability_code": app_code,
+            "matched_file_id": matched_fid,
+            "matched_internal_file": matched_real_nm or m_fname,
+            "matched_view_url": matched_vurl,
+            "matched_page": matched_page,
+            "staff_decision": dismissed_map.get(sig_key, ""),
+        })
+        enriched_alerts.append(al)
+
+    order_rank = {"ACTION_NEEDED": 0, "ALREADY_APPLIED": 1, "NOT_APPLICABLE": 2}
+    enriched_alerts.sort(key=lambda x: (1 if x.get("staff_decision") else 0, order_rank.get(x.get("applicability_code"), 0)))
+
     state_obj = {
         "last_checked_at": now_kst().strftime("%Y-%m-%d %H:%M:%S"),
         "last_checked_ts": time.time(),
-        "overall_note": parsed_res.get("overall_note") or f"{today_s} 기준 식약처 고시·규격 점검 완료",
-        "alerts": parsed_res.get("alerts") or [],
+        "overall_note": parsed_res.get("overall_note") or f"{today_s} 기준 식약처 고시 및 아산공장 현행 기준서 대조 완료",
+        "alerts": enriched_alerts,
+        "dismissed_map": dismissed_map,
     }
     _upsert_sys_state_value("REGULATORY_MONITOR_STATE", state_obj)
     return state_obj
@@ -5076,10 +5487,36 @@ def api_revision_overview(auto_scan_if_due: bool = False, _user: Dict[str, Any] 
     }
 
 
+class RevRegDecisionPayload(BaseModel):
+    sig_key: str
+    decision: str = "검토완료(현행유지)"
+
+
 @app.post("/api/revision/regulatory-scan")
 def api_revision_regulatory_scan(body: RevRegScanPayload, _user: Dict[str, Any] = Depends(require_user)):
     state = execute_monthly_regulatory_scan(body.custom_notice_text)
     return {"ok": True, "regulatory_state": state}
+
+
+@app.post("/api/revision/regulatory-decision")
+def api_revision_regulatory_decision(body: RevRegDecisionPayload, user: Dict[str, Any] = Depends(require_user)):
+    st = _get_sys_state_value("REGULATORY_MONITOR_STATE") or {"alerts": [], "dismissed_map": {}}
+    d_map = st.get("dismissed_map") or {}
+    if body.decision and body.decision.strip():
+        d_map[body.sig_key] = f"{body.decision.strip()} ({user.get('name', '')} · {now_kst().strftime('%m-%d')})"
+    else:
+        d_map.pop(body.sig_key, None)
+    st["dismissed_map"] = d_map
+    for al in (st.get("alerts") or []):
+        if al.get("sig_key") == body.sig_key:
+            al["staff_decision"] = d_map.get(body.sig_key, "")
+    order_rank = {"ACTION_NEEDED": 0, "ALREADY_APPLIED": 1, "NOT_APPLICABLE": 2}
+    st["alerts"] = sorted(
+        st.get("alerts") or [],
+        key=lambda x: (1 if x.get("staff_decision") else 0, order_rank.get(x.get("applicability_code"), 0)),
+    )
+    _upsert_sys_state_value("REGULATORY_MONITOR_STATE", st)
+    return {"ok": True, "regulatory_state": st}
 
 
 @app.post("/api/revision/parse-cert")
