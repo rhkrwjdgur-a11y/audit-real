@@ -1,4 +1,4 @@
-# Build: 2026-12-26 13:25 KST — 검사·점검 전용 상단 규격 마스터 바(법령·운영기준·유형별 자가품질표) & 개별문서 내용전담 AI 브리핑 + 4단계 범용 스코프·Pass 3 양방향 잠금 완결본
+# Build: 2026-12-26 13:52 KST — 20회 시뮬레이션 품질검증 완결본 (기안양식 범용 제목매칭 · 기한대장/채팅/버전전환 kw 보존 · GW첨부/빈본문 방어 · 자가품질 브랜드명 오탐 차단)
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -1129,6 +1129,7 @@ def select_active_and_upcoming_docs(files: List[Dict[str, Any]], slot_fn: Callab
                 "webViewLink": ver_doc.get("webViewLink", f"https://drive.google.com/file/d/{ver_doc['id']}/view"),
                 "mimeType": ver_doc.get("mimeType", "application/pdf"),
                 "folder_path": ver_doc.get("folder_path", ""),
+                "kw": ver_doc.get("kw", ""),
                 "is_current": (idx == 0),
                 "is_future_effective": ver_fut,
             })
@@ -1403,6 +1404,7 @@ def group_latest_with_history(files: List[Dict[str, Any]], slot_fn: Callable[[Di
                 "webViewLink": ver_doc.get("webViewLink", f"https://drive.google.com/file/d/{ver_doc['id']}/view"),
                 "mimeType": ver_doc.get("mimeType", "application/pdf"),
                 "folder_path": ver_doc.get("folder_path", ""),
+                "kw": ver_doc.get("kw", ""),
                 "is_current": (idx == 0),
             })
         latest_doc["history_versions"] = history_list
@@ -3077,6 +3079,8 @@ def universal_rag_search_from_index(user_q: str, history_context: str = "", max_
                 "group_name": g_nm,
                 "file_id": inf["doc"]["id"],
                 "file_name": inf["doc"]["name"],
+                "folder_path": inf["doc"].get("folder_path", ""),
+                "kw": inf["doc"].get("kw", ""),
                 "view_url": inf["doc"]["webViewLink"],
                 "mime_type": inf["doc"].get("mimeType", "application/pdf"),
                 "page": inf["page"],
@@ -3183,6 +3187,7 @@ def resolve_citation_item_to_doc(cit: Dict[str, Any], latest_pool: List[Dict[str
         "file_id": best_f["id"],
         "file_name": best_f["name"],
         "folder_path": best_f.get("folder_path", ""),
+        "kw": best_f.get("kw", ""),
         "mime_type": best_f.get("mimeType", "application/pdf"),
         "page": final_page,
         "matched_pages": matched_pages or [final_page],
@@ -3226,7 +3231,7 @@ INSPECTION_SPEC_MASTER: Dict[str, Dict[str, Any]] = {
                     ]
                 },
                 {
-                    "match_tokens": ["두유", "원액두유", "가공두유", "과채주스", "과채음료", "주스", "유산균음료", "혼합음료", "음료", "스위플"],
+                    "match_tokens": ["두유", "원액두유", "가공두유", "약콩", "검은콩", "과채주스", "과채음료", "주스", "유산균음료", "발효음료", "혼합음료", "기타음료", "비가열음료", "음료", "스위플"],
                     "cells": [
                         "일반식품 (두유·음료류)",
                         "원액두유, 가공두유, 과·채주스, 과·채음료, 유산균음료, 혼합음료",
@@ -3246,7 +3251,7 @@ INSPECTION_SPEC_MASTER: Dict[str, Dict[str, Any]] = {
                     ]
                 },
                 {
-                    "match_tokens": ["우유", "시유", "멸균유", "가공유", "바나나", "초코", "딸기", "발효유", "요거트", "그릭", "유당분해", "락토프리"],
+                    "match_tokens": ["우유", "시유", "멸균유", "강화우유", "가공유", "바나나", "초코", "딸기", "발효유", "농후발효유", "요거트", "그릭", "유당분해", "락토프리"],
                     "cells": [
                         "축산물가공품 (유가공업)",
                         "우유류(우유·유당분해우유 등), 가공유류, 발효유류(발효유·농후발효유)",
@@ -3748,6 +3753,45 @@ ASAN_INSPECTION_LAW_DIGEST = (
 )
 
 
+def _match_gw_title_fallback(probe_c: str) -> Optional[Dict[str, Any]]:
+    """전자결재 양식명이 '일반기안'·'업무보고' 등 범용 양식일 때 결재 제목·조회 키워드로 검사 규격을 1:1 판별"""
+    if not probe_c:
+        return None
+    if ("위생교육" in probe_c and "교육결과보고" not in probe_c) or any(
+        ex in probe_c for ex in ("수료증", "보건증", "인증서", "허가증", "신고필증", "사업자등록", "공장등록", "보험증권", "계약서")
+    ):
+        return None
+
+    form_pairs: List[Tuple[str, Dict[str, Any]]] = []
+    for sp in INSPECTION_SPEC_MASTER.values():
+        for gf in (sp.get("gw_forms") or []):
+            gfc = _clean_match_str(gf)
+            if gfc:
+                form_pairs.append((gfc, sp))
+    form_pairs.sort(key=lambda x: len(x[0]), reverse=True)
+    for gfc, sp in form_pairs:
+        if gfc in probe_c:
+            return sp
+
+    if "자가품질" in probe_c:
+        return INSPECTION_SPEC_MASTER["SPEC_SELF_QUALITY"]
+    if ("저수조" in probe_c or "물탱크" in probe_c) and not any(ax in probe_c for ax in ("청소사진", "서식", "신고증")):
+        return INSPECTION_SPEC_MASTER["SPEC_WATER_TANK"]
+    if "모의회수" in probe_c or "회수훈련" in probe_c:
+        return INSPECTION_SPEC_MASTER["SPEC_MOCK_RECALL"]
+    if "노로바이러스" in probe_c:
+        return INSPECTION_SPEC_MASTER["SPEC_WATER_NORO"]
+    if "수질검사" in probe_c:
+        if any(w in probe_c for w in ("먹는물", "상수도", "수돗물")):
+            return INSPECTION_SPEC_MASTER["SPEC_WATER_TAP"]
+        if "지하수" in probe_c:
+            return INSPECTION_SPEC_MASTER["SPEC_WATER_GROUND"]
+        return INSPECTION_SPEC_MASTER["SPEC_GW_WATER"]
+    if "방역" in probe_c or "방충방서" in probe_c:
+        return INSPECTION_SPEC_MASTER["SPEC_PEST_GW"]
+    return None
+
+
 def resolve_inspection_spec_for_doc(
     file_name: str = "",
     folder_path: str = "",
@@ -3759,20 +3803,26 @@ def resolve_inspection_spec_for_doc(
     열람 중인 문서가 '검사·점검·검증 기록'일 때만 1:1 확정 규격 객체를 반환하고,
     인증서·인허가·위생교육수료증·보건증·방역계약서·기준서 원문일 때는 None 을 반환하여 상단 바를 숨김
     """
+    fn = str(file_name or "").strip()
+    fn_c = _clean_match_str(fn)
     gw_f = str(gw_form_name or "").strip()
-    if gw_f:
+    is_gw_context = bool(gw_f or fn.startswith("[전자결재]") or fn.startswith("[결재첨부]"))
+
+    if is_gw_context:
         if gw_f == "위생교육":
             return None
-        gw_fc = _clean_match_str(gw_f)
-        for sp in INSPECTION_SPEC_MASTER.values():
-            for gf in (sp.get("gw_forms") or []):
-                if _clean_match_str(gf) == gw_fc:
-                    return sp
-        for sp in INSPECTION_SPEC_MASTER.values():
-            for gf in (sp.get("gw_forms") or []):
-                gfc = _clean_match_str(gf)
-                if gfc and (gfc in gw_fc or gw_fc in gfc):
-                    return sp
+        if gw_f:
+            gw_fc = _clean_match_str(gw_f)
+            for sp in INSPECTION_SPEC_MASTER.values():
+                for gf in (sp.get("gw_forms") or []):
+                    if _clean_match_str(gf) == gw_fc:
+                        return sp
+            for sp in INSPECTION_SPEC_MASTER.values():
+                for gf in (sp.get("gw_forms") or []):
+                    gfc = _clean_match_str(gf)
+                    if gfc and (gfc in gw_fc or gw_fc in gfc):
+                        return sp
+        return _match_gw_title_fallback(_clean_match_str(f"{fn} {context_label}"))
 
     fp = str(folder_path or "").strip()
     root_cat = fp.split(">")[0].strip() if fp else ""
@@ -3780,9 +3830,6 @@ def resolve_inspection_spec_for_doc(
         return None
 
     kw = str(doc_kw or "").strip()
-    fn = str(file_name or "").strip()
-    fn_c = _clean_match_str(fn)
-
     if kw.startswith(("HACCP_", "FDA_", "법정위생교육_", "보건증_", "가설건축물_")) or kw in (
         "CHINA_HACCP", "FSSC22000", "K-MILK", "무항생제", "유기가공식품",
         "사업자등록", "공장등록", "건축물대장", "지하수개발허가", "책임보험",
@@ -3797,29 +3844,20 @@ def resolve_inspection_spec_for_doc(
             if kw in (sp.get("drive_kws") or []):
                 return sp
 
+    fp_c = _clean_match_str(fp)
     if root_cat in ("수질검사", "물탱크청소", "모의회수") or not root_cat:
         if "저수조" in fn_c or "물탱크" in fn_c or root_cat == "물탱크청소":
-            if not any(ax in fn for ax in ("청소사진", "청소 사진", "서식", "신고증")):
+            if not any(ax in fn_c for ax in ("청소사진", "서식", "신고증")):
                 return INSPECTION_SPEC_MASTER["SPEC_WATER_TANK"]
-        if "모의회수" in fn_c or root_cat == "모의회수":
+        if "모의회수" in fn_c or "회수훈련" in fn_c or root_cat == "모의회수":
             return INSPECTION_SPEC_MASTER["SPEC_MOCK_RECALL"]
         if "노로" in fn_c:
             return INSPECTION_SPEC_MASTER["SPEC_WATER_NORO"]
         if "수질" in fn_c or root_cat == "수질검사":
-            if any(w in f"{fn_c}{_clean_match_str(fp)}" for w in ("먹는물", "상수도", "수돗물")):
+            if any(w in (fn_c + fp_c) for w in ("먹는물", "상수도", "수돗물")):
                 return INSPECTION_SPEC_MASTER["SPEC_WATER_TAP"]
-            if "지하수" in f"{fn_c}{_clean_match_str(fp)}":
+            if "지하수" in (fn_c + fp_c):
                 return INSPECTION_SPEC_MASTER["SPEC_WATER_GROUND"]
-
-    if fn.startswith("[전자결재]") or fn.startswith("[결재첨부]") or context_label:
-        probe_c = _clean_match_str(f"{context_label} {fn}")
-        if "위생교육" in probe_c and "교육결과보고" not in probe_c:
-            return None
-        for sp in INSPECTION_SPEC_MASTER.values():
-            for gf in (sp.get("gw_forms") or []):
-                gfc = _clean_match_str(gf)
-                if gfc and gfc in probe_c:
-                    return sp
     return None
 
 
@@ -4345,8 +4383,9 @@ def api_generate_doc_briefing(body: BriefingPayload, _user: Dict[str, Any] = Dep
 
     if body.base64_data_override and body.base64_data_override.strip():
         clean_b64 = body.base64_data_override.split(",", 1)[1] if "," in body.base64_data_override[:80] else body.base64_data_override
+        gw_meta_note = f"\n\n[연계 전자결재 기안 메타정보]\n{body.raw_text_override.strip()[:4000]}" if (body.raw_text_override and body.raw_text_override.strip()) else ""
         parts = [
-            {"text": f"{prompt}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"},
+            {"text": f"{prompt}{gw_meta_note}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"},
             {"inline_data": {"mime_type": body.mime_type or "application/pdf", "data": clean_b64.strip()}},
         ]
         brief_txt = gemini_generate_json_or_text(parts, cached_content_name=cache_nm)
@@ -4357,6 +4396,8 @@ def api_generate_doc_briefing(body: BriefingPayload, _user: Dict[str, Any] = Dep
         joined_txt = "\n".join([f"[p.{i+1}] {t}" for i, t in enumerate(entry["pages"][:25]) if t])
         parts = [{"text": f"{prompt}\n\n[문서 원문 추출 텍스트]\n{joined_txt[:28000]}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"}]
         brief_txt = gemini_generate_json_or_text(parts, cached_content_name=cache_nm)
+    elif str(body.file_id).startswith(("GW_DOC_", "GW_ATT_")):
+        raise HTTPException(status_code=400, detail="전자결재 본문 텍스트 또는 첨부 성적서 데이터를 읽을 수 없습니다. 결재 본문 또는 PDF 첨부 탭을 다시 선택해 주세요.")
     else:
         raw_b, ct = download_drive_file_bytes(body.file_id)
         if not raw_b:
@@ -4387,7 +4428,8 @@ def api_generate_doc_briefing(body: BriefingPayload, _user: Dict[str, Any] = Dep
                 if temp_gn:
                     _delete_temp_file_from_gemini(api_key, temp_gn)
 
-    _MEM_CACHE["briefings"][body.file_id] = brief_txt
+    if brief_txt and brief_txt.strip():
+        _MEM_CACHE["briefings"][body.file_id] = brief_txt
     return {"ok": True, "briefing": brief_txt}
 
 
