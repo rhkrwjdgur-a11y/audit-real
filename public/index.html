@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-26 02:35 KST — 무깜빡임(오프스크린 캔버스 원자교체) + 표 하단 세로폭(⇕)/행높이 마우스 드래그 + 하이브리드 원본셀 덮어쓰기 & 3-Pass 감사로그 패치본 -->
+<!-- Build: 2026-12-26 13:52 KST — 20회 시뮬레이션 품질검증 완결본 (기안양식 범용 제목매칭 · 기한대장/채팅/버전전환 kw 보존 · 브리핑 중복/잔상 차단 · 자가품질 브랜드명 오탐 차단) -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -1464,6 +1464,94 @@
       font-size: 11.7px;
       color: #14532D;
     }
+    .pass3-log-box.fail {
+      background: #FEF2F2;
+      border-color: #FCA5A5;
+      border-left-color: #DC2626;
+      color: #7F1D1D;
+    }
+    /* [검사·점검 전용] 우측 뷰어 상단 법적·사내 운영 규격 마스터 바 & 개별문서 AI 내용요약 서랍 */
+    .viewer-spec-wrap {
+      background: #F8FAFC;
+      border-bottom: 1.5px solid #93C5FD;
+      padding: 7px 12px;
+      flex-shrink: 0;
+      font-size: 12px;
+    }
+    .viewer-spec-wrap.legal {
+      background: #EFF6FF;
+      border-bottom-color: #60A5FA;
+    }
+    .viewer-spec-oneline {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .viewer-spec-text {
+      flex: 1;
+      min-width: 0;
+      color: #0F172A;
+      line-height: 1.48;
+      font-weight: 700;
+      word-break: keep-all;
+    }
+    .viewer-spec-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .viewer-spec-drawer {
+      margin-top: 7px;
+      padding: 9px 11px;
+      background: #FFFFFF;
+      border: 1px solid #BFDBFE;
+      border-left: 4px solid var(--navy);
+      border-radius: 8px;
+      font-size: 11.9px;
+      line-height: 1.55;
+      color: #1E293B;
+      max-height: 36vh;
+      overflow-y: auto;
+    }
+    .spec-type-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 7px;
+      font-size: 11.4px;
+      background: #FFFFFF;
+    }
+    .spec-type-tbl th {
+      background: #E2E8F0;
+      color: var(--navy);
+      font-weight: 800;
+      padding: 5px 7px;
+      border: 1px solid #94A3B8;
+      text-align: left;
+      white-space: nowrap;
+    }
+    .spec-type-tbl td {
+      padding: 5px 7px;
+      border: 1px solid #CBD5E1;
+      vertical-align: top;
+      line-height: 1.45;
+    }
+    .spec-type-tbl tr.matched-prod td {
+      background: #FEF9C3;
+      font-weight: 800;
+      color: #78350F;
+    }
+    .viewer-brief-drawer {
+      background: #ECFDF5;
+      border-bottom: 1.5px solid #6EE7B7;
+      padding: 8px 12px;
+      font-size: 12.2px;
+      max-height: 30vh;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
   </style>
 </head>
 <body>
@@ -1641,6 +1729,10 @@ let VIEWER_STATE = {
   gwActiveTab: 'BODY', // 'BODY' | attachId
   gwBodyScaleMode: 'fit-width', // 'fit-width' | '1.0' | '1.15'
   gwPlainText: '',
+  docKw: '',
+  specExpanded: false,
+  viewerBriefOpen: false,
+  returnDocSnap: null,
   renderSeq: 0
 };
 
@@ -2782,7 +2874,7 @@ function renderAuditCenterHtml() {
               `;
             }).join('')}
 
-        ${AUDIT_STATE.briefingText ? `
+        ${(AUDIT_STATE.briefingText && AUDIT_STATE.briefingFileId === VIEWER_STATE.fileId && !(VIEWER_STATE.open && VIEWER_STATE.viewerBriefOpen && resolveActiveViewerInspectionSpec())) ? `
           <div style="margin-top:12px; padding:13px 15px; background:#ECFDF5; border:1px solid #6EE7B7; border-radius:10px;">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
               <strong style="color:#065F46;">📋 AI 심사원 대응 요약 브리핑</strong>
@@ -2819,13 +2911,295 @@ function renderAuditCenterHtml() {
   `;
 }
 
-async function requestAiDocBriefing() {
+const EXCLUDED_SPEC_ROOT_CATS = new Set([
+  '인증서', '인허가 서류', '가설건축물', 'PL보험가입증명서',
+  '교육수료증', '방충방서 관련 서류', '기준서', '선행요건', 'FSSC22000'
+]);
+
+function matchGwTitleFallbackClient(probeC, master, specs) {
+  if (!probeC) return null;
+  if (
+    (probeC.includes('위생교육') && !probeC.includes('교육결과보고')) ||
+    ['수료증','보건증','인증서','허가증','신고필증','사업자등록','공장등록','보험증권','계약서'].some(ex => probeC.includes(ex))
+  ) {
+    return null;
+  }
+  const formPairs = [];
+  specs.forEach(sp => {
+    (sp.gw_forms || []).forEach(gf => {
+      const gfc = cleanCompactStr(gf);
+      if (gfc) formPairs.push([gfc, sp]);
+    });
+  });
+  formPairs.sort((a, b) => b[0].length - a[0].length);
+  for (const [gfc, sp] of formPairs) {
+    if (probeC.includes(gfc)) return sp;
+  }
+  if (probeC.includes('자가품질')) return master.SPEC_SELF_QUALITY || null;
+  if ((probeC.includes('저수조') || probeC.includes('물탱크')) && !['청소사진','서식','신고증'].some(ax => probeC.includes(ax))) {
+    return master.SPEC_WATER_TANK || null;
+  }
+  if (probeC.includes('모의회수') || probeC.includes('회수훈련')) return master.SPEC_MOCK_RECALL || null;
+  if (probeC.includes('노로바이러스')) return master.SPEC_WATER_NORO || null;
+  if (probeC.includes('수질검사')) {
+    if (['먹는물','상수도','수돗물'].some(w => probeC.includes(w))) return master.SPEC_WATER_TAP || null;
+    if (probeC.includes('지하수')) return master.SPEC_WATER_GROUND || null;
+    return master.SPEC_GW_WATER || null;
+  }
+  if (probeC.includes('방역') || probeC.includes('방충방서')) return master.SPEC_PEST_GW || null;
+  return null;
+}
+
+function resolveActiveViewerInspectionSpec() {
+  const v = VIEWER_STATE;
+  if (!v.open || (v.revCompare && v.revCompare.active)) return null;
+  const master = (BOOT_DATA && BOOT_DATA.inspection_spec_master) || {};
+  const specs = Object.values(master);
+  if (!specs.length) return null;
+
+  // 1) 전자결재 문서 열람 시 (전용 양식명 우선 매칭 + '일반기안/업무보고' 등 범용 양식은 결재 제목·조회어로 정확히 판별, '위생교육' 제외)
+  if (v.isGwDoc && v.gwDocData) {
+    const gwForm = String(v.gwDocData.formName || '').trim();
+    if (gwForm === '위생교육') return null;
+    if (gwForm) {
+      const gfc = cleanCompactStr(gwForm);
+      for (const sp of specs) {
+        if ((sp.gw_forms || []).some(f => cleanCompactStr(f) === gfc)) return sp;
+      }
+      for (const sp of specs) {
+        if ((sp.gw_forms || []).some(f => {
+          const fc = cleanCompactStr(f);
+          return fc && (gfc.includes(fc) || fc.includes(gfc));
+        })) return sp;
+      }
+    }
+    const probeC = cleanCompactStr(`${v.gwDocData.title || ''} ${v.fileName || ''} ${AUDIT_STATE.gwQuery || ''}`);
+    return matchGwTitleFallbackClient(probeC, master, specs);
+  }
+
+  // 2) 드라이브 보관함 문서 열람 시 (인증서·인허가·위생교육·보건증·방역계약서·기준서 원문 완전 제외)
+  const fp = String(v.folderPath || '').trim();
+  const rootCat = fp ? fp.split('>')[0].trim() : '';
+  if (EXCLUDED_SPEC_ROOT_CATS.has(rootCat)) return null;
+
+  const kw = String(v.docKw || '').trim();
+  const fn = String(v.fileName || '').trim();
+  const fnC = cleanCompactStr(fn);
+
+  if (
+    /^(HACCP_|FDA_|법정위생교육_|보건증_|가설건축물_)/.test(kw) ||
+    ['CHINA_HACCP','FSSC22000','K-MILK','무항생제','유기가공식품','사업자등록','공장등록','건축물대장','지하수개발허가','책임보험','매뉴얼','방역업체증빙','일반수료증','HACCP정기교육','HACCP팀장및경영자교육'].includes(kw)
+  ) {
+    return null;
+  }
+  if (['기준서','관리규정','절차서','매뉴얼','qc공정도','인증서','허가증','신고필증','사업자등록','공장등록','수료증','보건증','보험증권','계약서'].some(ex => fnC.includes(ex))) {
+    return null;
+  }
+
+  if (kw) {
+    const byKw = specs.find(sp => (sp.drive_kws || []).includes(kw));
+    if (byKw) return byKw;
+  }
+
+  const fpC = cleanCompactStr(fp);
+  if (rootCat === '물탱크청소' || fnC.includes('저수조') || fnC.includes('물탱크')) {
+    if (!['청소사진','서식','신고증'].some(ax => fnC.includes(ax))) return master.SPEC_WATER_TANK || null;
+  }
+  if (rootCat === '모의회수' || fnC.includes('모의회수')) return master.SPEC_MOCK_RECALL || null;
+  if (fnC.includes('노로')) return master.SPEC_WATER_NORO || null;
+  if (rootCat === '수질검사' || fnC.includes('수질')) {
+    if (['먹는물','상수도','수돗물'].some(w => (fnC + fpC).includes(w))) return master.SPEC_WATER_TAP || null;
+    if ((fnC + fpC).includes('지하수')) return master.SPEC_WATER_GROUND || null;
+  }
+  return null;
+}
+
+function toggleViewerSpecDetail() {
+  VIEWER_STATE.specExpanded = !VIEWER_STATE.specExpanded;
+  renderMainShell();
+}
+
+function jumpToLinkedStandardFromSpec() {
+  const sp = resolveActiveViewerInspectionSpec();
+  if (!sp) return;
+  const docs = ((BOOT_DATA && BOOT_DATA.instant_docs) || []).filter(d =>
+    ['기준서', '선행요건', 'FSSC22000'].includes(d.root_cat)
+  );
+  const kws = (sp.std_jump_keywords || []).map(k => cleanCompactStr(k)).filter(Boolean);
+  const probeTitle = cleanCompactStr(VIEWER_STATE.fileName || '');
+
+  let bestDoc = null;
+  let bestScore = -1;
+  docs.forEach(d => {
+    const blob = cleanCompactStr(`${d.short_title || ''} ${d.name || ''} ${d.folder_path || ''}`);
+    let sc = 0;
+    kws.forEach((k, idx) => {
+      if (blob.includes(k)) sc += (idx === 0 ? 40 : 20);
+    });
+    ['우유','멸균유','발효유','원액두유','두유','음료','환자식','집유장'].forEach(prod => {
+      const pc = cleanCompactStr(prod);
+      if (probeTitle.includes(pc) && blob.includes(pc)) sc += 35;
+    });
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestDoc = d;
+    }
+  });
+
+  if (!bestDoc || bestScore <= 0) {
+    showToast(`연계 기준서(${sp.std_jump_label || '사내 기준서'})를 좌측 빠른 호출창에서 검색해 주세요.`);
+    return;
+  }
+
+  // 직전 검사·점검 문서 스냅샷을 저장하여 기준서 확인 후 1클릭 복귀 지원
+  VIEWER_STATE.returnDocSnap = {
+    isGwDoc: VIEWER_STATE.isGwDoc,
+    gwDocId: (VIEWER_STATE.gwDocData && VIEWER_STATE.gwDocData.id) || '',
+    gwActiveTab: VIEWER_STATE.gwActiveTab || 'BODY',
+    docObj: {
+      id: VIEWER_STATE.fileId,
+      name: VIEWER_STATE.fileName,
+      folder_path: VIEWER_STATE.folderPath,
+      kw: VIEWER_STATE.docKw || '',
+      webViewLink: VIEWER_STATE.viewUrl,
+      mimeType: VIEWER_STATE.mimeType,
+      history_versions: VIEWER_STATE.historyVersions
+    },
+    page: VIEWER_STATE.page || 1
+  };
+
+  openDocumentInViewer(bestDoc, {
+    page: 1,
+    reason: `[연계 기준서 확인] ${sp.title}`
+  }, true);
+}
+
+async function returnToPreviousInspectionDoc() {
+  const snap = VIEWER_STATE.returnDocSnap;
+  if (!snap) return;
+  VIEWER_STATE.returnDocSnap = null;
+  if (snap.isGwDoc && snap.gwDocId) {
+    await openGwApprovalDocInRightViewer(snap.gwDocId, true);
+    if (snap.gwActiveTab && snap.gwActiveTab !== 'BODY') {
+      await switchGwViewerTab(snap.gwActiveTab);
+    }
+    return;
+  }
+  openDocumentInViewer(snap.docObj, { page: snap.page || 1 }, true);
+}
+
+function renderViewerInspectionSpecBarHtml() {
+  const v = VIEWER_STATE;
+  if (v.revCompare && v.revCompare.active) return '';
+
+  // 연계 기준서로 점프해 있는 동안에는 상단에 '직전 검사문서로 복귀' 바를 표시
+  if (v.returnDocSnap) {
+    return `
+      <div class="viewer-spec-wrap" style="display:flex; justify-content:space-between; align-items:center; gap:8px; background:#FEFCE8; border-bottom-color:#FACC15;">
+        <span style="font-weight:800; color:#854D0E; font-size:11.9px;">
+          📘 연계 사내 기준서를 열람 중입니다. 확인 후 우측 버튼으로 직전 검사 증빙으로 바로 돌아갈 수 있습니다.
+        </span>
+        <button type="button" class="btn btn-sm btn-primary" onclick="returnToPreviousInspectionDoc()">
+          ↩ 직전 검사문서로 복귀 (${esc((v.returnDocSnap.docObj.name || '').slice(0, 22))})
+        </button>
+      </div>
+    `;
+  }
+
+  const sp = resolveActiveViewerInspectionSpec();
+  if (!sp) return '';
+
+  const isLegal = sp.badge_type === 'LEGAL';
+  const expanded = Boolean(v.specExpanded);
+  const rawTitleCombined = `${v.fileName || ''} ${(v.gwDocData && v.gwDocData.title) || ''}`;
+  const strippedBrandTitle = rawTitleCombined.replace(/연세대학교|연세우유|연세유업/g, ' ');
+  const primaryProbe = cleanCompactStr(strippedBrandTitle);
+  const fallbackProbe = cleanCompactStr(rawTitleCombined);
+  const tbl = sp.spec_table || null;
+  const anyPrimaryHit = tbl
+    ? (tbl.rows || []).some(r => (r.match_tokens || []).some(tk => primaryProbe.includes(cleanCompactStr(tk))))
+    : false;
+  const titleProbe = anyPrimaryHit ? primaryProbe : fallbackProbe;
+  const hasBriefHere = Boolean(v.viewerBriefOpen && AUDIT_STATE.briefingText && AUDIT_STATE.briefingFileId === v.fileId);
+
+  return `
+    <div class="viewer-spec-wrap ${isLegal ? 'legal' : ''}">
+      <div class="viewer-spec-oneline">
+        <div class="viewer-spec-text">
+          <span class="badge ${isLegal ? 'b-info' : 'b-ok'}" style="margin-right:5px; vertical-align:middle;">${esc(sp.badge_label)}</span>
+          <span>${esc(sp.one_line)}</span>
+        </div>
+        <div class="viewer-spec-actions">
+          <button type="button" class="btn btn-sm ${expanded ? 'btn-primary' : ''}" style="padding:3px 8px; font-size:11.3px;"
+            onclick="toggleViewerSpecDetail()">
+            ${expanded ? '▲ 기준 접기' : (tbl ? '▼ 유형별 기준표 · 상세' : '▼ 세부 기준')}
+          </button>
+          ${sp.std_jump_label ? `
+            <button type="button" class="btn btn-sm" style="padding:3px 8px; font-size:11.3px; color:var(--navy); border-color:#93C5FD;"
+              onclick="jumpToLinkedStandardFromSpec()" title="이 검사의 근거가 되는 사내 기준서·규정 원문을 바로 엽니다">
+              📘 ${esc(sp.std_jump_label)}
+            </button>
+          ` : ''}
+          <button type="button" class="btn btn-sm btn-ok" style="padding:3px 8px; font-size:11.3px;"
+            onclick="requestAiDocBriefing(true)" title="현재 열려 있는 이 문서의 실제 검사항목·측정수치·판정 결과를 AI로 요약합니다">
+            🤖 이 문서 내용 요약
+          </button>
+        </div>
+      </div>
+
+      ${expanded ? `
+        <div class="viewer-spec-drawer">
+          <div style="font-weight:900; color:var(--navy); margin-bottom:4px;">📌 ${esc(sp.title)}</div>
+          <div><b>• 근거 법령 · 규정:</b> ${esc(sp.legal_basis || '')}</div>
+          <div style="margin-top:3px;"><b>• 운영 주기 · 선정 기준:</b> ${esc(sp.operation_rule || '')}</div>
+          <div style="margin-top:3px;"><b>• 판정 및 이탈 시 조치:</b> ${esc(sp.action_rule || '')}</div>
+
+          ${tbl ? `
+            <div style="margin-top:8px; font-weight:900; color:#1E3A8A; font-size:11.6px;">${esc(tbl.caption || '')}</div>
+            <table class="spec-type-tbl">
+              <thead>
+                <tr>${(tbl.headers || []).map(h => `<th>${esc(h)}</th>`).join('')}</tr>
+              </thead>
+              <tbody>
+                ${(tbl.rows || []).map(r => {
+                  const isHit = (r.match_tokens || []).some(tk => titleProbe.includes(cleanCompactStr(tk)));
+                  return `
+                    <tr class="${isHit ? 'matched-prod' : ''}">
+                      ${(r.cells || []).map(c => `<td>${esc(c)}</td>`).join('')}
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+            ${(tbl.footnotes || []).map(fn => `<div style="margin-top:4px; font-size:11px; color:#475569;">${esc(fn)}</div>`).join('')}
+          ` : ''}
+        </div>
+      ` : ''}
+    </div>
+
+    ${hasBriefHere ? `
+      <div class="viewer-brief-drawer">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+          <strong style="color:#065F46;">🔬 열람 문서 실제 검사·점검 내용 AI 요약</strong>
+          <button type="button" class="btn btn-sm" style="padding:1px 7px; font-size:11px;"
+            onclick="VIEWER_STATE.viewerBriefOpen=false; renderMainShell();">닫기</button>
+        </div>
+        <div class="md-body" style="font-size:12.3px;">${renderMarkdownSafe(AUDIT_STATE.briefingText)}</div>
+      </div>
+    ` : ''}
+  `;
+}
+
+async function requestAiDocBriefing(showInViewer = true) {
   if (!VIEWER_STATE.fileId) return;
-  openProgress('🤖 열람 중인 문서의 적합성 및 연계 기준 브리핑 생성 중...', 45, VIEWER_STATE.fileName);
+  openProgress('🤖 열람 중인 문서의 실제 검사 내역 · 측정치 · 판정 결과 요약 중...', 45, VIEWER_STATE.fileName);
   try {
     const ctxTitle = (AUDIT_STATE.gwSearchRes && AUDIT_STATE.gwSearchRes.keyword)
       || (AUDIT_STATE.quickRes && AUDIT_STATE.quickRes.title)
       || VIEWER_STATE.fileName;
+    const gwFormNm = (VIEWER_STATE.isGwDoc && VIEWER_STATE.gwDocData && VIEWER_STATE.gwDocData.formName) || '';
+    const isGwAtt = Boolean(VIEWER_STATE.isGwDoc && VIEWER_STATE.gwActiveTab !== 'BODY' && VIEWER_STATE.previewBase64);
+    const canSendAttB64 = isGwAtt && VIEWER_STATE.previewBase64.length <= 4200000;
     const res = await apiCall('/api/doc/briefing', {
       method: 'POST',
       body: JSON.stringify({
@@ -2833,11 +3207,16 @@ async function requestAiDocBriefing() {
         file_name: VIEWER_STATE.fileName,
         mime_type: VIEWER_STATE.mimeType,
         context_label: ctxTitle,
+        folder_path: VIEWER_STATE.folderPath || '',
+        doc_kw: VIEWER_STATE.docKw || '',
+        gw_form_name: gwFormNm,
+        base64_data_override: canSendAttB64 ? VIEWER_STATE.previewBase64 : '',
         raw_text_override: VIEWER_STATE.isGwDoc ? (VIEWER_STATE.gwPlainText || '') : ''
       })
     });
     AUDIT_STATE.briefingText = res.briefing;
     AUDIT_STATE.briefingFileId = VIEWER_STATE.fileId;
+    if (showInViewer) VIEWER_STATE.viewerBriefOpen = true;
     closeProgress();
     renderMainShell();
   } catch (e) {
@@ -3366,7 +3745,7 @@ function renderDeadlineCenterHtml() {
                     <td>${renderStatusBadgeForDeadline(r.status_code, r.status_text)}</td>
                     <td>
                       ${r.file_id
-                        ? `<button class="btn btn-sm btn-primary" onclick="openRegDoc('${esc(regDoc({id: r.file_id, name: r.file_name, webViewLink: r.view_url, mimeType: 'application/pdf'}, {page: 1}))}')">📄 원문</button>`
+                        ? `<button class="btn btn-sm btn-primary" onclick="openRegDoc('${esc(regDoc({id: r.file_id, name: r.file_name, kw: r.code || '', webViewLink: r.view_url, mimeType: 'application/pdf'}, {page: 1}))}')">📄 원문</button>`
                         : (r.view_url ? (GW_BRIDGE_STATE.installed && r.view_url.includes('gw.yonseidairy.com')
                         ? `<button type="button" class="btn btn-sm btn-primary" onclick="openGwFromDeadlineRow('${esc(r.file_name)}', '${esc(r.view_url)}')">💻 결재 열람</button>`
                         : `<a href="${esc(r.view_url)}" target="_blank" class="btn btn-sm">GW 조회 ↗</a>`) : '-')}
@@ -3603,6 +3982,7 @@ function openChatCitation(msgIdx, citNo) {
     id: cit.file_id,
     name: cit.file_name,
     folder_path: cit.folder_path || '',
+    kw: cit.kw || '',
     webViewLink: cit.view_url,
     mimeType: cit.mime_type || 'application/pdf',
     history_versions: cit.history_versions || []
@@ -3623,6 +4003,8 @@ function openChatGroupDoc(msgIdx, grpIdx) {
   openDocumentInViewer({
     id: gd.file_id,
     name: gd.file_name,
+    folder_path: gd.folder_path || '',
+    kw: gd.kw || '',
     webViewLink: gd.view_url,
     mimeType: gd.mime_type || 'application/pdf',
     history_versions: gd.history_versions || []
@@ -3692,6 +4074,11 @@ function openDocumentInViewer(docObj, opts = {}, triggerRender = true) {
   VIEWER_STATE.previewBase64 = pB64;
   VIEWER_STATE.fileName = nm;
   VIEWER_STATE.folderPath = docObj.folder_path || '';
+  VIEWER_STATE.docKw = docObj.kw || '';
+  VIEWER_STATE.viewerBriefOpen = false;
+  if (!opts.keepHistory && (!opts.reason || !String(opts.reason).startsWith('[연계 기준서 확인]'))) {
+    VIEWER_STATE.returnDocSnap = null;
+  }
   VIEWER_STATE.reason = opts.reason || docObj.reason || '';
   VIEWER_STATE.viewUrl = VIEWER_STATE.previewBlobUrl || docObj.webViewLink || docObj.view_url || `https://drive.google.com/file/d/${fid}/view`;
   VIEWER_STATE.mimeType = docObj.mimeType || docObj.mime_type || 'application/pdf';
@@ -3951,6 +4338,8 @@ function renderRightViewerShellHtml() {
         </div>
       ` : ''}
     </div>
+
+    ${renderViewerInspectionSpecBarHtml()}
 
     ${v.revCompare && v.revCompare.active ? renderRevCompareHeaderBarHtml(v.revCompare) : ''}
 
@@ -4619,9 +5008,14 @@ async function paintActiveDocumentInViewer() {
       const pageAnns = revOverlay.diffAnns || [];
       const pModCnt = pageAnns.filter(a => a.kind === 'MODIFIED').length;
       const pAddCnt = pageAnns.filter(a => a.kind === 'ADDED').length;
+      const nonHdrModCnt = pageAnns.filter(a => a.kind === 'MODIFIED' && a.target_type !== 'HEADER_REV_DATE').length;
       const pBadgeTxt = (REVISION_STATE.showDiffOverlay && (pModCnt || pAddCnt))
-        ? ` · 🟥수정 ${pModCnt} / 🟩추가 ${pAddCnt}`
-        : '';
+        ? ((nonHdrModCnt === 0 && pAddCnt === 0 && mapEntry.changed && mapEntry.kind !== 'REV_COVER')
+            ? ' · ⚠️ 본문 변경 셀 0곳 (개정 미반영/불필요)'
+            : ` · 🟥수정 ${pModCnt} / 🟩추가 ${pAddCnt}`)
+        : ((mapEntry.changed && mapEntry.kind !== 'REV_COVER' && nonHdrModCnt === 0 && pAddCnt === 0)
+            ? ' · ⚠️ 본문 변경 셀 0곳 (개정 미반영/불필요)'
+            : '');
       rightCol.innerHTML = `<div class="split-col-tag rev">✅ [개정 완성본] p.${VIEWER_STATE.page} / ${newPdfDoc.numPages} — ${esc(mapEntry.label || '')}${esc(pBadgeTxt)}</div>`;
       const newWrap = await _buildSinglePdfPageCanvasWrap(newPdfDoc, VIEWER_STATE.page, colAvailW, availH, VIEWER_STATE.zoomMode, false, dpr, '', revOverlay);
       rightCol.appendChild(newWrap);
@@ -5483,9 +5877,14 @@ async function refreshRevPreviewSilently(docIdx, reuseCurrentBase64 = false) {
       const pageAnns = revOverlay.diffAnns || [];
       const pModCnt = pageAnns.filter(a => a.kind === 'MODIFIED').length;
       const pAddCnt = pageAnns.filter(a => a.kind === 'ADDED').length;
+      const nonHdrModCnt = pageAnns.filter(a => a.kind === 'MODIFIED' && a.target_type !== 'HEADER_REV_DATE').length;
       const pBadgeTxt = (REVISION_STATE.showDiffOverlay && (pModCnt || pAddCnt))
-        ? ` · 🟥수정 ${pModCnt} / 🟩추가 ${pAddCnt}`
-        : '';
+        ? ((nonHdrModCnt === 0 && pAddCnt === 0 && mapEntry.changed && mapEntry.kind !== 'REV_COVER')
+            ? ' · ⚠️ 본문 변경 셀 0곳 (개정 미반영/불필요)'
+            : ` · 🟥수정 ${pModCnt} / 🟩추가 ${pAddCnt}`)
+        : ((mapEntry.changed && mapEntry.kind !== 'REV_COVER' && nonHdrModCnt === 0 && pAddCnt === 0)
+            ? ' · ⚠️ 본문 변경 셀 0곳 (개정 미반영/불필요)'
+            : '');
       const tagDiv = document.createElement('div');
       tagDiv.className = 'split-col-tag rev';
       tagDiv.textContent = `✅ [개정 완성본] p.${curP} / ${newPdfDoc.numPages} — ${mapEntry.label || ''}${pBadgeTxt}`;
@@ -5934,6 +6333,16 @@ async function runGenerateRevisionPlan() {
       })
     });
     const pl = res.plan || {};
+    const pStatus = String(pl.plan_status || '').toUpperCase();
+    if (pStatus === 'NO_MATCHING_SCOPE' || pStatus === 'ALREADY_COMPLIANT' || !Array.isArray(pl.doc_plans) || pl.doc_plans.length === 0) {
+      closeProgress();
+      const abortTitle = pStatus === 'ALREADY_COMPLIANT'
+        ? '🟢 [기반영 확인 — 개정 불필요]'
+        : '⚪ [사내 미보유 세부유형·공정 — 개정 제외]';
+      const abortDetail = pl.abort_reason || pl.impact_summary || '입력하신 사유에 대해 사내 현행 기준서에서 수정해야 할 대상 항목이 0건으로 확인되었습니다.';
+      alert(`${abortTitle}\n\n${abortDetail}\n\n※ 만약 신규 품목 인증 취득이나 신규 설비 도입으로 행을 새로 신설하려는 경우, STEP 1의 [개정 구분]을 '신규·변경 인증 반영'으로 선택한 뒤 다시 실행해 주세요.`);
+      return;
+    }
     REVISION_STATE.commonMeta = res.common_meta;
     if (res.common_meta && res.common_meta.target_scope) {
       REVISION_STATE.form.targetScope = res.common_meta.target_scope;
@@ -7457,25 +7866,34 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
               </div>
             </div>
 
-            ${(sec.pass_audit_log && (sec.pass_audit_log.pass1_source || sec.pass_audit_log.engine)) ? `
-              <details class="pass3-log-box">
+            ${(sec.pass_audit_log && (sec.pass_audit_log.pass1_source || sec.pass_audit_log.engine)) ? (() => {
+              const pLog = sec.pass_audit_log;
+              const appCnt = Array.isArray(pLog.applied_ops) ? pLog.applied_ops.length : -1;
+              const blkCnt = Array.isArray(pLog.blocked_unrequested_ops) ? pLog.blocked_unrequested_ops.length : 0;
+              const isPass3Fail = (pLog.pass3_verified === false) || (appCnt === 0 && Boolean(pLog.engine));
+              return `
+              <details class="pass3-log-box ${isPass3Fail ? 'fail' : ''}" ${isPass3Fail ? 'open' : ''}>
                 <summary style="cursor:pointer; font-weight:900;">
-                  🕵️ 3-Pass 정밀 추출 · 화이트리스트 잠금 검증 로그 —
-                  Pass 1(${sec.pass_audit_log.pass1_source === 'PYTHON_VECTOR_GRID' ? '파이썬 벡터 2D 선분 추출' : '원본 1:1 박제'} ${Number(sec.pass_audit_log.orig_row_count || (sec.orig_table_rows || []).length)}행)
-                  ${Array.isArray(sec.pass_audit_log.applied_ops) ? ` · Pass 2 핀포인트 패치 ${sec.pass_audit_log.applied_ops.length}건` : ''}
-                  ${Array.isArray(sec.pass_audit_log.blocked_unrequested_ops) && sec.pass_audit_log.blocked_unrequested_ops.length ? ` · 🛡️ 미요청 변형 자동 차단 ${sec.pass_audit_log.blocked_unrequested_ops.length}건` : ' · Pass 3 미수정 셀 100% 원본 보존 확인'}
+                  ${isPass3Fail ? '🔴 Pass 3 양방향 검증 차단 (승인 잠금)' : '🕵️ 3-Pass 정밀 추출 · 양방향 잠금 검증 통과'} —
+                  Pass 1(${pLog.pass1_source === 'PYTHON_VECTOR_GRID' ? '파이썬 벡터 2D 병합 추출' : '원본 1:1 박제'} ${Number(pLog.orig_row_count || (sec.orig_table_rows || []).length)}행)
+                  ${appCnt >= 0 ? ` · Pass 2 유효 패치 ${appCnt}건` : ''}
+                  ${blkCnt > 0 ? ` · 🛡️ 미요청/미보유 변형 차단 ${blkCnt}건` : ''}
+                  ${isPass3Fail ? ` · ⛔ ${esc(pLog.fail_reason || '실제 변경된 셀 0건 — 빈 개정본 차단')}` : ' · ✅ 유효 변경 반영 & 미수정 셀 100% 보존 확인'}
                 </summary>
                 <div style="margin-top:6px; line-height:1.55; color:#1E293B;">
-                  ${sec.pass_audit_log.pre_calc ? `<div style="background:#FFFFFF; padding:6px 8px; border-radius:5px; border:1px solid #BBF7D0; margin-bottom:5px;"><b>[Pass 2 사전 연산(&lt;pre_calc&gt;)]:</b> ${esc(sec.pass_audit_log.pre_calc)}</div>` : ''}
-                  ${(Array.isArray(sec.pass_audit_log.applied_ops) && sec.pass_audit_log.applied_ops.length) ? `
-                    <div><b>✅ 반영된 패치:</b> ${sec.pass_audit_log.applied_ops.map(op => `[${esc(op.op)}] Row ${Number(op.row_idx)+1} (${esc(op.row_label || op.col_name || '')}): “${esc(op.old_val)}” ➔ “${esc(op.new_val)}”`).join(' / ')}</div>
+                  ${isPass3Fail ? `<div style="background:#FFF1F2; color:#991B1B; padding:6px 8px; border-radius:5px; border:1px solid #FECDD3; margin-bottom:5px; font-weight:800;">⛔ 차단 사유: ${esc(pLog.fail_reason || '원본 대비 실제 변경된 셀이 0건이므로 STEP 4 품질검증에서 승인이 잠금됩니다. (아래 표에서 직접 셀을 수정하면 잠금이 자동 해제됩니다.)')}</div>` : ''}
+                  ${pLog.p2_error ? `<div style="color:#991B1B; font-weight:800; margin-bottom:4px;">⚠️ Pass 2 통신/파싱 오류 기록: ${esc(pLog.p2_error)}</div>` : ''}
+                  ${pLog.pre_calc ? `<div style="background:#FFFFFF; padding:6px 8px; border-radius:5px; border:1px solid ${isPass3Fail ? '#FECDD3' : '#BBF7D0'}; margin-bottom:5px;"><b>[Pass 2 사전 연산(&lt;pre_calc&gt;)]:</b> ${esc(pLog.pre_calc)}</div>` : ''}
+                  ${(appCnt > 0) ? `
+                    <div><b>✅ 반영된 패치:</b> ${pLog.applied_ops.map(op => `[${esc(op.op)}] Row ${Number(op.row_idx)+1} (${esc(op.row_label || op.col_name || '')}): “${esc(op.old_val)}” ➔ “${esc(op.new_val)}”`).join(' / ')}</div>
                   ` : ''}
-                  ${(Array.isArray(sec.pass_audit_log.blocked_unrequested_ops) && sec.pass_audit_log.blocked_unrequested_ops.length) ? `
-                    <div style="color:#991B1B; margin-top:3px;"><b>🛡️ 화이트리스트 잠금으로 차단된 임의 변형:</b> ${sec.pass_audit_log.blocked_unrequested_ops.map(b => `Row ${Number(b.row_idx)+1}: “${esc(b.orig_val || '')}” ➔ “${esc(b.attempted_val || '')}” (${esc(b.block_reason)})`).join(' / ')}</div>
+                  ${(blkCnt > 0) ? `
+                    <div style="color:#991B1B; margin-top:3px;"><b>🛡️ 화이트리스트·스코프 잠금으로 차단된 변형:</b> ${pLog.blocked_unrequested_ops.map(b => `Row ${Number(b.row_idx !== undefined ? b.row_idx + 1 : 0)}: “${esc(b.orig_val || '')}” ➔ “${esc(b.attempted_val || '')}” (${esc(b.block_reason)})`).join(' / ')}</div>
                   ` : ''}
                 </div>
               </details>
-            ` : ''}
+              `;
+            })() : ''}
 
             <!-- 한글·워드식 블록 개별 위치 · 표 가로폭(%) · 표 세로폭(⇕ pt) · 하이브리드 패치모드 · 개별 글자크기 컨트롤 바 -->
             <div class="word-layout-toolbar">
@@ -8127,7 +8545,7 @@ function renderGwApprovalCenterHtml() {
         </div>
       ` : ''}
 
-      ${AUDIT_STATE.briefingText ? `
+      ${(AUDIT_STATE.briefingText && AUDIT_STATE.briefingFileId === VIEWER_STATE.fileId && !(VIEWER_STATE.open && VIEWER_STATE.viewerBriefOpen && resolveActiveViewerInspectionSpec())) ? `
         <div style="margin-bottom:11px; padding:12px 14px; background:#ECFDF5; border:1px solid #6EE7B7; border-radius:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
             <strong style="color:#065F46;">📋 AI 심사원 대응 요약 브리핑</strong>
@@ -8218,6 +8636,9 @@ async function openGwApprovalDocInRightViewer(docId, triggerRender = true) {
   VIEWER_STATE.previewBase64 = '';
   VIEWER_STATE.fileName = `[전자결재] ${docObj.title}`;
   VIEWER_STATE.folderPath = `${docObj.formName} · ${docObj.docNum}`;
+  VIEWER_STATE.docKw = '';
+  VIEWER_STATE.viewerBriefOpen = false;
+  VIEWER_STATE.returnDocSnap = null;
   VIEWER_STATE.reason = `${docObj.drafterDeptName} ${docObj.drafterName} 기안 (${String(docObj.draftedAt || '').slice(0, 10)}) · 첨부 ${docObj.attachCount}건`;
   VIEWER_STATE.viewUrl = docObj.gwWebUrl;
   VIEWER_STATE.mimeType = 'text/html';
@@ -8401,12 +8822,17 @@ async function switchGwViewerTab(tabKey) {
   if (!gwDoc) return;
 
   if (tabKey === 'BODY') {
+    if (VIEWER_STATE.previewBlobUrl) {
+      try { URL.revokeObjectURL(VIEWER_STATE.previewBlobUrl); } catch (_e) {}
+      VIEWER_STATE.previewBlobUrl = '';
+    }
     VIEWER_STATE.gwActiveTab = 'BODY';
     VIEWER_STATE.fileId = `GW_DOC_${gwDoc.id}`;
     VIEWER_STATE.fileName = `[전자결재] ${gwDoc.title}`;
     VIEWER_STATE.mimeType = 'text/html';
     VIEWER_STATE.viewUrl = gwDoc.gwWebUrl;
     VIEWER_STATE.previewBase64 = '';
+    VIEWER_STATE.viewerBriefOpen = false;
     renderMainShell();
     return;
   }
