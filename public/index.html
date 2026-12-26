@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-26 13:52 KST — 20회 시뮬레이션 품질검증 완결본 (기안양식 범용 제목매칭 · 기한대장/채팅/버전전환 kw 보존 · 브리핑 중복/잔상 차단 · 자가품질 브랜드명 오탐 차단) -->
+<!-- Build: 2026-12-26 20:25 KST — 심사 대응 모드(법정 기한 현황 · 기준서 제·개정 관리 탭 숨김/복원 토글) 반영본 -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -1588,7 +1588,8 @@ const HYBRID_DIRECT_LIMIT = 3.0 * 1024 * 1024;
 let AUTH_TOKEN = sessionStorage.getItem('yonsei_fs_token') || '';
 let CURRENT_USER = JSON.parse(sessionStorage.getItem('yonsei_fs_user') || 'null');
 let BOOT_DATA = null;
-let ACTIVE_TAB = 'audit'; // audit | archive | deadline | chat
+let ACTIVE_TAB = 'audit'; // audit | archive | deadline | chat | revision
+let AUDIT_RESPONSE_MODE = sessionStorage.getItem('yonsei_fs_audit_mode') === '1';
 
 // 탭 1 (심사 증빙 열람) 상태
 let AUDIT_STATE = {
@@ -1930,9 +1931,11 @@ function doLogout(msg = '') {
   AUTH_TOKEN = '';
   CURRENT_USER = null;
   BOOT_DATA = null;
+  AUDIT_RESPONSE_MODE = false;
   VIEWER_STATE.open = false;
   sessionStorage.removeItem('yonsei_fs_token');
   sessionStorage.removeItem('yonsei_fs_user');
+  sessionStorage.removeItem('yonsei_fs_audit_mode');
   renderLoginScreen();
   if (msg) showToast(msg);
 }
@@ -1953,7 +1956,29 @@ async function bootstrapSystem(forceRefresh = false) {
 // ==============================================================================
 // 2. 메인 앱 쉘 (반응형 상단 바 + 드래그 비율 조절 + 자동 맞춤 뷰어)
 // ==============================================================================
+function toggleAuditResponseMode() {
+  AUDIT_RESPONSE_MODE = !AUDIT_RESPONSE_MODE;
+  sessionStorage.setItem('yonsei_fs_audit_mode', AUDIT_RESPONSE_MODE ? '1' : '0');
+  if (AUDIT_RESPONSE_MODE && (ACTIVE_TAB === 'deadline' || ACTIVE_TAB === 'revision')) {
+    ACTIVE_TAB = 'audit';
+    if (VIEWER_STATE.revCompare && VIEWER_STATE.revCompare.active) {
+      closeRightViewer();
+      showToast('🔒 심사 대응 모드 ON — 법정 기한 현황 · 기준서 제·개정 관리 탭을 숨겼습니다.');
+      return;
+    }
+  }
+  renderMainShell();
+  showToast(
+    AUDIT_RESPONSE_MODE
+      ? '🔒 심사 대응 모드 ON — 법정 기한 현황 · 기준서 제·개정 관리 탭을 숨겼습니다.'
+      : '🔓 심사 대응 모드 해제 — 전체 메뉴 탭이 다시 표시됩니다.'
+  );
+}
+
 function switchMainTab(tabKey) {
+  if (AUDIT_RESPONSE_MODE && (tabKey === 'deadline' || tabKey === 'revision')) {
+    tabKey = 'audit';
+  }
   ACTIVE_TAB = tabKey;
   renderMainShell();
   if (tabKey === 'archive' && !ARCHIVE_STATE.catData) {
@@ -2001,12 +2026,18 @@ function renderMainShell() {
       <nav class="main-nav">
         <button class="nav-tab ${ACTIVE_TAB === 'audit' ? 'active' : ''}" onclick="switchMainTab('audit')">📄 심사 증빙 열람</button>
         <button class="nav-tab ${ACTIVE_TAB === 'archive' ? 'active' : ''}" onclick="switchMainTab('archive')">🗂️ 문서 보관함 · 등록</button>
-        <button class="nav-tab ${ACTIVE_TAB === 'deadline' ? 'active' : ''}" onclick="switchMainTab('deadline')">📊 법정 기한 현황</button>
+        ${!AUDIT_RESPONSE_MODE ? `<button class="nav-tab ${ACTIVE_TAB === 'deadline' ? 'active' : ''}" onclick="switchMainTab('deadline')">📊 법정 기한 현황</button>` : ''}
         <button class="nav-tab ${ACTIVE_TAB === 'chat' ? 'active' : ''}" onclick="switchMainTab('chat')">⚖️ AI 규정 · 심사 대화창</button>
-        <button class="nav-tab ${ACTIVE_TAB === 'revision' ? 'active' : ''}" onclick="switchMainTab('revision')">🛠️ 기준서 제·개정 관리</button>
+        ${!AUDIT_RESPONSE_MODE ? `<button class="nav-tab ${ACTIVE_TAB === 'revision' ? 'active' : ''}" onclick="switchMainTab('revision')">🛠️ 기준서 제·개정 관리</button>` : ''}
       </nav>
 
       <div class="user-tools">
+        <button type="button" class="btn btn-ghost-light"
+          style="${AUDIT_RESPONSE_MODE ? 'background:rgba(16,185,129,0.24); border-color:#6EE7B7; color:#ECFDF5; font-weight:800;' : ''}"
+          onclick="toggleAuditResponseMode()"
+          title="${AUDIT_RESPONSE_MODE ? '심사 대응 모드 활성 중 — 클릭하면 법정 기한 현황 · 기준서 제·개정 관리 탭이 다시 표시됩니다' : '심사 대응 모드 켜기 — 법정 기한 현황 · 기준서 제·개정 관리 탭을 화면에서 숨깁니다'}">
+          ${AUDIT_RESPONSE_MODE ? '🔒 심사대응중' : '🛡️ 심사대응모드'}
+        </button>
         ${renderGwBridgeStatusBadgeHtml()}
         ${cacheBadge}
         <button class="btn btn-ghost-light" onclick="openSyncModal()" title="드라이브 신규 파일 DB 반영 및 본문 텍스트 인덱싱">🔄 동기화 (${BOOT_DATA.indexed_pdf_count})</button>
@@ -2115,6 +2146,9 @@ function detachViewerResizeObserver() {
 }
 
 function renderCenterContentByTab() {
+  if (AUDIT_RESPONSE_MODE && (ACTIVE_TAB === 'deadline' || ACTIVE_TAB === 'revision')) {
+    ACTIVE_TAB = 'audit';
+  }
   if (ACTIVE_TAB === 'audit') return renderAuditCenterHtml();
   if (ACTIVE_TAB === 'archive') return renderArchiveCenterHtml();
   if (ACTIVE_TAB === 'deadline') return renderDeadlineCenterHtml();
