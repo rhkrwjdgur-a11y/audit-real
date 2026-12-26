@@ -1,4 +1,4 @@
-# Build: 2026-12-26 02:25 KST — 하이브리드 원본셀 부분덮어쓰기(In-Place) + 파이썬 벡터 선분 2D 표복원 + 3-Pass 화이트리스트 잠금 + 표 세로폭(⇕)/행높이 드래그 엔진 패치본
+# Build: 2026-12-26 13:25 KST — 검사·점검 전용 상단 규격 마스터 바(법령·운영기준·유형별 자가품질표) & 개별문서 내용전담 AI 브리핑 + 4단계 범용 스코프·Pass 3 양방향 잠금 완결본
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -3196,6 +3196,633 @@ def resolve_citation_item_to_doc(cit: Dict[str, Any], latest_pool: List[Dict[str
 # ==============================================================================
 # 8. FastAPI 요청 모델 & 엔드포인트
 # ==============================================================================
+# ==============================================================================
+# 7-B. 검사·점검·검증 문서 전용 확정 법적·사내 운영 규격 마스터 사전 (인증서·인허가·교육·기준서 원문은 자동 제외)
+# ==============================================================================
+INSPECTION_SPEC_MASTER: Dict[str, Dict[str, Any]] = {
+    "SPEC_SELF_QUALITY": {
+        "spec_id": "SPEC_SELF_QUALITY",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ 법정 의무 검사",
+        "title": "자가품질검사 실시 근거 및 아산공장 품목별 운영 기준",
+        "one_line": "일반식품은 「식품위생법 시행규칙」 별표 12에 따라 유형별 법정 주기(1~3개월)마다 대표 1개 품목 이상을 검사하며, 유제품은 「축산물 위생관리법 시행규칙」 별표 5에 따라 매월 유형별 1회 이상 검사하되 1년 누적 기준으로 전년도 생산 품목 가짓수의 50%(12개 초과 시 생산중량 1~3위 포함 최소 6개 품목) 이상을 순환 검사합니다.",
+        "legal_basis": "일반식품은 「식품위생법」 제31조 및 같은 법 시행규칙 제31조 [별표 12]·「식품등의 자가품질검사 규정」, 유제품은 「축산물 위생관리법」 제12조 및 같은 법 시행규칙 제14조 [별표 5]·「축산물의 자가품질검사 규정」 제6조와 사내 검사관리규정에 의거하여 실시합니다.",
+        "operation_rule": "일반식품은 동일 검사항목을 적용받는 식품유형별 대표 1개 품목 이상을 법정 주기(액상차·커피 3개월, 두유·과채·유산균·혼합음료 2개월, 환자용 영양조제식품 1개월)마다 검사하고, 축산물(우유류·가공유류·발효유류)은 매월 1회 이상 실시하면서 연간 서로 다른 품목 가짓수 의무 기준을 충족하도록 순환 운영합니다.",
+        "action_rule": "식품공전 유형별 규격 전 항목 적합 여부를 확인하며, 만약 부적합 발생 시 즉시 출고·유통 중지, 식약처 보고 및 제품회수관리기준서에 따른 회수·원인분석 시정조치를 시행합니다.",
+        "std_jump_label": "검사관리규정",
+        "std_jump_keywords": ["검사관리", "자가품질", "품질-P-"],
+        "spec_table": {
+            "caption": "📊 아산공장 보유 식품·축산물 유형별 법정 자가품질검사 주기 및 품목 선정 기준표",
+            "headers": ["법령 구분", "아산공장 보유 세부 유형", "법정 검사 주기", "동일 유형 내 품목 선정 기준", "법적 근거 조문"],
+            "rows": [
+                {
+                    "match_tokens": ["액상차", "다류", "커피"],
+                    "cells": [
+                        "일반식품 (다류·커피)",
+                        "액상차, 커피",
+                        "3개월마다 1회 이상",
+                        "동일 검사항목을 적용받는 경우 식품유형별 대표 1개 품목 이상 선정 검사",
+                        "식품위생법 시행규칙 제31조 [별표 12] 제6호가목 1)"
+                    ]
+                },
+                {
+                    "match_tokens": ["두유", "원액두유", "가공두유", "과채주스", "과채음료", "주스", "유산균음료", "혼합음료", "음료", "스위플"],
+                    "cells": [
+                        "일반식품 (두유·음료류)",
+                        "원액두유, 가공두유, 과·채주스, 과·채음료, 유산균음료, 혼합음료",
+                        "2개월마다 1회 이상 (단, 비가열음료 해당 시 1개월마다 1회 이상)",
+                        "동일 검사항목을 적용받는 경우 식품유형별 대표 1개 품목 이상 선정 검사",
+                        "식품위생법 시행규칙 제31조 [별표 12] 제6호가목 3)"
+                    ]
+                },
+                {
+                    "match_tokens": ["환자", "균형영양", "당뇨", "암환자", "영양조제", "특수의료"],
+                    "cells": [
+                        "일반식품 (특수의료용도)",
+                        "일반환자용 균형영양조제식품, 당뇨환자용·암환자용 영양조제식품",
+                        "1개월마다 1회 이상",
+                        "동일 검사항목을 적용받는 경우 세부 식품유형별 대표 1개 품목 이상 선정 검사",
+                        "식품위생법 시행규칙 제31조 [별표 12] 제6호가목 4)"
+                    ]
+                },
+                {
+                    "match_tokens": ["우유", "시유", "멸균유", "가공유", "바나나", "초코", "딸기", "발효유", "요거트", "그릭", "유당분해", "락토프리"],
+                    "cells": [
+                        "축산물가공품 (유가공업)",
+                        "우유류(우유·유당분해우유 등), 가공유류, 발효유류(발효유·농후발효유)",
+                        "1개월마다 1회 이상 (성상·이물은 생산단위별 1회 이상)",
+                        "매월 유형별 1회 이상 검사하되 1년 누적 기준: ① 전년도 생산 품목 가짓수 12개 이하 시 전체 가짓수의 50% 이상(소수점 반올림), ② 12개 초과 시 전년도 생산중량 1~3위 품목을 필수 포함하여 최소 6개 품목 이상 순환 검사",
+                        "축산물 위생관리법 시행규칙 제14조 [별표 5] · 고시 제6조"
+                    ]
+                }
+            ],
+            "footnotes": [
+                "※ HACCP 우수업소 특례: 일반식품은 「식품위생법 시행규칙」 제31조의2(정기 조사·평가 만점의 90% 이상 시 면제), 축산물은 「축산물 위생관리법」 제12조제5항(자가품질 항목 포함 HACCP 기준 준수 또는 정기 조사·평가 총점 95% 이상 시 통보일로부터 1년간 면제) 기준을 따릅니다.",
+                "※ 식약처장이 식중독 발생위험 기간으로 별도 지정·고시한 기간에는 일반식품 주기가 3개월➔1개월, 2개월➔15일, 1개월➔1주일마다 1회 이상으로 단축 적용됩니다."
+            ]
+        },
+        "gw_forms": ["자가품질검사 검사결과"],
+        "drive_kws": []
+    },
+    "SPEC_WATER_TAP": {
+        "spec_id": "SPEC_WATER_TAP",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ 법정 · 선행요건 의무",
+        "title": "먹는물(상수도) 공인기관 수질검사 기준",
+        "one_line": "「식품 및 축산물 안전관리인증기준(HACCP 고시)」 선행요건 및 「먹는물관리법」 수질기준에 의거하여, 제조·배합·세척에 사용하는 용수를 연 1회 이상 공인 먹는물 수질검사기관에 전 항목 의뢰해 적합 판정을 확인합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 [별표 1] 선행요건 관리기준(용수관리) 및 「먹는물관리법」 먹는물 수질기준에 의거하여 실시합니다.",
+        "operation_rule": "제품 제조·가공 및 설비 세척(CIP)에 사용되는 상수도 용수에 대해 연 1회 이상 공인 수질검사기관에 먹는물 수질기준 전 항목 검사를 의뢰하며, 사내 자체 미생물·잔류염소 점검을 병행합니다.",
+        "action_rule": "먹는물 수질기준 전 항목 적합 판정 용수만 생산에 투입하며, 이상 발생 시 즉시 용수 공급 차단·배관 세척소독 및 재검사 적합 확인 후 재가동합니다.",
+        "std_jump_label": "용수관리기준서",
+        "std_jump_keywords": ["용수관리", "수질", "선행요건"],
+        "gw_forms": [],
+        "drive_kws": ["수질검사_먹는물"]
+    },
+    "SPEC_WATER_GROUND": {
+        "spec_id": "SPEC_WATER_GROUND",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ 법정 의무 검사",
+        "title": "지하수 공인기관 정기 수질검사 기준",
+        "one_line": "「식품위생법 시행규칙」 별표 14·「축산물 위생관리법 시행규칙」 별표 12 영업자 준수사항 및 「먹는물관리법」에 의거하여, 비수돗물(지하수) 사용 시 연 1회 이상 먹는물 수질검사기관 전 항목 검사를 실시합니다.",
+        "legal_basis": "「식품위생법 시행규칙」 [별표 14], 「축산물 위생관리법 시행규칙」 [별표 12], 「지하수법」 제20조 및 HACCP 선행요건(용수관리)에 의거하여 실시합니다.",
+        "operation_rule": "공장 내 지하수에 대해 매년 1회 이상 공인 먹는물 수질검사기관에 전 항목 수질검사를 의뢰하여 적합 여부를 검증합니다.",
+        "action_rule": "수질기준 전 항목 적합 시에만 사용하며, 부적합 시 해당 취수원 사용 즉시 중지, 정수·살균설비 점검 및 재검사 적합 판정 후 사용합니다.",
+        "std_jump_label": "용수관리기준서",
+        "std_jump_keywords": ["용수관리", "지하수", "선행요건"],
+        "gw_forms": [],
+        "drive_kws": ["수질검사_지하수"]
+    },
+    "SPEC_WATER_NORO": {
+        "spec_id": "SPEC_WATER_NORO",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ 법정 · 고시 의무",
+        "title": "지하수 노로바이러스 검사 기준",
+        "one_line": "식약처 지하수 노로바이러스 관리 기준 및 HACCP 선행요건(용수관리)에 의거하여, 지하수 취수원에 대해 정기적으로 공인기관 노로바이러스 불검출 검사를 실시하고 관리합니다.",
+        "legal_basis": "「식품위생법」 영업자 위생관리 준수사항 및 「식품 및 축산물 안전관리인증기준(HACCP 고시)」 용수 미생물 안전성 검증 기준에 의거합니다.",
+        "operation_rule": "지하수 사용 시설의 식중독 예방을 위해 정기 주기마다 노로바이러스 검사를 실시하여 '불검출' 상태를 확인하고 살균·여과 장치를 상시 가동합니다.",
+        "action_rule": "노로바이러스 검출 시 즉시 지하수 사용을 전면 중단하고 관정·물탱크·배관 소독 및 관할 기관 조치 후 재검사를 통해 불검출을 확인합니다.",
+        "std_jump_label": "용수관리기준서",
+        "std_jump_keywords": ["용수관리", "위생관리"],
+        "gw_forms": [],
+        "drive_kws": ["수질검사_노로"]
+    },
+    "SPEC_WATER_TANK": {
+        "spec_id": "SPEC_WATER_TANK",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ 법정 의무 관리",
+        "title": "저수조(물탱크) 반기 정기 청소·소독 기준",
+        "one_line": "「수도법」 제33조제2항 및 같은 법 시행규칙 제22조의3에 의거하여 6개월마다 1회 이상(반기 1회, 연 2회) 전문 저수조청소업체를 통해 청소·소독을 실시하고 매월 위생상태를 점검합니다.",
+        "legal_basis": "「수도법」 제33조제2항, 「수도법 시행규칙」 제22조의3(대형건축물·시설 저수조 위생조치) 및 사내 용수관리기준서에 의거하여 시행합니다.",
+        "operation_rule": "상·하반기 각 1회(6개월 주기) 등록된 전문 저수조청소업체에 위탁하여 물탱크 내부 물 빼기, 고압 세척·소독 및 잔류염소·탁도·수소이온농도(pH) 간이 수질 확인을 실시하며, 월 1회 이상 저수조 주변·시건장치 위생점검을 병행합니다.",
+        "action_rule": "청소·소독 필증과 전·중·후 사진 결과보고서를 보관하며, 균열·누수나 수질 이상 발견 시 즉시 보수 및 재소독 조치를 시행합니다.",
+        "std_jump_label": "용수관리기준서",
+        "std_jump_keywords": ["용수관리", "제조시설관리"],
+        "gw_forms": [],
+        "drive_kws": ["저수조청소"]
+    },
+    "SPEC_GW_WATER": {
+        "spec_id": "SPEC_GW_WATER",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ 선행요건 · 사내 기준",
+        "title": "제조·공정 용수 정기 자체 수질 모니터링 기준",
+        "one_line": "HACCP 선행요건(용수관리 기준) 및 FSSC 22000(ISO/TS 22002-1)에 의거하여, 연 1회 외부 공인검사 외에 공장 내 각 사용 지점 용수의 미생물(일반세균·대장균군) 및 이화학 상태를 사내 주기에 따라 정기 검사합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준(HACCP 고시)」 선행요건 용수관리 조항, ISO/TS 22002-1(6.2 용수 공급) 및 사내 용수관리기준서에 의거합니다.",
+        "operation_rule": "원수·정수(활성탄·마이크로필터 통과수) 및 각 작업장 급수 라인별로 정기 시료를 채취하여 사내 실험실에서 미생물·잔류염소 등 수질 적합성을 상시 검증합니다.",
+        "action_rule": "사내 허용 한계치 이탈 시 즉시 필터 교체·배관 CIP 살균 및 원인 분석 후 재검사를 통해 적합 확인 시에만 공정에 공급합니다.",
+        "std_jump_label": "용수관리기준서",
+        "std_jump_keywords": ["용수관리", "검사관리"],
+        "gw_forms": ["용수 검사 성적서"],
+        "drive_kws": []
+    },
+    "SPEC_MOCK_RECALL": {
+        "spec_id": "SPEC_MOCK_RECALL",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP · FSSC 의무 검증",
+        "title": "모의회수 및 전·후방 추적성 유효성 훈련 기준",
+        "one_line": "「식품위생법」 제45조·「축산물 위생관리법」 제31조의2(위해식품 회수) 및 FSSC 22000(ISO 22000 8.9.5)에 의거하여, 연 1회 이상 가상 시나리오 기반 모의회수 및 원료➔생산➔출고 수지(Mass Balance) 추적성 훈련을 실시합니다.",
+        "legal_basis": "「식품위생법」 제45조, 「축산물 위생관리법」 제31조의2, HACCP 선행요건(회수프로그램), FSSC 22000(ISO 22000 8.9.5) 및 사내 제품회수관리기준서에 의거합니다.",
+        "operation_rule": "연 1회 이상 특정 로트(LOT)를 지정하여 투입 원·부자재 추적, 생산량·재고량·출고처(대리점·물류) 회수 대상 물량 산출 및 사내 목표 제한시간(1시간 이내 등) 내 추적 완료 여부를 실전 검증합니다.",
+        "action_rule": "물량 수지 일치율과 소요시간 목표 달성 여부를 평가하며, 지연이나 오차 발생 시 LOT 추적 체계 개선 및 재훈련 시정조치를 기록합니다.",
+        "std_jump_label": "제품회수관리기준서",
+        "std_jump_keywords": ["제품회수", "위기관리", "비상사태"],
+        "gw_forms": ["모의회수"],
+        "drive_kws": ["모의회수"]
+    },
+    "SPEC_ENV_LUX_TEMP": {
+        "spec_id": "SPEC_ENV_LUX_TEMP",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ HACCP 고시 · 사내 기준",
+        "title": "작업장 조도(540 / 220 Lux) 및 온·습도 정기 측정 기준",
+        "one_line": "「식품 및 축산물 안전관리인증기준(HACCP 고시)」 별표 1 선행요건 및 사내 작업장관리기준서에 의거하여, 선별·검사 구역 540 Lux 이상, 일반 제조·가공 작업장 220 Lux 이상 조도 및 구역별 온·습도 기준을 정기 측정합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 [별표 1] 선행요건 관리기준(채광·조명·환기·온습도 관리) 및 사내 작업장관리기준서에 의거합니다.",
+        "operation_rule": "공인 검·교정된 조도계와 온·습도계를 사용하여 정기 주기(분기/월간)로 원료·포장·완제품 검사구역(540 Lux 이상), 일반 작업실(220 Lux 이상) 및 부속 구역의 조도와 온·습도를 실측 기록합니다.",
+        "action_rule": "조도 미달 시 보호커버 세척·등기구 즉시 교체 후 재측정하며, 온·습도 이탈 시 공조·환기 설비를 조정하여 결로·미생물 증식을 예방합니다.",
+        "std_jump_label": "작업장관리기준서",
+        "std_jump_keywords": ["작업장관리", "선행요건"],
+        "gw_forms": ["온/습도, 조도 측정 결과"],
+        "drive_kws": []
+    },
+    "SPEC_CALIB_EXT": {
+        "spec_id": "SPEC_CALIB_EXT",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ HACCP 고시 · FSSC 기준",
+        "title": "측정기기 · 현장 온도센서 · 유량계 국가공인 검·교정 기준",
+        "one_line": "HACCP 고시 선행요건(계측기기 검·교정), FSSC 22000(ISO 22000 8.3) 및 「국가표준기본법」에 의거하여, CCP(살균·멸균) 및 품질검사용 핵심 온도계·유량계·저울·표준분동을 연 1회 이상 KOLAS 공인교정기관에 의뢰해 교정합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 선행요건(제조·검사설비 검·교정), ISO 22000 8.3(모니터링 및 측정의 관리) 및 사내 검사설비관리규정에 의거합니다.",
+        "operation_rule": "연간 검·교정 계획에 따라 연 1회 이상 국가공인교정기관(KOLAS)을 통해 교정을 실시하고, 교정 성적서의 불확도·보정값을 사내 허용오차 기준과 대조하여 적격 스티커를 부착 관리합니다.",
+        "action_rule": "허용오차 초과 기기는 즉시 '사용중지' 식별 후 수리·재교정 또는 폐기하며, 직전 측정 제품에 대한 품질 소급 영향 평가를 실시합니다.",
+        "std_jump_label": "검사설비관리규정",
+        "std_jump_keywords": ["검사설비", "제조시설관리", "계측기"],
+        "gw_forms": [
+            "측정기기 공인기관 검·교정 결과",
+            "현장 온도센서 공인기관 검·교정 결과",
+            "유량계 공인기관 교정 결과"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_CALIB_INT": {
+        "spec_id": "SPEC_CALIB_INT",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP · FSSC 사내 기준",
+        "title": "현장 측정기기 사내 비교 검·교정 기준",
+        "one_line": "HACCP 선행요건 및 사내 검사설비관리규정에 의거하여, 국가공인 교정을 필한 표준 기준기(표준온도계·표준분동)와 현장 일반 계측기를 정기 주기로 비교 교정하여 측정 정밀도를 유지합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 선행요건(계측기 관리), ISO 22000 8.3 및 사내 검사설비관리규정에 의거합니다.",
+        "operation_rule": "공인교정이 유효한 사내 표준 기준기를 기준으로 현장 온도계·저울·비중계 등의 오차를 정기 비교 측정하고 보정값 및 적합 여부를 기록합니다.",
+        "action_rule": "사내 허용오차 범위를 벗어난 계측기는 즉시 현장 회수(격리) 후 조정·외부 재교정 또는 교체 조치합니다.",
+        "std_jump_label": "검사설비관리규정",
+        "std_jump_keywords": ["검사설비", "제조시설관리"],
+        "gw_forms": ["자체 측정기기 검·교정결과"],
+        "drive_kws": []
+    },
+    "SPEC_MAGNET_GAUSS": {
+        "spec_id": "SPEC_MAGNET_GAUSS",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP 이물관리 기준",
+        "title": "공정 자력기기(자석봉 10,000 Gauss 이상) 정기 점검 기준",
+        "one_line": "HACCP 선행요건(이물관리) 및 사내 이물관리기준서에 의거하여, 원료 투입·배관 내 영구자석(자석봉)의 자력이 10,000 Gauss 이상 유지되는지 가우스메타로 정기 측정하고 포집 금속이물 유무를 점검합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 선행요건(금속 등 이물 혼입 방지), ISO/TS 22002-1(10.3) 및 사내 이물관리기준서에 의거합니다.",
+        "operation_rule": "교정된 가우스메타(Gauss Meter)를 사용해 공정별 자석봉 표면 자력이 사내 관리기준(10,000 Gauss 이상)을 충족하는지 정기 측정하며, 자석봉 파손 및 철편 흡착 상태를 함께 확인합니다.",
+        "action_rule": "기준 자력(10,000 Gauss) 미달 시 즉시 신품 자석봉으로 교체하며, 금속성 이물 다량 포집 시 원료·설비 마모 원인을 역추적해 시정조치합니다.",
+        "std_jump_label": "이물관리기준서",
+        "std_jump_keywords": ["이물관리", "제조시설관리"],
+        "gw_forms": ["자력기기 점검 결과"],
+        "drive_kws": []
+    },
+    "SPEC_ALLERGEN_VERIF": {
+        "spec_id": "SPEC_ALLERGEN_VERIF",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP · FSSC 유효성 검증",
+        "title": "공용 라인 알러겐 교차오염 방지 및 CIP 세척 유효성 검증 기준",
+        "one_line": "「식품등의 표시기준」(알레르기 유발물질 관리), HACCP 선행요건 및 FSSC 22000 추가요구사항(알러겐 관리)에 의거하여, 알러겐 품목 생산 후 CIP 세척수·접촉면에 대해 알러겐 검출키트 및 미생물 검사를 실시해 세척 유효성을 검증합니다.",
+        "legal_basis": "「식품등의 표시기준」 알레르기 유발물질 혼입 방지 기준, FSSC 22000 Additional Requirements(Allergen Management) 및 사내 알러겐관리기준서에 의거합니다.",
+        "operation_rule": "이종 알러겐 함유 제품 생산 종료 및 본 세척(CIP) 완료 후 최종 헹굼수 또는 설비 표면 스왑 시료를 채취하여 알러겐 잔류 불검출(음성)과 미생물 적합 여부를 정기 검증합니다.",
+        "action_rule": "양성(검출) 또는 미생물 기준 초과 시 즉시 후속 품목 생산을 보류하고 CIP 세척 조건을 재설정하여 재세척·재검증 음성 확인 후 가동합니다.",
+        "std_jump_label": "알러겐관리기준서",
+        "std_jump_keywords": ["알러겐관리", "위생관리"],
+        "gw_forms": ["알러겐 및 미생물 검증 결과"],
+        "drive_kws": []
+    },
+    "SPEC_CIP_SANITIZER": {
+        "spec_id": "SPEC_CIP_SANITIZER",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP 선행요건 검증",
+        "title": "CIP 세척제 · 현장 소독제 농도 및 잔류세제 검증 기준",
+        "one_line": "HACCP 선행요건(세척·소독 관리) 및 사내 위생관리기준서에 의거하여, CIP 산·알칼리 세척액(가성소다·질산 등)과 작업자 손·발판 소독수(염소계 200 ppm 등) 적정 농도 및 헹굼 후 잔류세제 없음을 정기 검증합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 [별표 1] 선행요건(세척 및 소독), ISO/TS 22002-1(11.2) 및 사내 위생관리기준서에 의거합니다.",
+        "operation_rule": "적정법·농도측정지·pH 측정기를 통해 CIP 세척탱크 농도와 현장 소독조 농도가 설정 기준 범위 내에 있는지 검증하며, 최종 헹굼수의 pH 중성(잔류세제 불검출) 여부를 확인합니다.",
+        "action_rule": "농도 미달 시 약품 보충·재세척을 실시하고, 잔류세제 확인 시 중성(불검출)이 확인될 때까지 추가 헹굼 후 생산을 개시합니다.",
+        "std_jump_label": "위생관리기준서",
+        "std_jump_keywords": ["위생관리", "선행요건"],
+        "gw_forms": ["세척.소독제 농도 검증 결과"],
+        "drive_kws": []
+    },
+    "SPEC_H2O2_PACK": {
+        "spec_id": "SPEC_H2O2_PACK",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ 식품공전 · CCP 유효성 검증",
+        "title": "무균·살균 포장재(테트라팩·콤비팩·카톤팩) 과산화수소 잔류 검증 기준",
+        "one_line": "식품공전(기구·용기 살균제 과산화수소 잔류 허용기준 0.5 ppm 이하) 및 품목별 HACCP PLAN(포장지 멸균 CCP 검증)에 의거하여, 과산화수소 살균·건조 공정을 거친 충전 용기 내 잔류 과산화수소 적합 여부를 정기 검증합니다.",
+        "legal_basis": "「식품의 기준 및 규격」 및 「식품첨가물의 기준 및 규격」(과산화수소 사용·잔류 기준)과 품목별 HACCP 관리기준서(CCP 포장지 멸균 검증)에 의거합니다.",
+        "operation_rule": "테트라팩·콤비팩·카톤팩 각 충전기 라인별로 포장지 과산화수소 살균 및 열풍 건조 후 증류수 충전 시료를 채취하여 잔류 과산화수소가 법정·사내 한계기준 이내(불검출/기준 이하)임을 정기 검증합니다.",
+        "action_rule": "잔류 기준 초과 시 즉시 해당 충전기 가동 중지, 건조 히터 온도·에어 나이프 점검 및 전후 생산품 격리 확인 후 재검증을 실시합니다.",
+        "std_jump_label": "HACCP 관리기준서",
+        "std_jump_keywords": ["두유", "멸균유", "음료", "환자식", "HACCP"],
+        "gw_forms": [
+            "테트라팩 과산화수소 잔류여부 검증 결과",
+            "콤비팩 과산화수소 잔류여부 검증 결과",
+            "카톤팩 과산화수소 잔류여부 검증 결과"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_HAND_HYGIENE": {
+        "spec_id": "SPEC_HAND_HYGIENE",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP 개인위생 검증",
+        "title": "작업자 손 세척·소독 위생미생물 검증 기준",
+        "one_line": "HACCP 선행요건(개인위생 관리) 및 사내 위생관리기준서에 의거하여, 청결·일반구역 작업자의 손(또는 착용 장갑) 표면 위생지표균·황색포도상구균 오염 여부를 정기 스왑 검사하여 손 소독 유효성을 검증합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 선행요건(종사자 개인위생) 및 사내 위생관리기준서·장갑관리기준서에 의거합니다.",
+        "operation_rule": "공정별 작업자를 대상으로 손 세척·소독 후 스왑(Swab) 시료를 채취해 사내 미생물 실험실에서 일반세균·대장균군·식중독균 오염 여부를 정기 모니터링합니다.",
+        "action_rule": "사내 기준치 초과 작업자 발생 시 즉시 올바른 손 세척·소독 재교육을 실시하고 재검사 적합을 확인합니다.",
+        "std_jump_label": "위생관리기준서",
+        "std_jump_keywords": ["위생관리", "장갑관리"],
+        "gw_forms": ["작업자 손 위생검사 결과"],
+        "drive_kws": []
+    },
+    "SPEC_AIR_FALLOUT": {
+        "spec_id": "SPEC_AIR_FALLOUT",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP · FSSC 환경모니터링",
+        "title": "작업장 · 클린벤치 · 미생물실 공중 낙하세균 모니터링 기준",
+        "one_line": "HACCP 선행요건(청결구역 공기질 관리) 및 FSSC 22000 환경모니터링 요구사항에 의거하여, 청결구역·일반구역 작업장과 실험실(클린벤치·미생물실)의 공중 낙하세균·진균 수를 정기 측정해 공기 중 2차 오염을 예방합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 선행요건(작업장 청결도·환기 관리), FSSC 22000(Environmental Monitoring) 및 사내 작업장관리기준서에 의거합니다.",
+        "operation_rule": "구역별 지정 포인트에 배지(Plate)를 일정 시간 노출·배양하여 집락 수(CFU)가 청결구역/일반구역/무균실험실별 사내 허용 한계치 이내인지 정기 검증합니다.",
+        "action_rule": "허용 기준 초과 시 공조기(HEPA·프리필터) 점검·교체 및 작업장 환경 소독을 실시한 후 재측정하여 적합 여부를 확인합니다.",
+        "std_jump_label": "작업장관리기준서",
+        "std_jump_keywords": ["작업장관리", "위생관리"],
+        "gw_forms": [
+            "낙하세균 검사 결과",
+            "클린벤치 낙하세균 검사 결과",
+            "미생물실 낙하세균 검사 결과"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_SURFACE_ATP": {
+        "spec_id": "SPEC_SURFACE_ATP",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP · FSSC 세척검증",
+        "title": "설비·도구 제품 접촉면 표면오염도(ATP · 미생물) 검사 기준",
+        "one_line": "HACCP 선행요건(설비 세척·살균 검증) 및 FSSC 22000 환경모니터링에 의거하여, CIP·COP 세척 후 설비·배관·작업도구 접촉면의 ATP(RLU) 및 미생물 잔류 오염도를 정기 측정해 세척 유효성을 검증합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 선행요건(기계·기구류 세척·소독), ISO/TS 22002-1(11.3) 및 사내 위생관리기준서에 의거합니다.",
+        "operation_rule": "세척·소독이 완료된 충전노즐, 탱크, 배관, 작업대 등 제품 직접 접촉면을 스왑 채취하여 사내 표면오염도 허용 기준 충족 여부를 정기 확인합니다.",
+        "action_rule": "기준 초과 지점 발견 시 즉시 분해 세척·재소독을 실시하고 재측정 적합 확인 후 생산에 투입합니다.",
+        "std_jump_label": "위생관리기준서",
+        "std_jump_keywords": ["위생관리", "제조시설관리"],
+        "gw_forms": ["표면오염도 검사 결과"],
+        "drive_kws": []
+    },
+    "SPEC_UTIL_AIR_COND": {
+        "spec_id": "SPEC_UTIL_AIR_COND",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ FSSC 유틸리티·환경 검증",
+        "title": "압축공기 및 작업장 응결수 미생물 모니터링 기준",
+        "one_line": "FSSC 22000(ISO/TS 22002-1 6.5 압축공기 및 가스 / 환경모니터링) 및 HACCP 선행요건에 의거하여, 제품·포장재 접촉 압축공기 라인과 작업장 냉각·배관 응결수의 미생물 오염 여부를 정기 검사합니다.",
+        "legal_basis": "ISO/TS 22002-1(6.5 압축공기 및 기타 가스), FSSC 22000 환경모니터링 요구사항 및 사내 제조시설관리기준서·위생관리기준서에 의거합니다.",
+        "operation_rule": "충전기·공정용 압축공기 제균필터 말단 토출 에어를 포집 배양하고 작업장 내 응결수 발생 취약 지점을 채취하여 미생물(세균·진균·리스테리아 등) 오염 유무를 정기 검증합니다.",
+        "action_rule": "미생물 기준 초과 시 에어 제균필터 즉시 교체·라인 소독 및 응결수 제거·공조 개선 조치를 시행한 뒤 재검증합니다.",
+        "std_jump_label": "제조시설관리기준서",
+        "std_jump_keywords": ["제조시설관리", "부대시설관리", "위생관리"],
+        "gw_forms": ["압축공기 미생물검사 결과", "응결수 미생물검사 결과"],
+        "drive_kws": []
+    },
+    "SPEC_MICRO_LAB": {
+        "spec_id": "SPEC_MICRO_LAB",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ 사내 출하 · 미생물 관리",
+        "title": "원료 · 공정 · 완제품 미생물 시험 및 병원성 배지 수불 관리 기준",
+        "one_line": "식품공전 품목별 미생물 규격 및 사내 검사관리규정·실험실 안전관리 기준에 의거하여, 생산 로트·OEM 제품별 위생지표균(세균수·대장균군) 및 식중독균 검사를 실시하고 병원성 배지·균주 수불을 기록 관리합니다.",
+        "legal_basis": "「식품의 기준 및 규격」(품목별 미생물 규격), FSSC 22000 품질·실험실 관리 요구사항 및 사내 검사관리규정에 의거합니다.",
+        "operation_rule": "생산일자·로트별 시료를 공인 시험법(식품공전 시험법)에 준해 배양·판독하여 출하 적합성을 판정하며, 병원성 미생물 시험용 선택배지는 입고·사용·고압증기멸균 폐기 수량을 수불부로 엄격히 통제합니다.",
+        "action_rule": "미생물 규격 이탈 시 해당 로트 전량 출하 보류(부적합 격리), 원인 공정 역추적 및 시정조치 절차를 가동합니다.",
+        "std_jump_label": "검사관리규정",
+        "std_jump_keywords": ["검사관리", "부적합"],
+        "gw_forms": [
+            "미생물 검사 일보",
+            "병원성 미생물 배지 수불부",
+            "아이스크림 미생물 검사 일보",
+            "크림빵 미생물 검사 결과",
+            "크림떡 검사 일보"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_STERILE_INCUB": {
+        "spec_id": "SPEC_STERILE_INCUB",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ 멸균 · 상온 보존성 검증",
+        "title": "멸균·살균 제품 상업적 무균성 및 가온 배양검사 기준",
+        "one_line": "식품공전 멸균제품 세균발육시험 기준 및 사내 검사관리규정에 의거하여, 생산 로트별 샘플을 가온 배양(30~37℃ / 55℃ 등) 및 상온 보존 후 pH 변화·팽창·관능·미생물 이상 유무를 확인해 출하 안전성을 검증합니다.",
+        "legal_basis": "「식품의 기준 및 규격」 멸균제품 규격(세균발육 음성) 및 사내 검사관리규정·품목별 HACCP 검증 절차에 의거합니다.",
+        "operation_rule": "테트라팩·콤비팩·병포장 등 생산 로트별 대표 시료를 정해진 온도와 기간 동안 배양한 뒤 외관(팩 팽창·누액), pH 편차, 관능 및 무균 상태를 전수 확인합니다.",
+        "action_rule": "배양 중 pH 급변, 가스 팽창 또는 세균 발육 징후 발생 시 즉시 해당 로트 출하 정지 및 멸균기·무균충전기 CCP 긴급 점검을 실시합니다.",
+        "std_jump_label": "검사관리규정",
+        "std_jump_keywords": ["검사관리", "멸균유", "두유"],
+        "gw_forms": [
+            "상업적 무균테스트 결과 보고서",
+            "상온제품 배양검사 일보",
+            "우유류 샘플 상온검사일보",
+            "병포장기 제품 상온검사 일보"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_SHELF_LIFE": {
+        "spec_id": "SPEC_SHELF_LIFE",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ 소비기한 품질 유효성 검증",
+        "title": "냉장 · 상온 완제품 소비기한 만료 시점 품질 검증 기준",
+        "one_line": "「식품등의 소비기한 설정기준」(식약처 고시) 및 사내 검사관리규정에 의거하여, 보관시료를 설정된 소비기한 만료(경과) 시점까지 실제 유통온도(냉장/상온)로 보관한 뒤 미생물·이화학·관능 적합성을 실증 확인합니다.",
+        "legal_basis": "「식품, 식품첨가물, 축산물 및 건강기능식품의 소비기한 설정기준」 및 사내 검사관리규정에 의거합니다.",
+        "operation_rule": "생산 로트별 보존시료를 소비기한 만료 시점까지 냉장(0~10℃) 또는 실온 보관 후 개봉하여 세균수·대장균군·산도·pH·관능(이취·층분리·응고) 품질 유지 여부를 정기 검증합니다.",
+        "action_rule": "소비기한 내 품질 저하 징후 발견 시 원인 공정·포장 기밀성 분석 및 소비기한 재검토 시정조치를 시행합니다.",
+        "std_jump_label": "검사관리규정",
+        "std_jump_keywords": ["검사관리", "보관"],
+        "gw_forms": [
+            "상온제품 소비기한 만료 검증 결과",
+            "우유류 냉장 보관 소비기한 경과 후 검사 결과"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_CCP_DAIRY": {
+        "spec_id": "SPEC_CCP_DAIRY",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ HACCP 중요관리점(CCP)",
+        "title": "유제품(우유 · 발효유) 제조·포장 공정관리 및 CCP 모니터링 기준",
+        "one_line": "「식품 및 축산물 안전관리인증기준(HACCP 고시)」 및 아산공장 우유·발효유 HACCP 관리기준서에 의거하여, 살균 온도·시간, 여과망(스트레이너) 파손 여부, 금속검출기 감도 등 중요관리점(CCP) 한계기준을 작업 중 상시 모니터링합니다.",
+        "legal_basis": "「축산물 위생관리법」 제9조, 「식품 및 축산물 안전관리인증기준」 및 사내 우유·발효유 HACCP 관리기준서(HACCP PLAN)에 의거합니다.",
+        "operation_rule": "작업 시작 전·생산 중 정해진 모니터링 주기마다 살균기 온도·유량, 여과망 무결성, 냉각·배양 온도 및 포장 금속검출기 표준시편 통과 여부를 실시간 점검·결재합니다.",
+        "action_rule": "한계기준(CL) 이탈 시 즉시 라인 자동 전환(회송) 또는 가동 중지, 이탈 시점 이후 생산품 전량 격리 및 재살균·폐기 등 HACCP 개선조치를 실행합니다.",
+        "std_jump_label": "우유·발효유 HACCP 기준서",
+        "std_jump_keywords": ["우유", "발효유", "HACCP PLAN"],
+        "gw_forms": [
+            "우유 포장 공정관리 일보",
+            "발효유 공정관리 일보",
+            "발효유 포장 공정관리 일보"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_CCP_SOY_ASEPTIC": {
+        "spec_id": "SPEC_CCP_SOY_ASEPTIC",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ HACCP 중요관리점(CCP)",
+        "title": "원액두유 · 상온 멸균제품 공정관리 및 CCP 모니터링 기준",
+        "one_line": "「식품 및 축산물 안전관리인증기준(HACCP 고시)」 및 아산공장 원액두유·가공두유·음료·환자식 HACCP 관리기준서에 의거하여, 유액 멸균/살균 온도·시간, 여과망(30메쉬 등), 무균충전 포장지 과산화수소 멸균 등 CCP 한계기준을 상시 모니터링합니다.",
+        "legal_basis": "「식품위생법」 제48조, 「식품 및 축산물 안전관리인증기준」 및 품목별(원액두유·두유·음료·환자식) HACCP 관리기준서에 의거합니다.",
+        "operation_rule": "생산 배치·시간대별로 UHT 멸균/살균 온도·유지시간, 스트레이너 여과망 전·후 파손 점검, 무균포장기 챔버 압력·과산화수소 농도/건조온도를 모니터링하고 기록합니다.",
+        "action_rule": "한계기준 이탈 발생 시 즉시 충전 중단·이탈품 격리 후 HACCP PLAN에 정해진 개선조치 및 재검증을 완료해야 재가동합니다.",
+        "std_jump_label": "두유·상온 HACCP 기준서",
+        "std_jump_keywords": ["두유", "원액두유", "음료", "환자식", "HACCP PLAN"],
+        "gw_forms": [
+            "두유액(원액두유) 공정관리 일보",
+            "상온제품 공정 관리 일보"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_PROD_QC_DAILY": {
+        "spec_id": "SPEC_PROD_QC_DAILY",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ 사내 로트별 출하검사",
+        "title": "품목별 완제품 · 반제품 사내 이화학 · 관능 출하검사 기준",
+        "one_line": "식품공전 품목별 성분규격, 중국 수출·OEM 품질규격 및 사내 검사관리규정에 의거하여, 매 생산 로트마다 비중·산도·유지방·고형분(Brix)·pH·용량·표시사항 및 관능 검사를 실시해 적합품만 출하 승인합니다.",
+        "legal_basis": "「식품의 기준 및 규격」 품목별 규격, 수출국(중국 등) 위생규격 및 사내 검사관리규정·QC공정도에 의거합니다.",
+        "operation_rule": "생산 라인별 초·중·종품 샘플을 채취하여 품목별 핵심 이화학 규격(유지방·무지유고형분·산도·pH·당도 등), 포장 밀봉성, 소비기한 날인 상태 및 관능을 전 로트 검사합니다.",
+        "action_rule": "사내 규격 미달 로트는 즉시 출하 보류 및 부적합품 관리 절차에 따라 격리·원인조사 후 처리합니다.",
+        "std_jump_label": "검사관리규정",
+        "std_jump_keywords": ["검사관리", "QC공정도"],
+        "gw_forms": [
+            "우유류 제품검사 일보",
+            "우유류(멸균) 일반검사 일보",
+            "가공유(멸균) 일반검사 일보",
+            "발효유 제품검사 일보",
+            "두유액(원액두유) 일반 검사 일보",
+            "두유류 일반검사 일보",
+            "음료류 일반검사 일보",
+            "중국 수출 우유 제품검사 일보",
+            "OEM 제품검사 일보"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_INCOMING_QC": {
+        "spec_id": "SPEC_INCOMING_QC",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP 입고 · 수입검사",
+        "title": "원·부자재(대두 · 분유 · 포장재 · OEM) 입고 검수 기준",
+        "one_line": "HACCP 선행요건(원·부자재 입고검수) 및 사내 구매·검사관리규정에 의거하여, 원료·포장재 입고 시 공급업체 시험성적서(COA) 대조, 차량 위생·입고온도, 포장 파손·이물 및 한글 표시사항 적합 여부를 검수합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 선행요건(원료·부자재 입고 및 보관관리), ISO/TS 22002-1(9.2 입고 자재 검사) 및 사내 입고검사 기준에 의거합니다.",
+        "operation_rule": "입고 로트별 시험성적서(COA) 진위·규격 확인과 함께 대두(수분·이물·파손립), 탈지분유, 포장 부자재(인쇄 표시사항·치수·핀홀) 및 운송차량 온도를 샘플링 검수하여 합격품만 입고 승인합니다.",
+        "action_rule": "규격 부적합 원·부자재는 즉시 반품 또는 부적합 구역 격리 후 협력업체에 시정조치(SCAR)를 요구합니다.",
+        "std_jump_label": "입고·협력업체 관리규정",
+        "std_jump_keywords": ["검사관리", "협력업체", "보관"],
+        "gw_forms": [
+            "원자재 입고 검수서",
+            "부자재 입고 검수서",
+            "대두 입고 검수 일보",
+            "특등급 대두 입고 검수 일보",
+            "탈지분유 입고 검수 일보",
+            "상온제품 OEM 입고 검수서"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_COLD_STORAGE": {
+        "spec_id": "SPEC_COLD_STORAGE",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ 법정 보존·유통 온도 관리",
+        "title": "냉장 · 냉동 창고 및 시료 보관 냉장고 온도 모니터링 기준",
+        "one_line": "식품공전 보존 및 유통기준(냉장 0~10℃, 냉동 -18℃ 이하) 및 HACCP 선행요건(보관·운송 관리)에 의거하여, 원료·완제품 보관 창고와 보존시료 냉장고의 온도를 상시 기록·점검합니다.",
+        "legal_basis": "「식품의 기준 및 규격」 보존·유통 온도 기준, HACCP 선행요건(보관관리) 및 사내 보관·운송관리기준서에 의거합니다.",
+        "operation_rule": "냉장창고(0~10℃)·냉동창고(-18℃ 이하) 및 품질관리실 시료 냉장고의 자동 온도기록·실측 온도를 매일/주간 점검하여 온도 일탈 여부를 검증합니다.",
+        "action_rule": "설정 온도 이탈 시 냉동기 즉시 점검·보수 및 보관 제품의 품온·품질 이상 유무를 확인해 조치합니다.",
+        "std_jump_label": "보관·운송관리기준서",
+        "std_jump_keywords": ["보관", "운송", "작업장관리"],
+        "gw_forms": ["냉장/냉동 보관 창고 온도 일보(주간)", "냉장고 일지"],
+        "drive_kws": []
+    },
+    "SPEC_MILK_COLLECT": {
+        "spec_id": "SPEC_MILK_COLLECT",
+        "badge_type": "LEGAL",
+        "badge_label": "⚖️ 집유업 HACCP 위생기준",
+        "title": "집유장 수유 · 저유조 및 탱크로리 위생관리 점검 기준",
+        "one_line": "「축산물 위생관리법」 집유업 영업자 준수사항 및 아산공장 집유장 HACCP 관리기준서에 의거하여, 원유 수유실·저유조 냉각온도, 여과 설비, 원유 탱크로리 CIP 세척·소독 및 집유장 위생 상태를 정기 점검합니다.",
+        "legal_basis": "「축산물 위생관리법 시행규칙」 [별표 12] 집유업 준수사항 및 사내 집유장 HACCP 관리기준서에 의거합니다.",
+        "operation_rule": "원유 입고·저유 시 품온 유지, 수유 라인·탱크로리 CIP 세척 상태, 방충·방서 및 작업자 위생 상태를 점검표에 따라 확인·기록합니다.",
+        "action_rule": "위생 불량 또는 온도 이탈 발견 시 즉시 수유 보류 및 재세척·설비 개선 조치를 시행합니다.",
+        "std_jump_label": "집유장 HACCP 기준서",
+        "std_jump_keywords": ["집유장", "원유"],
+        "gw_forms": ["집유장 위생관리 점검표"],
+        "drive_kws": []
+    },
+    "SPEC_PEST_GW": {
+        "spec_id": "SPEC_PEST_GW",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ HACCP · FSSC 방충·방서",
+        "title": "작업장 정기 방충·방서 모니터링 및 트렌드 개선 기준",
+        "one_line": "HACCP 선행요건(방충·방서 관리) 및 FSSC 22000(ISO/TS 22002-1 12.0 해충 방제)에 의거하여, 전문 방역업체 정기 점검과 포충등·페로몬트랩·구서함 포획 개체수 추이 분석 및 유입 차단 개선조치를 실시합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 선행요건(방충·방서), ISO/TS 22002-1(12.2~12.6) 및 사내 작업장관리기준서에 의거합니다.",
+        "operation_rule": "방역 배치도에 등록된 전 구역 포충등·트랩의 해충·설치류 포획 수를 정기 집계하고, 계절별·구역별 허용 기준 초과 지점에 대해 침입 경로 밀폐 및 추가 방제를 실시합니다.",
+        "action_rule": "청결구역 내 해충 급증 또는 유입 흔적 발견 시 즉시 방충망·에어커튼·배수구 밀폐 상태를 보수하고 원인 제거 결과를 결재 기록합니다.",
+        "std_jump_label": "작업장관리기준서",
+        "std_jump_keywords": ["작업장관리", "방충", "위생관리"],
+        "gw_forms": ["방역"],
+        "drive_kws": []
+    },
+    "SPEC_NC_CAPA_CLAIM": {
+        "spec_id": "SPEC_NC_CAPA_CLAIM",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ FSSC 부적합 · 시정조치(CAPA)",
+        "title": "부적합품 관리 · 클레임 원인분석 및 재발방지 시정조치 기준",
+        "one_line": "HACCP 검증·개선조치 기준 및 FSSC 22000(ISO 22000 8.9.2~8.9.3 부적합·시정조치)에 의거하여, 원료·공정·완제품 부적합 및 소비자·대리점 클레임 발생 시 격리 통제, 근본원인 분석 및 재발방지 대책 유효성을 검증합니다.",
+        "legal_basis": "ISO 22000(8.9 부적합 제품 및 공정의 관리 / 10.1 시정조치) 및 사내 부적합품관리규정·시정 및 예방조치규정·고객불만처리규정에 의거합니다.",
+        "operation_rule": "발생한 부적합·클레임 건별로 현품 회수·식별 격리 후 4M 관점 근본원인을 분석하고, 현장 개선대책 수립·이행 증빙 및 사후 재발 여부를 추적 결재합니다.",
+        "action_rule": "중대 식품안전 위해 우려 시 즉시 제품회수·위기관리 위원회 절차로 격상하여 조치합니다.",
+        "std_jump_label": "부적합·시정조치 규정",
+        "std_jump_keywords": ["부적합", "시정조치", "고객불만"],
+        "gw_forms": [
+            "소비자 클레임 현황(제조단계, 공장)",
+            "대리점 클레임 현황",
+            "품질(제품, 원·부자재) 부적합 현황 보고",
+            "문제점 개선 대책 결과 보고",
+            "시정조치요구보고서 및 원인분석서"
+        ],
+        "drive_kws": []
+    },
+    "SPEC_TRIAL_EDU_EVAL": {
+        "spec_id": "SPEC_TRIAL_EDU_EVAL",
+        "badge_type": "INTERNAL",
+        "badge_label": "🛡️ 공정 유효성 · 교육 평가",
+        "title": "신제품 시생산·본생산 공정 검증 및 사내 위생·HACCP 교육 결과 기준",
+        "one_line": "HACCP 위해요소 분석·유효성 사전 검증 및 FSSC 22000(설계·개발 / 적격성·교육훈련) 규정에 의거하여, 신규·변경 품목 양산 전 공정·품질 적합성과 사내 정기 위생·CCP 교육 이수 유효성을 검증합니다.",
+        "legal_basis": "「식품 및 축산물 안전관리인증기준」 교육훈련·유효성 평가 조항, ISO 22000(7.2 역량 / 8.5 관리수단 검증) 및 사내 교육훈련규정·설계개발규정에 의거합니다.",
+        "operation_rule": "시생산·초도 본생산 시 CCP 한계기준 충족·미생물/이화학 규격·포장 적합성을 종합 평가하고, 월간·정기 사내 교육 실시 후 참석자 평가(퀴즈·이해도) 결과를 기록 관리합니다.",
+        "action_rule": "시생산 부적합 항목은 본생산 전환 전 공정 조건을 보완 재검증하며, 교육 미이수자는 보충 교육을 실시합니다.",
+        "std_jump_label": "교육훈련·설계개발 규정",
+        "std_jump_keywords": ["교육", "연구", "지원-P-"],
+        "gw_forms": ["시생산 결과보고", "본생산 결과 보고", "교육결과보고"],
+        "drive_kws": []
+    },
+}
+
+_EXCLUDED_SPEC_ROOT_CATS = {
+    "인증서", "인허가 서류", "가설건축물", "PL보험가입증명서",
+    "교육수료증", "방충방서 관련 서류", "기준서", "선행요건", "FSSC22000",
+}
+
+ASAN_INSPECTION_LAW_DIGEST = (
+    "[아산공장 법정·사내 주요 검사 운영 기준 확정 요약]\n"
+    "1. 자가품질검사 이원화 기준:\n"
+    " - 일반식품(「식품위생법 시행규칙」 제31조 [별표 12]): 동일 검사항목 적용 시 식품유형별 대표 1개 품목 이상 검사 "
+    "(액상차·커피: 3개월마다 1회 이상 / 원액두유·가공두유·과채주스·과채음료·유산균음료·혼합음료: 2개월마다 1회 이상[비가열음료 시 1개월] / 일반·당뇨·암환자용 영양조제식품: 1개월마다 1회 이상; HACCP 조사·평가 90% 이상 시 면제 가능[시행규칙 제31조의2]).\n"
+    " - 축산물 유가공품(「축산물 위생관리법 시행규칙」 제14조 [별표 5] 및 고시 제6조 — 우유류·가공유류·발효유류): 매월(1개월마다) 유형별 1회 이상 검사하되, "
+    "1년 누적 기준으로 전년도 생산 품목 가짓수가 12개 이하이면 전체 품목 가짓수의 50% 이상(소수점 반올림), 12개 초과이면 전년도 생산중량 상위 1~3위 품목을 필수 포함하여 최소 6개 품목 이상 순환 검사(성상·이물은 생산단위별 1회+; 정기 조사·평가 95% 이상 또는 자가품질 항목 포함 HACCP 준수 시 1년간 면제 가능).\n"
+    "2. 용수·저수조·모의회수·작업장 핵심 기준:\n"
+    " - 먹는물·지하수 공인 수질검사: 연 1회 이상 먹는물 수질기준 전 항목 공인기관 의뢰(먹는물관리법·HACCP 선행요건).\n"
+    " - 저수조(물탱크) 청소: 「수도법」 제33조제2항·시행규칙 제22조의3 의거 반기 1회(6개월마다 1회 이상) 전문업체 청소·소독 및 월 1회 위생점검.\n"
+    " - 모의회수 훈련: 식품위생법 제45조·축산물위생관리법 제31조의2 및 ISO 22000 8.9.5 의거 연 1회 이상 전·후방 추적성 유효성 검증(사내 목표 1시간 이내).\n"
+    " - 작업장 조도 및 자석봉: 선별·검사구역 540 Lux 이상, 일반 작업장 220 Lux 이상(HACCP 고시 별표 1) / 공정 자석봉 10,000 Gauss 이상 유지."
+)
+
+
+def resolve_inspection_spec_for_doc(
+    file_name: str = "",
+    folder_path: str = "",
+    doc_kw: str = "",
+    gw_form_name: str = "",
+    context_label: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    열람 중인 문서가 '검사·점검·검증 기록'일 때만 1:1 확정 규격 객체를 반환하고,
+    인증서·인허가·위생교육수료증·보건증·방역계약서·기준서 원문일 때는 None 을 반환하여 상단 바를 숨김
+    """
+    gw_f = str(gw_form_name or "").strip()
+    if gw_f:
+        if gw_f == "위생교육":
+            return None
+        gw_fc = _clean_match_str(gw_f)
+        for sp in INSPECTION_SPEC_MASTER.values():
+            for gf in (sp.get("gw_forms") or []):
+                if _clean_match_str(gf) == gw_fc:
+                    return sp
+        for sp in INSPECTION_SPEC_MASTER.values():
+            for gf in (sp.get("gw_forms") or []):
+                gfc = _clean_match_str(gf)
+                if gfc and (gfc in gw_fc or gw_fc in gfc):
+                    return sp
+
+    fp = str(folder_path or "").strip()
+    root_cat = fp.split(">")[0].strip() if fp else ""
+    if root_cat in _EXCLUDED_SPEC_ROOT_CATS:
+        return None
+
+    kw = str(doc_kw or "").strip()
+    fn = str(file_name or "").strip()
+    fn_c = _clean_match_str(fn)
+
+    if kw.startswith(("HACCP_", "FDA_", "법정위생교육_", "보건증_", "가설건축물_")) or kw in (
+        "CHINA_HACCP", "FSSC22000", "K-MILK", "무항생제", "유기가공식품",
+        "사업자등록", "공장등록", "건축물대장", "지하수개발허가", "책임보험",
+        "매뉴얼", "방역업체증빙", "일반수료증", "HACCP정기교육", "HACCP팀장및경영자교육",
+    ):
+        return None
+    if any(ex in fn_c for ex in ("기준서", "관리규정", "절차서", "매뉴얼", "qc공정도", "인증서", "허가증", "신고필증", "사업자등록", "공장등록", "수료증", "보건증", "보험증권", "계약서")):
+        return None
+
+    if kw:
+        for sp in INSPECTION_SPEC_MASTER.values():
+            if kw in (sp.get("drive_kws") or []):
+                return sp
+
+    if root_cat in ("수질검사", "물탱크청소", "모의회수") or not root_cat:
+        if "저수조" in fn_c or "물탱크" in fn_c or root_cat == "물탱크청소":
+            if not any(ax in fn for ax in ("청소사진", "청소 사진", "서식", "신고증")):
+                return INSPECTION_SPEC_MASTER["SPEC_WATER_TANK"]
+        if "모의회수" in fn_c or root_cat == "모의회수":
+            return INSPECTION_SPEC_MASTER["SPEC_MOCK_RECALL"]
+        if "노로" in fn_c:
+            return INSPECTION_SPEC_MASTER["SPEC_WATER_NORO"]
+        if "수질" in fn_c or root_cat == "수질검사":
+            if any(w in f"{fn_c}{_clean_match_str(fp)}" for w in ("먹는물", "상수도", "수돗물")):
+                return INSPECTION_SPEC_MASTER["SPEC_WATER_TAP"]
+            if "지하수" in f"{fn_c}{_clean_match_str(fp)}":
+                return INSPECTION_SPEC_MASTER["SPEC_WATER_GROUND"]
+
+    if fn.startswith("[전자결재]") or fn.startswith("[결재첨부]") or context_label:
+        probe_c = _clean_match_str(f"{context_label} {fn}")
+        if "위생교육" in probe_c and "교육결과보고" not in probe_c:
+            return None
+        for sp in INSPECTION_SPEC_MASTER.values():
+            for gf in (sp.get("gw_forms") or []):
+                gfc = _clean_match_str(gf)
+                if gfc and gfc in probe_c:
+                    return sp
+    return None
+
+
 class LoginPayload(BaseModel):
     emp_id: str
     password: str
@@ -3229,6 +3856,10 @@ class BriefingPayload(BaseModel):
     mime_type: str = "application/pdf"
     context_label: str = ""
     raw_text_override: str = ""
+    base64_data_override: str = ""
+    folder_path: str = ""
+    doc_kw: str = ""
+    gw_form_name: str = ""
 
 
 class CreateSubfolderPayload(BaseModel):
@@ -3412,6 +4043,7 @@ def api_bootstrap(refresh: bool = False, user: Dict[str, Any] = Depends(require_
         "archive_categories": ARCHIVE_CATEGORIES,
         "gw_doc_list": GW_DOC_LIST,
         "gw_subtopic_aliases": GW_FORM_SUBTOPIC_ALIASES,
+        "inspection_spec_master": INSPECTION_SPEC_MASTER,
         "instant_docs": instant_docs,
         "total_drive_files": len(all_files),
         "indexed_pdf_count": len(idx_data.get("docs", {})),
@@ -3679,17 +4311,46 @@ def api_generate_doc_briefing(body: BriefingPayload, _user: Dict[str, Any] = Dep
     idx_store = load_persistent_search_index(force=False).get("docs", {})
     entry = idx_store.get(body.file_id)
     q_label = body.context_label or body.file_name
-    prompt = (
-        f"다음 조회 항목에 대하여 외부 심사원 및 경영진 보고에 적합한 격식 있고 정중한 비즈니스 경어체(~합니다, ~입니다)로 브리핑을 작성하십시오: {q_label}\n"
-        f"1. 📋 [문서 적합성 확인]: 현재 열람 중인 문서({body.file_name})가 '{q_label}' 관련 증빙 서류에 부합하는지 문서 제목, 발급 기관 및 본문 내용을 대조하여 1문장으로 명확히 기술하십시오.\n"
-        f"2. 💡 [사내 기준 및 법령 연계 요약]: 본 문서와 연계된 사내 HACCP/선행요건 관리 기준 및 법적 요구사항을 요약하십시오.\n"
-        f"3. 📄 [문서 핵심 정보 요약]: 발급일, 유효기간(만료일), 개정 상태(Rev) 및 주요 핵심 내용을 간결하게 정리하십시오."
+    matched_spec = resolve_inspection_spec_for_doc(
+        file_name=body.file_name,
+        folder_path=body.folder_path,
+        doc_kw=body.doc_kw,
+        gw_form_name=body.gw_form_name,
+        context_label=q_label,
     )
+    if matched_spec:
+        spec_ref_txt = (
+            f"[참고용 확정 법적·사내 기준선 (화면 상단 규격 바에 이미 표시 중이므로 일반 법령 원론을 길게 반복하지 말고 이 문서 실제 내용 분석에만 집중할 것)]\n"
+            f"- 항목: {matched_spec['title']}\n"
+            f"- 기준 요약: {matched_spec['one_line']}"
+        )
+        prompt = (
+            f"현재 심사원에게 열람 중인 실제 검사·점검 증빙 문서({body.file_name})의 **본문·표 실측 내용과 결과**만을 정확하게 정리하여 "
+            f"정중한 비즈니스 경어체(~합니다, ~입니다)로 간결하게 브리핑하십시오. (원문에 적혀 있지 않은 수치·날짜는 절대 추정하지 마십시오.)\n"
+            f"{spec_ref_txt}\n\n"
+            f"1. 📋 [열람 문서 개요]: 이 문서의 실제 검사·점검 대상(품목명 또는 점검 구역·설비명), 실시·발급일자(또는 기안일), 시험·발급기관(또는 기안 부서·담당자)을 1~2문장으로 명확히 기술하십시오.\n"
+            f"2. 🔬 [실제 검사·점검 세부 내역 및 수치]: 본문이나 성적서 표에 실제로 기재된 주요 검사항목, 측정값(또는 불검출/적합 결과), 특이 데이터를 핵심 위주로 정리하십시오.\n"
+            f"3. ✅ [판정 결과 및 특이사항]: 최종 적부 판정(적합/유효 여부), 이탈·시정조치 유무 및 결재·유효기한 정보를 간결히 요약하십시오."
+        )
+    else:
+        prompt = (
+            f"다음 열람 문서({body.file_name})에 대하여 외부 심사원 및 경영진 보고에 적합한 정중한 비즈니스 경어체(~합니다, ~입니다)로 실제 문서 내용 중심 브리핑을 작성하십시오 (조회 맥락: {q_label}).\n"
+            f"1. 📋 [문서 적합성 및 개요]: 문서 제목, 발급·인증 기관(또는 제정 부서) 및 대상 범위를 확인하여 1~2문장으로 기술하십시오.\n"
+            f"2. 📄 [문서 핵심 기재 내용]: 본문에 실제로 명시된 인증·허가 품목(또는 주요 규정 조항·핵심 내역)을 원문 팩트 기반으로 정리하십시오.\n"
+            f"3. 📅 [발급·유효기간 및 관리 상태]: 발급일(시행일), 유효만료일, 개정 번호(Rev) 등 핵심 이력 정보를 간결하게 요약하십시오."
+        )
 
     cache_nm = get_active_gemini_cache_name()
     kb_str = json.dumps(KNOWLEDGE_BASE, ensure_ascii=False)
 
-    if body.raw_text_override and body.raw_text_override.strip():
+    if body.base64_data_override and body.base64_data_override.strip():
+        clean_b64 = body.base64_data_override.split(",", 1)[1] if "," in body.base64_data_override[:80] else body.base64_data_override
+        parts = [
+            {"text": f"{prompt}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"},
+            {"inline_data": {"mime_type": body.mime_type or "application/pdf", "data": clean_b64.strip()}},
+        ]
+        brief_txt = gemini_generate_json_or_text(parts, cached_content_name=cache_nm)
+    elif body.raw_text_override and body.raw_text_override.strip():
         parts = [{"text": f"{prompt}\n\n[그룹웨어 전자결재 승인 원문 추출 텍스트]\n{body.raw_text_override.strip()[:28000]}\n\n[사내 지식베이스]\n{kb_str if not cache_nm else ''}"}]
         brief_txt = gemini_generate_json_or_text(parts, cached_content_name=cache_nm)
     elif entry and entry.get("pages"):
@@ -4020,7 +4681,7 @@ def api_warm_gemini_master_cache(_user: Dict[str, Any] = Depends(require_user)):
                     f"- [{f.get('kw')}] 파일명: {f.get('name')} | 실제제목: {f.get('rtitle', '')} | 발급·기준일: {f.get('issue_date') or f.get('doc_date', '-')} | 만료일: {f.get('expire_date') or '-'}"
                 )
     corpus_blocks: List[str] = [
-        f"[연세유업 아산공장 식품안전 마스터 지식베이스]\n{json.dumps(KNOWLEDGE_BASE, ensure_ascii=False)}",
+        f"[연세유업 아산공장 식품안전 마스터 지식베이스]\n{json.dumps(KNOWLEDGE_BASE, ensure_ascii=False)}\n\n{ASAN_INSPECTION_LAW_DIGEST}",
         "[사내 인허가·인증·법정검사 등록 메타데이터 현황]\n" + "\n".join(meta_lines[:250]),
     ]
     included_docs = 0
@@ -4115,7 +4776,7 @@ def api_chat_stream(body: ChatStreamPayload, _user: Dict[str, Any] = Depends(req
 
     excerpts, coverage_summary, group_docs, _ = universal_rag_search_from_index(user_q, history_context=history_ctx, max_excerpts=30)
     cache_nm = get_active_gemini_cache_name()
-    kb_block = "" if cache_nm else f"\n[보조 마스터 지식베이스]:\n{json.dumps(KNOWLEDGE_BASE, ensure_ascii=False)}\n"
+    kb_block = f"\n{ASAN_INSPECTION_LAW_DIGEST}\n" if cache_nm else f"\n[보조 마스터 지식베이스]:\n{json.dumps(KNOWLEDGE_BASE, ensure_ascii=False)}\n\n{ASAN_INSPECTION_LAW_DIGEST}\n"
 
     contents_payload: List[Dict[str, Any]] = []
     for h in (body.history or [])[-6:]:
@@ -4739,6 +5400,16 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
             "orig_table_rows": orig_rows_norm,
             "orig_col_weights": orig_cw,
             "orig_cell_bboxes": norm_bboxes,
+            "orig_header_spans": [
+                [int(x[0]), int(x[1]), str(x[2] or "")]
+                for x in (sec.get("orig_header_spans") or [])
+                if isinstance(x, (list, tuple)) and len(x) >= 3
+            ],
+            "orig_data_spans": [
+                [int(x[0]), int(x[1]), int(x[2]), int(x[3])]
+                for x in (sec.get("orig_data_spans") or [])
+                if isinstance(x, (list, tuple)) and len(x) >= 4
+            ],
             "orig_table_rect": _norm_rect4(sec.get("orig_table_rect")),
             "orig_top_date_rect": _norm_rect4(sec.get("orig_top_date_rect")),
             "orig_table_height_pt": _safe_float(sec.get("orig_table_height_pt"), 0.0, 790.0, 0.0),
@@ -5180,9 +5851,11 @@ def _slice_single_page_pdf_bytes(orig_reader, page_no_1based: int) -> bytes:
 
 def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool = False) -> Optional[Dict[str, Any]]:
     """
-    [Pass 1 핵심] 파이썬 벡터 선분(m/l/re + CTM) 및 글자 좌표(visitor_text) 기반 2차원 표 복원기:
-    - AI를 거치지 않고 원본 HWP 변환 PDF의 실제 표 격자 선분과 병합 셀(rowspan/colspan),
-      각 칸의 정확한 PDF 좌표(orig_cell_bboxes), 열 너비 비율(col_weights), 표 전체 세로폭(orig_table_height_pt)을 결정론적으로 추출
+    [Pass 1 핵심 v2] 페인팅 연산자(S/s/B/f) 상태머신 기반 파이썬 벡터 2D 표 복원기:
+    1) HWP 변환 PDF의 투명 클리핑 사각형(`re` 직후 `W n` / `n`)과 배경 면 채우기(`re` 직후 `f`)를 표 테두리에서 100% 배제
+    2) 표 상단의 제목(`식품의 기준 및 규격 (법적)`)과 기준일자(`2025.05.26`)가 가짜 0번 행으로 흡수되는 현상을 원천 차단
+    3) 다단 분할 표(9열 등)의 실제 가로·세로 병합 영역(`orig_header_spans`, `orig_data_spans`: colspan + rowspan)을 그대로 추출하여
+       표 크기를 드래그해 재조판(rebuild)할 때도 원본 HWP 병합 격자가 단 한 칸도 깨지지 않도록 보존
     """
     if not PYPDF_INSTALLED or orig_page is None:
         return None
@@ -5193,50 +5866,95 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
         body_y_max = (float(hdr_grid["y_bot"]) - 3.5) if (hdr_grid and hdr_grid.get("y_bot")) else (ph - 12.0)
 
         cur_pt = [0.0, 0.0]
+        subpath_start = [0.0, 0.0]
+        pending_prims: List[Tuple[str, float, float, float, float]] = []
         h_segs: List[Tuple[float, float, float]] = []
         v_segs: List[Tuple[float, float, float]] = []
         txt_frags: List[Tuple[float, float, str, float]] = []
 
+        stroke_ops = {b"S", b"s", b"B", b"B*", b"b", b"b*"}
+        close_stroke_ops = {b"s", b"b", b"b*"}
+        fill_only_ops = {b"f", b"F", b"f*"}
+        discard_ops = {b"n"}
+
         def _tx(x: float, y: float, m: Any) -> Tuple[float, float]:
             return (float(m[0]) * x + float(m[2]) * y + float(m[4]), float(m[1]) * x + float(m[3]) * y + float(m[5]))
+
+        def _commit_line_seg(x1: float, y1: float, x2: float, y2: float):
+            if abs(y1 - y2) < 1.9 and abs(x2 - x1) > 12.0:
+                xa, xb = min(x1, x2), max(x1, x2)
+                if (xb - xa) > pw * 0.94:
+                    return
+                ym = (y1 + y2) / 2.0
+                if 10.0 <= ym <= body_y_max + 2.0:
+                    h_segs.append((ym, xa, xb))
+            elif abs(x1 - x2) < 1.9 and abs(y2 - y1) > 6.5:
+                ya, yb = min(y1, y2), max(y1, y2)
+                if (yb - ya) > ph * 0.94:
+                    return
+                xm = (x1 + x2) / 2.0
+                if ya < body_y_max + 2.0 and 6.0 <= xm <= pw - 6.0:
+                    v_segs.append((xm, max(8.0, ya), min(body_y_max + 2.0, yb)))
 
         def _vop(op: Any, operands: Any, cm: Any, _tm: Any):
             if op == b"m" and len(operands) == 2:
                 px, py = _tx(float(operands[0]), float(operands[1]), cm)
                 cur_pt[0], cur_pt[1] = px, py
+                subpath_start[0], subpath_start[1] = px, py
             elif op == b"l" and len(operands) == 2:
                 nx, ny = _tx(float(operands[0]), float(operands[1]), cm)
-                x1, y1 = cur_pt[0], cur_pt[1]
-                if abs(y1 - ny) < 1.9 and abs(nx - x1) > 12.0:
-                    ym = (y1 + ny) / 2.0
-                    if 10.0 <= ym <= body_y_max + 2.0:
-                        h_segs.append((ym, min(x1, nx), max(x1, nx)))
-                elif abs(x1 - nx) < 1.9 and abs(ny - y1) > 7.5:
-                    xm = (x1 + nx) / 2.0
-                    if min(y1, ny) < body_y_max + 2.0:
-                        v_segs.append((xm, min(y1, ny), min(body_y_max + 2.0, max(y1, ny))))
+                pending_prims.append(("L", cur_pt[0], cur_pt[1], nx, ny))
                 cur_pt[0], cur_pt[1] = nx, ny
+            elif op == b"h":
+                if abs(cur_pt[0] - subpath_start[0]) > 0.5 or abs(cur_pt[1] - subpath_start[1]) > 0.5:
+                    pending_prims.append(("L", cur_pt[0], cur_pt[1], subpath_start[0], subpath_start[1]))
+                cur_pt[0], cur_pt[1] = subpath_start[0], subpath_start[1]
             elif op == b"re" and len(operands) == 4:
                 rx, ry, rw, rh = [float(v) for v in operands]
                 p1 = _tx(rx, ry, cm)
                 p2 = _tx(rx + rw, ry + rh, cm)
                 xa, xb = min(p1[0], p2[0]), max(p1[0], p2[0])
                 ya, yb = min(p1[1], p2[1]), max(p1[1], p2[1])
-                if ya <= body_y_max + 2.0:
-                    yb_c = min(yb, body_y_max + 2.0)
-                    if (yb - ya) <= 2.8 and (xb - xa) > 12.0:
-                        ym = (ya + yb) / 2.0
-                        if ym <= body_y_max + 2.0:
-                            h_segs.append((ym, xa, xb))
-                    elif (xb - xa) <= 2.8 and (yb_c - ya) > 7.5:
-                        v_segs.append(((xa + xb) / 2.0, ya, yb_c))
-                    elif (xb - xa) > 12.0 and (yb_c - ya) > 7.5:
-                        if ya >= 10.0:
-                            h_segs.append((ya, xa, xb))
-                        if yb <= body_y_max + 2.0:
-                            h_segs.append((yb, xa, xb))
-                        v_segs.append((xa, ya, yb_c))
-                        v_segs.append((xb, ya, yb_c))
+                pending_prims.append(("R", xa, ya, xb, yb))
+                cur_pt[0], cur_pt[1] = xa, ya
+                subpath_start[0], subpath_start[1] = xa, ya
+            elif op in stroke_ops:
+                if op in close_stroke_ops and (abs(cur_pt[0] - subpath_start[0]) > 0.5 or abs(cur_pt[1] - subpath_start[1]) > 0.5):
+                    pending_prims.append(("L", cur_pt[0], cur_pt[1], subpath_start[0], subpath_start[1]))
+                for kind, a1, b1, a2, b2 in pending_prims:
+                    if kind == "L":
+                        _commit_line_seg(a1, b1, a2, b2)
+                    else:
+                        if (a2 - a1) > pw * 0.94 and (b2 - b1) > ph * 0.90:
+                            continue
+                        if (b2 - b1) <= 3.0 and (a2 - a1) > 12.0:
+                            _commit_line_seg(a1, (b1 + b2) / 2.0, a2, (b1 + b2) / 2.0)
+                        elif (a2 - a1) <= 3.0 and (b2 - b1) > 6.5:
+                            _commit_line_seg((a1 + a2) / 2.0, b1, (a1 + a2) / 2.0, b2)
+                        elif (a2 - a1) > 12.0 and (b2 - b1) > 6.5:
+                            _commit_line_seg(a1, b1, a2, b1)
+                            _commit_line_seg(a1, b2, a2, b2)
+                            _commit_line_seg(a1, b1, a1, b2)
+                            _commit_line_seg(a2, b1, a2, b2)
+                pending_prims.clear()
+            elif op in fill_only_ops:
+                # 면 채우기(f/f*)는 HWP가 얇은 사각형으로 그린 실제 구분선(두께 <= 3.4pt)만 선분으로 인정하고 넓은 배경/음영 박스는 제외
+                for kind, a1, b1, a2, b2 in pending_prims:
+                    if kind == "R":
+                        if (b2 - b1) <= 3.4 and (a2 - a1) > 12.0:
+                            _commit_line_seg(a1, (b1 + b2) / 2.0, a2, (b1 + b2) / 2.0)
+                        elif (a2 - a1) <= 3.4 and (b2 - b1) > 6.5:
+                            _commit_line_seg((a1 + a2) / 2.0, b1, (a1 + a2) / 2.0, b2)
+                    elif kind == "L":
+                        # 얇은 폴리곤 선분들로 채워진 HWP 이중선/굵은선 대응: pending_prims 전체 Y폭 또는 X폭이 3.6pt 이하일 때만 선분 인정
+                        ys_p = [ x[1] for x in pending_prims ] + [ x[3] for x in pending_prims ]
+                        xs_p = [ x[0] for x in pending_prims ] + [ x[2] for x in pending_prims ]
+                        if (max(ys_p) - min(ys_p)) <= 3.6 or (max(xs_p) - min(xs_p)) <= 3.6:
+                            _commit_line_seg(a1, b1, a2, b2)
+                pending_prims.clear()
+            elif op in discard_ops:
+                # 클리핑 경로 종료(`W n`, `W* n`, `n`) ➔ 실제 그려지지 않는 투명 사각형이므로 즉시 폐기!
+                pending_prims.clear()
 
         def _vtxt(text: Any, _cm: Any, tm: Any, _fd: Any, fs: Any):
             s = str(text or "")
@@ -5263,25 +5981,76 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
                     grps.append([v])
             return [sum(g) / len(g) for g in grps]
 
+        # 개별 셀 사각형(c.rect)으로 나뉘어 그려진 동일선상 가로선·세로선 조각들을 하나의 연속 선분으로 병합!
+        def _coalesce_parallel_segs(segs: List[Tuple[float, float, float]], pos_tol: float = 2.4, gap_tol: float = 4.0) -> List[Tuple[float, float, float]]:
+            if not segs:
+                return []
+            s_sorted = sorted(segs, key=lambda x: (x[0], x[1], x[2]))
+            buckets: List[List[Tuple[float, float, float]]] = [[s_sorted[0]]]
+            for sg in s_sorted[1:]:
+                if abs(sg[0] - buckets[-1][-1][0]) <= pos_tol:
+                    buckets[-1].append(sg)
+                else:
+                    buckets.append([sg])
+            merged_out: List[Tuple[float, float, float]] = []
+            for b in buckets:
+                avg_pos = sum(x[0] for x in b) / len(b)
+                ivs = sorted((min(x[1], x[2]), max(x[1], x[2])) for x in b)
+                cur_a, cur_b = ivs[0]
+                for na, nb in ivs[1:]:
+                    if na <= cur_b + gap_tol:
+                        cur_b = max(cur_b, nb)
+                    else:
+                        merged_out.append((avg_pos, cur_a, cur_b))
+                        cur_a, cur_b = na, nb
+                merged_out.append((avg_pos, cur_a, cur_b))
+            return merged_out
+
+        h_segs = _coalesce_parallel_segs(h_segs, pos_tol=2.4, gap_tol=4.2)
+        v_segs = _coalesce_parallel_segs(v_segs, pos_tol=2.4, gap_tol=4.2)
+
         wide_h = [s for s in h_segs if (s[2] - s[1]) > pw * 0.42]
         if len(wide_h) < 2:
             return None
 
-        tbl_x0 = min(s[1] for s in wide_h)
-        tbl_x1 = max(s[2] for s in wide_h)
+        # 가장 많은 가로선이 공유하는 실제 표 좌우 외곽선(tbl_x0, tbl_x1) 결정 (외부 장식선 오염 방지)
+        x0_clusters = _cluster_coords([s[1] for s in wide_h], tol=4.0)
+        x1_clusters = _cluster_coords([s[2] for s in wide_h], tol=4.0)
+        tbl_x0 = max(x0_clusters, key=lambda cx: sum(1 for s in wide_h if abs(s[1] - cx) <= 5.0))
+        tbl_x1 = max(x1_clusters, key=lambda cx: sum(1 for s in wide_h if abs(s[2] - cx) <= 5.0))
         tbl_w = tbl_x1 - tbl_x0
         if tbl_w < pw * 0.42:
             return None
 
         cand_ys = [
             s[0] for s in h_segs
-            if s[2] > tbl_x0 + 10.0 and s[1] < tbl_x1 - 10.0 and (s[2] - s[1]) >= 22.0
+            if s[2] > tbl_x0 + 10.0 and s[1] < tbl_x1 - 10.0 and (s[2] - s[1]) >= 18.0
         ]
-        raw_y_Desc = sorted(_cluster_coords(cand_ys, tol=2.8), reverse=True)
+        raw_y_desc = sorted(_cluster_coords(cand_ys, tol=2.8), reverse=True)
         y_lines: List[float] = []
-        for yv in raw_y_Desc:
-            if not y_lines or (y_lines[-1] - yv) >= 7.2:
+        for yv in raw_y_desc:
+            if not y_lines or (y_lines[-1] - yv) >= 7.0:
                 y_lines.append(yv)
+        if len(y_lines) < 3:
+            return None
+
+        # 실제 세로 테두리(v_segs)가 연결되지 않은 표 상·하단 고립 가로선(제목 밑줄·페이지 구분선 등) 제거
+        def _band_has_vertical_walls(y_hi: float, y_lo: float) -> bool:
+            bh = y_hi - y_lo
+            if bh <= 1.0:
+                return False
+            v_hits = 0
+            for xm, sy0, sy1 in v_segs:
+                if (tbl_x0 - 4.5) <= xm <= (tbl_x1 + 4.5):
+                    ov = min(y_hi, sy1) - max(y_lo, sy0)
+                    if ov >= min(5.0, bh * 0.42):
+                        v_hits += 1
+            return v_hits >= 2
+
+        while len(y_lines) >= 3 and not _band_has_vertical_walls(y_lines[0], y_lines[1]):
+            y_lines.pop(0)
+        while len(y_lines) >= 3 and not _band_has_vertical_walls(y_lines[-2], y_lines[-1]):
+            y_lines.pop()
         if len(y_lines) < 3:
             return None
 
@@ -5293,43 +6062,55 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
         cand_xs = [
             s[0] for s in v_segs
             if (tbl_x0 - 3.5) <= s[0] <= (tbl_x1 + 3.5)
-            and s[2] > tbl_y_bot + 5.0 and s[1] < tbl_y_top - 5.0
-            and (min(s[2], tbl_y_top) - max(s[1], tbl_y_bot)) >= 11.0
+            and s[2] > tbl_y_bot + 4.0 and s[1] < tbl_y_top - 4.0
+            and (min(s[2], tbl_y_top) - max(s[1], tbl_y_bot)) >= 10.0
         ]
-        raw_x_Asc = sorted(_cluster_coords(cand_xs + [tbl_x0, tbl_x1], tol=3.0))
+        raw_x_asc = sorted(_cluster_coords(cand_xs + [tbl_x0, tbl_x1], tol=3.0))
         x_lines: List[float] = []
-        for xv in raw_x_Asc:
-            if not x_lines or (xv - x_lines[-1]) >= 16.0:
+        for xv in raw_x_asc:
+            if not x_lines or (xv - x_lines[-1]) >= 15.0:
                 x_lines.append(xv)
-        if len(x_lines) < 3 or len(x_lines) > 13:
+        if len(x_lines) < 3 or len(x_lines) > 14:
             return None
-
-        nrows_elem = len(y_lines) - 1
-        ncols = len(x_lines) - 1
 
         def _has_h_line(y_ref: float, xa: float, xb: float) -> bool:
             span = max(8.0, xb - xa)
             cov = 0.0
             for ym, sx0, sx1 in h_segs:
-                if abs(ym - y_ref) <= 3.4:
+                if abs(ym - y_ref) <= 3.5:
                     ov = min(xb, sx1) - max(xa, sx0)
                     if ov > 0:
                         cov = max(cov, ov)
-            return cov >= span * 0.45
+            return cov >= span * 0.44
 
         def _has_v_line(x_ref: float, yb: float, yt: float) -> bool:
             span = max(6.0, yt - yb)
             cov = 0.0
             for xm, sy0, sy1 in v_segs:
-                if abs(xm - x_ref) <= 3.6:
+                if abs(xm - x_ref) <= 3.8:
                     ov = min(yt, sy1) - max(yb, sy0)
                     if ov > 0:
                         cov = max(cov, ov)
-            return cov >= span * 0.45
+            return cov >= span * 0.44
 
-        # 각 기본 셀(gr, gc)이 속한 병합 영역(r0, c0, r1, c1) 계산
+        # 만약 최상단 행이 내부 세로 구분선이 전혀 없는 단일 통칸(제목/날짜 프레임)이고 그 아래 행은 다열 헤더이면 상단 통칸을 표 밖 제목으로 분리!
+        ncols = len(x_lines) - 1
+        while len(y_lines) >= 4:
+            top_splits = sum(1 for c_i in range(1, ncols) if _has_v_line(x_lines[c_i], y_lines[1], y_lines[0]))
+            next_splits = sum(1 for c_i in range(1, ncols) if _has_v_line(x_lines[c_i], y_lines[2], y_lines[1]))
+            if top_splits == 0 and next_splits >= 1:
+                y_lines.pop(0)
+            else:
+                break
+
+        tbl_y_top, tbl_y_bot = y_lines[0], y_lines[-1]
+        tbl_h = tbl_y_top - tbl_y_bot
+        nrows_elem = len(y_lines) - 1
+
+        # 각 기본 셀(gr, gc)이 속한 2D 병합 영역(r0, c0, r1, c1) 계산
         visited = set()
         region_of: Dict[Tuple[int, int], Tuple[int, int, int, int]] = {}
+        unique_regions: List[Tuple[int, int, int, int]] = []
         for gr in range(nrows_elem):
             for gc in range(ncols):
                 if (gr, gc) in visited:
@@ -5339,12 +6120,17 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
                     c1 += 1
                 r1 = gr
                 while r1 + 1 < nrows_elem:
-                    # gr..r1 영역 전체 가로폭(gc..c1)에 하단 가로선이 없어야 세로 병합으로 판정
                     has_sep = any(_has_h_line(y_lines[r1 + 1], x_lines[cc], x_lines[cc + 1]) for cc in range(gc, c1 + 1))
                     if has_sep:
                         break
+                    # 좌우 경계도 동일하게 유지되는지 확인
+                    if gc > 0 and not _has_v_line(x_lines[gc], y_lines[r1 + 2], y_lines[r1 + 1]):
+                        break
+                    if c1 + 1 < ncols and not _has_v_line(x_lines[c1 + 1], y_lines[r1 + 2], y_lines[r1 + 1]):
+                        break
                     r1 += 1
                 reg = (gr, gc, r1, c1)
+                unique_regions.append(reg)
                 for rr in range(gr, r1 + 1):
                     for cc in range(gc, c1 + 1):
                         visited.add((rr, cc))
@@ -5356,12 +6142,11 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
         inside_fs_list: List[float] = []
 
         for tx, ty, s_txt, fs_v in txt_frags:
-            if ty > tbl_y_top + 2.0:
+            if ty > tbl_y_top + 1.8:
                 above_frags.append((tx, ty, s_txt, fs_v))
                 continue
             if ty < tbl_y_bot - 3.0 or tx < x_lines[0] - 8.0 or tx > x_lines[-1] + 8.0:
                 continue
-            # 포함되는 기본 행/열 탐색 (글자 베이스라인 ty 보정 +2.2pt)
             cy_mid = ty + fs_v * 0.32
             hit_r = next((r_i for r_i in range(nrows_elem) if y_lines[r_i + 1] - 2.2 <= cy_mid <= y_lines[r_i] + 2.5), -1)
             hit_c = next((c_i for c_i in range(ncols) if x_lines[c_i] - 3.0 <= tx + 1.5 <= x_lines[c_i + 1] + 2.0), -1)
@@ -5398,11 +6183,11 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
             reg: _join_frags(fl, multiline=(reg[0] > 0)) for reg, fl in reg_frags.items()
         }
 
-        # 상단 제목 및 우상단 날짜(예: 2025.05.26) 분리 추출
+        # 상단 제목 및 우상단 기준일자(예: 2025.05.26) 분리 추출
         top_date_rect: List[float] = []
         title_parts: List[Tuple[float, float, str, float]] = []
         for fx, fy, fstr, ffs in above_frags:
-            if fx > pw * 0.58 and re.search(r"20\d{2}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}", fstr):
+            if fx > pw * 0.55 and re.search(r"20\d{2}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2}", fstr):
                 est_w = max(44.0, len(fstr) * ffs * 0.58)
                 top_date_rect = [round(fx - 3.0, 2), round(fy - 2.4, 2), round(min(pw - 8.0, fx + est_w + 4.0), 2), round(fy + ffs + 2.2, 2)]
             else:
@@ -5413,20 +6198,36 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
         section_title = above_lines[0] if above_lines else ""
         pre_body_text = "\n".join(above_lines[1:]) if len(above_lines) > 1 else ""
 
-        # 첫 행(gr=0) 헤더 추출 (가로 병합된 헤더는 구분 가능한 보조명 부여)
+        # 첫 행(gr=0) 헤더 추출 및 가로 병합 스팬(orig_header_spans) 저장
         headers: List[str] = []
+        orig_header_spans: List[List[Any]] = []
+        seen_hdr_regs: set = set()
         for gc in range(ncols):
             reg_h = region_of[(0, gc)]
-            htxt = reg_texts.get(reg_h, "").replace("\n", " ").strip()
-            if not htxt:
+            htxt_clean = re.sub(r"\s+", " ", reg_texts.get(reg_h, "").replace("\n", " ")).strip()
+            if reg_h not in seen_hdr_regs:
+                seen_hdr_regs.add(reg_h)
+                orig_header_spans.append([int(reg_h[1]), int(reg_h[3]), htxt_clean or f"열{gc + 1}"])
+            if not htxt_clean:
                 htxt = f"열{gc + 1}"
             elif reg_h[3] > reg_h[1] and gc > reg_h[1]:
-                htxt = f"{htxt}({gc - reg_h[1] + 1})"
+                htxt = f"{htxt_clean}({gc - reg_h[1] + 1})"
+            else:
+                htxt = htxt_clean
             headers.append(htxt)
 
-        # 데이터 행(gr=1..nrows_elem-1) 및 셀별 물리 PDF 좌표(orig_cell_bboxes) 조립
+        # 데이터 행(gr=1..nrows_elem-1), 셀 물리 좌표(orig_cell_bboxes), 2D 병합 스팬(orig_data_spans: [dr0, c0, dr1, c1]) 조립
         table_rows: List[List[str]] = []
         cell_bboxes: Dict[str, List[float]] = {}
+        orig_data_spans: List[List[int]] = []
+        for reg in unique_regions:
+            r0, c0, r1, c1 = reg
+            if r1 == 0:
+                continue
+            dr0 = max(0, r0 - 1)
+            dr1 = max(dr0, r1 - 1)
+            orig_data_spans.append([int(dr0), int(c0), int(dr1), int(c1)])
+
         for gr in range(1, nrows_elem):
             d_r = gr - 1
             row_vals: List[str] = []
@@ -5436,15 +6237,17 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
                 bx0, by0, bx1, by1 = x_lines[c0], y_lines[r1 + 1], x_lines[c1 + 1], y_lines[r0]
                 cell_bboxes[f"{d_r},{gc}"] = [round(bx0, 2), round(by0, 2), round(bx1, 2), round(by1, 2)]
                 txt_val = reg_texts.get(reg, "")
-                # 가로 병합 셀은 시작 열(c0)에만 텍스트를 넣고 우측 피병합 열은 빈칸 유지 (중복 출력 방지)
                 if gc > c0:
+                    # 가로 병합된 우측 하위 칸은 빈칸 유지
                     row_vals.append("")
-                else:
-                    # 좌측 분류 열(gc <= 2) 세로 병합은 각 행에 동일 분류명을 채워 2D 행 의미를 온전히 유지
-                    if gr > r0 and gc > 2 and (r1 - r0) >= 1:
+                elif gr > r0:
+                    # 세로 병합된 아래쪽 칸: 좌측 분류열(c0 <= 1 이고 짧은 분류명)만 행 검색용으로 채우고, 긴 서술 규격문은 시작 행(r0)에만 보관해 중복 출력 원천 차단!
+                    if c0 <= 1 and len(txt_val) <= 18 and "\n" not in txt_val:
                         row_vals.append(txt_val)
                     else:
-                        row_vals.append(txt_val)
+                        row_vals.append("")
+                else:
+                    row_vals.append(txt_val)
             table_rows.append(row_vals)
 
         if not any(any(c.strip() for c in r) for r in table_rows):
@@ -5460,6 +6263,8 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
             "table_rows": table_rows,
             "col_weights": col_weights,
             "orig_cell_bboxes": cell_bboxes,
+            "orig_header_spans": orig_header_spans,
+            "orig_data_spans": orig_data_spans,
             "orig_table_rect": [round(x_lines[0], 2), round(tbl_y_bot, 2), round(x_lines[-1], 2), round(tbl_y_top, 2)],
             "orig_top_date_rect": top_date_rect,
             "orig_table_height_pt": round(tbl_h, 2),
@@ -5471,30 +6276,63 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
         return None
 
 
+def _is_explicit_new_addition_intent(revision_type: str, reason_text: str) -> bool:
+    """
+    '법령·고시 최신화'와 '아산공장 신규 품목·인증·설비 실제 도입'을 범용적으로 구분:
+    - 식약처 고시 요약문 속의 '...기준·규격을 신설하고'는 법령에 조문이 신설되었다는 뜻이지 우리 공장이 해당 품목을 신규 생산한다는 뜻이 아님!
+    - 개정 구분이 '신규·변경 인증 반영'이거나, 사유에 사내 신규 인증 취득·신제품 도입·신규 라인/공정 추가가 명시된 경우에만 신규 유형/공정 행 신설(INSERT)을 허용
+    """
+    rt = str(revision_type or "").strip()
+    rs = str(reason_text or "").strip()
+    is_reg_mode = ("법령" in rt or "고시" in rt) or bool(re.match(r"^\s*\[.*(?:고시|법령|공전).*\]", rs))
+    plant_add_markers = ("신규인증", "신규취득", "변경인증", "품목추가", "유형추가", "신제품", "라인신설", "설비도입", "공정추가", "신규생산", "포장추가")
+    rs_c = _clean_match_str(rs)
+    if is_reg_mode:
+        return any(m in rs_c for m in plant_add_markers)
+    if any(k in rt for k in ("신규", "인증", "공정", "설비")):
+        return True
+    return any(m in rs_c for m in plant_add_markers)
+
+
 def _apply_verified_delta_ops_to_table(
     orig_headers: List[str],
     orig_rows: List[List[str]],
     operations: List[Dict[str, Any]],
     reason_text: str,
     pre_calc_note: str = "",
+    orig_data_spans: Optional[List[List[int]]] = None,
+    patch_status: str = "PATCH_APPLIED",
+    p2_err_msg: str = "",
+    allow_new_scope_insert: bool = True,
 ) -> Tuple[List[List[str]], Dict[str, Any]]:
     """
-    [Pass 2 ➔ Pass 3 파이썬 기계적 패치 & 화이트리스트 잠금 엔진]:
-    - AI가 표 전체를 다시 타이핑하지 못하게 차단하고, 오직 번호가 지정된 셀/행 패치(MODIFY_CELL / INSERT_ROW / DELETE_ROW)만 수용
-    - 개정 사유(reason_text)와 무관한 항목을 임의 변형(예: 방사능 50 이하 ➔ 100 이하)하려 하면 화이트리스트 잠금이 즉시 차단
+    [Gate 3 & Gate 4 — Pass 3 양방향 결정론 검증 & 병합셀 자동 스냅 & 화이트리스트 잠금 엔진 v3]
     """
     ncols = max(1, len(orig_headers))
     working_rows = [([str(c or "") for c in r[:ncols]] + [""] * max(0, ncols - len(r))) for r in orig_rows]
     reason_comp = _clean_match_str(reason_text)
+    generic_stop = {"개정", "기준", "기준서", "규격", "영양성분", "성분", "식품", "축산물", "식약처", "고시", "일부개정", "최신화", "대조", "반영", "제품설명서", "관리"}
     reason_stems = [
         _clean_match_str(t)
         for t in _extract_korean_stems([w.strip("()[].,") for w in re.split(r"[\s,/()·\-:]+", reason_text) if len(w.strip("()[].,")) >= 2])
-        if len(_clean_match_str(t)) >= 2
+        if len(_clean_match_str(t)) >= 2 and _clean_match_str(t) not in generic_stop
     ]
+
+    span_lookup: Dict[Tuple[int, int], Tuple[int, int, int, int]] = {}
+    for sp in (orig_data_spans or []):
+        if isinstance(sp, (list, tuple)) and len(sp) >= 4:
+            dr0, c0, dr1, c1 = int(sp[0]), int(sp[1]), int(sp[2]), int(sp[3])
+            for rr in range(dr0, dr1 + 1):
+                for cc in range(c0, c1 + 1):
+                    span_lookup[(rr, cc)] = (dr0, c0, dr1, c1)
 
     applied_ops: List[Dict[str, Any]] = []
     blocked_ops: List[Dict[str, Any]] = []
     has_structural_row_change = False
+
+    norm_p_status = str(patch_status or "PATCH_APPLIED").upper().strip()
+    if norm_p_status not in ("PATCH_APPLIED", "NO_MATCHING_SCOPE", "ALREADY_COMPLIANT"):
+        norm_p_status = "PATCH_APPLIED"
 
     def _is_whitelisted_by_reason(row_context: str, op_obj: Dict[str, Any]) -> bool:
         if not reason_stems:
@@ -5502,7 +6340,6 @@ def _apply_verified_delta_ops_to_table(
         blob = _clean_match_str(
             f"{row_context} {op_obj.get('item_name', '')} {op_obj.get('old_val', '')} {op_obj.get('new_val', '')} {op_obj.get('reason_quote', '')}"
         )
-        # 사유의 핵심 명사/성분명/항목명 토큰 중 최소 1개 이상이 해당 행 또는 변경값과 직접 연결되어야 허용
         if any(st in blob for st in reason_stems):
             return True
         rq = _clean_match_str(str(op_obj.get("reason_quote") or ""))
@@ -5510,8 +6347,9 @@ def _apply_verified_delta_ops_to_table(
             return True
         return False
 
-    # 1) 셀 수정(MODIFY_CELL) 먼저 처리 (인덱스 불변 상태에서 정밀 교체 — 세로 병합 동일 분류 셀 동기화 제외, 데이터 셀만 핀포인트 교체)
-    for op in (operations or []):
+    effective_ops_input = [] if norm_p_status in ("NO_MATCHING_SCOPE", "ALREADY_COMPLIANT") else (operations or [])
+
+    for op in effective_ops_input:
         if not isinstance(op, dict):
             continue
         kind = str(op.get("op") or "").upper().strip()
@@ -5525,10 +6363,19 @@ def _apply_verified_delta_ops_to_table(
         if not (0 <= r_i < len(working_rows) and 0 <= c_i < ncols):
             blocked_ops.append({"op": kind, "row_idx": r_i, "col_idx": c_i, "block_reason": "유효 범위를 벗어난 행/열 인덱스"})
             continue
+
+        sp_hit = span_lookup.get((r_i, c_i))
+        if sp_hit:
+            dr0, c0, dr1, c1 = sp_hit
+            if c0 > 1 or c1 > c0:
+                r_i, c_i = dr0, c0
+            else:
+                c_i = c0
+
         row_ctx = " | ".join(working_rows[r_i])
         old_cur = working_rows[r_i][c_i]
         new_val = str(op.get("new_val") if op.get("new_val") is not None else "").strip()
-        if old_cur.strip() == new_val:
+        if _norm_cell_val_for_diff(old_cur) == _norm_cell_val_for_diff(new_val):
             continue
         if not _is_whitelisted_by_reason(row_ctx, op):
             blocked_ops.append({
@@ -5548,21 +6395,20 @@ def _apply_verified_delta_ops_to_table(
             "col_name": orig_headers[c_i] if c_i < len(orig_headers) else f"열{c_i+1}",
             "old_val": old_cur,
             "new_val": new_val,
-            "row_label": " / ".join([x for x in working_rows[r_i][:min(3, ncols)] if x.strip()]),
+            "row_label": " / ".join([x for x in working_rows[r_i][:min(4, ncols)] if x.strip()]),
         })
 
-    # 2) 행 삭제(DELETE_ROW) 및 행 삽입(INSERT_ROW) 역순 처리 (인덱스 밀림 방지)
     del_indices = sorted(
         {
             int(op["row_idx"])
-            for op in (operations or [])
+            for op in effective_ops_input
             if isinstance(op, dict) and str(op.get("op") or "").upper() == "DELETE_ROW" and str(op.get("row_idx", "")).lstrip("-").isdigit()
         },
         reverse=True,
     )
     for d_i in del_indices:
         if 0 <= d_i < len(working_rows):
-            op_match = next((o for o in operations if isinstance(o, dict) and str(o.get("op", "")).upper() == "DELETE_ROW" and int(o.get("row_idx", -9)) == d_i), {})
+            op_match = next((o for o in effective_ops_input if isinstance(o, dict) and str(o.get("op", "")).upper() == "DELETE_ROW" and int(o.get("row_idx", -9)) == d_i), {})
             row_ctx = " | ".join(working_rows[d_i])
             if not _is_whitelisted_by_reason(row_ctx, op_match):
                 blocked_ops.append({"op": "DELETE_ROW", "row_idx": d_i, "orig_val": row_ctx, "block_reason": "개정 사유 미언급 행 삭제 차단"})
@@ -5572,16 +6418,27 @@ def _apply_verified_delta_ops_to_table(
             applied_ops.append({"op": "DELETE_ROW", "row_idx": d_i, "old_val": " | ".join(removed_r), "new_val": "(행 삭제)"})
 
     ins_ops = [
-        op for op in (operations or [])
+        op for op in effective_ops_input
         if isinstance(op, dict) and str(op.get("op") or "").upper() == "INSERT_ROW" and isinstance(op.get("cells"), list)
     ]
-    # 아래쪽 위치부터 삽입하여 위쪽 인덱스를 보존
     ins_ops.sort(key=lambda o: int(o.get("after_row_idx") if str(o.get("after_row_idx", "")).lstrip("-").isdigit() else len(working_rows)), reverse=True)
     for op in ins_ops:
         raw_cells = [str(c if c is not None else "").strip() for c in op["cells"][:ncols]]
         raw_cells += [""] * max(0, ncols - len(raw_cells))
         if not any(raw_cells):
             continue
+        if not allow_new_scope_insert:
+            existing_cats_blob = _clean_match_str(" ".join(" ".join(r[:min(2, ncols)]) for r in orig_rows))
+            new_cat_c = _clean_match_str(" ".join(raw_cells[:min(2, ncols)]))
+            if new_cat_c and len(new_cat_c) >= 3 and new_cat_c not in existing_cats_blob:
+                blocked_ops.append({
+                    "op": "INSERT_ROW",
+                    "row_idx": int(op.get("after_row_idx", len(working_rows) - 1)),
+                    "orig_val": "(사내 미보유 세부유형·공정)",
+                    "attempted_val": " | ".join([c for c in raw_cells if c]),
+                    "block_reason": "법령 개정 대조 모드에서 사내 미인증·미생산 세부유형/공정 행 임의 신설 차단 (신규 인증 취득 시에만 허용)",
+                })
+                continue
         if not _is_whitelisted_by_reason(" | ".join(raw_cells), op):
             blocked_ops.append({"op": "INSERT_ROW", "attempted_val": " | ".join(raw_cells), "block_reason": "개정 사유 미언급 임의 행 추가 차단"})
             continue
@@ -5592,9 +6449,8 @@ def _apply_verified_delta_ops_to_table(
         ins_pos = max(0, min(len(working_rows), aft + 1))
         working_rows.insert(ins_pos, raw_cells)
         has_structural_row_change = True
-        applied_ops.append({"op": "INSERT_ROW", "row_idx": ins_pos, "old_val": "(신규)", "new_val": " | ".join(raw_cells)})
+        applied_ops.append({"op": "INSERT_ROW", "row_idx": ins_pos, "old_val": "(신규)", "new_val": " | ".join([c for c in raw_cells if c])})
 
-    # [Pass 3 역방향 무결성 감사]: 행 구조 변경이 없을 때 승인된(whitelisted) 좌표 외의 모든 셀이 원본과 100% 일치하는지 전수 검증
     untouched_total = 0
     untouched_preserved = 0
     if not has_structural_row_change and len(working_rows) == len(orig_rows):
@@ -5607,20 +6463,54 @@ def _apply_verified_delta_ops_to_table(
                 orig_v = str(orig_rows[r_i][c_i] if c_i < len(orig_rows[r_i]) else "")
                 if working_rows[r_i][c_i] == orig_v:
                     untouched_preserved += 1
+    neg_ok = (untouched_total == untouched_preserved)
+
+    working_flat_norm = " ".join(_norm_cell_val_for_diff(c) for r in working_rows for c in r)
+    forward_targets_ok = True
+    for a_op in applied_ops:
+        if a_op.get("op") == "MODIFY_CELL":
+            nv_norm = _norm_cell_val_for_diff(a_op.get("new_val"))
+            if nv_norm and nv_norm not in working_flat_norm:
+                forward_targets_ok = False
+                break
+
+    effective_change_count = len(applied_ops)
+    fail_reason = ""
+    if p2_err_msg:
+        fail_reason = f"Pass 2 AI 패치 분석 통신/파싱 오류 발생 ({p2_err_msg})"
+    elif norm_p_status == "NO_MATCHING_SCOPE":
+        fail_reason = "사내 현행 표에 개정 대상 세부유형·공정이 존재하지 않습니다 (미생산·미보유 범위이므로 개정 불필요)"
+    elif norm_p_status == "ALREADY_COMPLIANT":
+        fail_reason = "사내 현행 표의 규격·기준이 이미 해당 개정 기준을 충족하고 있습니다 (개정 불필요)"
+    elif effective_change_count == 0:
+        if blocked_ops:
+            fail_reason = f"시도된 변경 {len(blocked_ops)}건이 사내 미보유 유형이거나 사유 불일치로 차단되어 실제 반영된 셀이 0건입니다"
+        else:
+            fail_reason = "원본 표 대비 실제 변경된 셀이 0건입니다 (적용 대상 항목이 없거나 구체적 변경 수치가 지정되지 않음)"
+    elif not forward_targets_ok:
+        fail_reason = "목표 변경 수치(new_val)가 최종 표 배열에서 확인되지 않습니다"
+    elif not neg_ok:
+        fail_reason = "미수정 원본 셀 중 일부가 훼손되었습니다"
+
+    pass3_ok = bool(neg_ok and not p2_err_msg and effective_change_count >= 1 and forward_targets_ok)
 
     audit_log = {
-        "engine": "3-PASS_VECTOR_WHITELIST",
+        "engine": "3-PASS_BIDIRECTIONAL_HARD_GATE",
+        "patch_status": norm_p_status if effective_change_count > 0 else (norm_p_status if norm_p_status != "PATCH_APPLIED" else "ZERO_EFFECTIVE_PATCH"),
         "orig_row_count": len(orig_rows),
         "final_row_count": len(working_rows),
         "col_count": ncols,
         "has_structural_row_change": has_structural_row_change,
         "recommended_patch_mode": "rebuild" if has_structural_row_change else "inplace",
         "pre_calc": str(pre_calc_note or "").strip()[:1800],
+        "p2_error": str(p2_err_msg or ""),
         "applied_ops": applied_ops,
         "blocked_unrequested_ops": blocked_ops,
+        "effective_change_count": effective_change_count,
         "untouched_cells_checked": untouched_total,
         "untouched_cells_preserved": untouched_preserved,
-        "pass3_verified": (untouched_total == untouched_preserved),
+        "pass3_verified": pass3_ok,
+        "fail_reason": fail_reason,
     }
     return working_rows, audit_log
 
@@ -6191,6 +7081,140 @@ def _wrap_rl_text_row_cols(c_obj, cells: List[str], ncols: int, col_ws: List[flo
     return [_wrap_rl_text(c_obj, padded[i], f_name, fs, max(14.0, col_ws[i] - 6.0)) for i in range(ncols)]
 
 
+def _build_2d_cell_spans_for_page_chunk(
+    headers: List[str],
+    page_rows: List[List[str]],
+    start_r: int,
+    end_r: int,
+    ncols: int,
+    enable_vmerge: bool,
+    orig_data_spans: Optional[List[List[int]]] = None,
+    orig_row_count: int = 0,
+) -> Tuple[Dict[Tuple[int, int], Tuple[int, int]], set, Dict[Tuple[int, int], Tuple[int, int]]]:
+    """
+    페이지 구간(start_r..end_r) 내 모든 셀의 2D 병합(rowspan, colspan) 맵 생성:
+    1) 원본 벡터 스팬(orig_data_spans)이 있고 행 개수가 일치하면 원본의 가로·세로 병합(9열 서브컬럼 병합 포함)을 100% 그대로 복원!
+    2) 행이 추가/삭제된 경우에도 서브컬럼 헤더(예: '법적규격', '법적규격(2)', '법적규격(3)') 소속 빈 우측 칸들을 자동 가로 병합(colspan)하고,
+       좌측 분류열 및 긴 공통 규격문('표시량 이상이여야 한다...' 등)의 세로 병합(rowspan)을 함께 복원!
+    반환: (cell_spans[(local_r, c)] = (r_span, c_span), skip_cells{(local_r, c)}, owner_of[(local_r, c)] = (owner_local_r, owner_c))
+    """
+    p_cnt = len(page_rows)
+    cell_spans: Dict[Tuple[int, int], Tuple[int, int]] = {}
+    skip_cells: set = set()
+    owner_of: Dict[Tuple[int, int], Tuple[int, int]] = {}
+
+    if orig_data_spans and orig_row_count == (start_r + p_cnt) and start_r == 0 or (
+        orig_data_spans and orig_row_count > 0 and orig_row_count >= end_r
+    ):
+        # 원본 2D 스팬이 현재 행 인덱스와 대응할 때 페이지 경계(start_r..end_r-1)로 클리핑하여 정확히 적용
+        if orig_row_count == len(page_rows) + start_r or orig_data_spans:
+            covered = set()
+            for sp in orig_data_spans:
+                if not isinstance(sp, (list, tuple)) or len(sp) < 4:
+                    continue
+                dr0, c0, dr1, c1 = int(sp[0]), int(sp[1]), int(sp[2]), int(sp[3])
+                if dr1 < start_r or dr0 >= end_r or c0 >= ncols:
+                    continue
+                lr0 = max(0, dr0 - start_r)
+                lr1 = min(p_cnt - 1, dr1 - start_r)
+                cc0 = max(0, c0)
+                cc1 = min(ncols - 1, c1)
+                if (lr0, cc0) in covered:
+                    continue
+                # 만약 페이지 중간에서 세로 병합이 잘렸다면 잘린 첫 행에도 텍스트가 보이도록 보정 가능
+                r_span = lr1 - lr0 + 1
+                c_span = cc1 - cc0 + 1
+                cell_spans[(lr0, cc0)] = (r_span, c_span)
+                for rr in range(lr0, lr1 + 1):
+                    for cc in range(cc0, cc1 + 1):
+                        covered.add((rr, cc))
+                        owner_of[(rr, cc)] = (lr0, cc0)
+                        if not (rr == lr0 and cc == cc0):
+                            skip_cells.add((rr, cc))
+            if len(covered) == p_cnt * ncols:
+                return cell_spans, skip_cells, owner_of
+            # 일부 미커버 셀이 있으면 1x1로 보완
+            for rr in range(p_cnt):
+                for cc in range(ncols):
+                    if (rr, cc) not in covered:
+                        cell_spans[(rr, cc)] = (1, 1)
+                        owner_of[(rr, cc)] = (rr, cc)
+            return cell_spans, skip_cells, owner_of
+
+    # 동적 2D 병합 추론 (행 추가/삭제 후 또는 일반 표):
+    # Step A: 각 행별 가로 병합(colspan) 계산 — 동일 상위 헤더 그룹(예: '법적규격', '법적규격(2)'..) 내 우측 빈칸 자동 통합
+    hdr_roots = [re.sub(r"\(\d+\)$", "", str(h or "").strip()) for h in headers]
+    row_h_spans: List[Dict[int, int]] = []
+    for lr in range(p_cnt):
+        hmap: Dict[int, int] = {}
+        c_i = 0
+        while c_i < ncols:
+            val_c = str(page_rows[lr][c_i] if c_i < len(page_rows[lr]) else "").strip()
+            cs = 1
+            if val_c:
+                while (c_i + cs) < ncols:
+                    nxt_v = str(page_rows[lr][c_i + cs] if (c_i + cs) < len(page_rows[lr]) else "").strip()
+                    if nxt_v == "" and hdr_roots[c_i + cs] == hdr_roots[c_i] and hdr_roots[c_i] != "":
+                        cs += 1
+                    else:
+                        break
+            hmap[c_i] = cs
+            c_i += cs
+        row_h_spans.append(hmap)
+
+    # Step B: 동일 가로 폭(c_i, cs)을 가진 연속 행의 세로 병합(rowspan) 계산
+    if enable_vmerge and ncols >= 5:
+        vmerge_cols = set([0, 1, 2])
+    elif enable_vmerge and ncols >= 4:
+        vmerge_cols = set([0, 1])
+    elif enable_vmerge and ncols >= 3:
+        vmerge_cols = set([0])
+    else:
+        vmerge_cols = set()
+
+    visited_2d = set()
+    for lr in range(p_cnt):
+        for c_i, cs in row_h_spans[lr].items():
+            if (lr, c_i) in visited_2d:
+                continue
+            val_k = str(page_rows[lr][c_i] if c_i < len(page_rows[lr]) else "").strip()
+            can_v = enable_vmerge and bool(val_k) and val_k not in ("-", ".") and (
+                c_i in vmerge_cols or len(val_k) >= 12
+            ) and not (c_i >= 2 and re.match(r"^\d+(\.\d+)?$", val_k))
+            rs = 1
+            if can_v:
+                while (lr + rs) < p_cnt:
+                    if row_h_spans[lr + rs].get(c_i) != cs:
+                        break
+                    nxt_val = str(page_rows[lr + rs][c_i] if c_i < len(page_rows[lr + rs]) else "").strip()
+                    if nxt_val != val_k:
+                        break
+                    parent_mismatch = False
+                    for p_col in range(min(c_i, 2)):
+                        va = str(page_rows[lr][p_col] if p_col < len(page_rows[lr]) else "").strip()
+                        vb = str(page_rows[lr + rs][p_col] if p_col < len(page_rows[lr + rs]) else "").strip()
+                        if va != vb:
+                            parent_mismatch = True
+                            break
+                    if parent_mismatch:
+                        break
+                    rs += 1
+            cell_spans[(lr, c_i)] = (rs, cs)
+            for rr in range(lr, lr + rs):
+                for cc in range(c_i, c_i + cs):
+                    visited_2d.add((rr, cc))
+                    owner_of[(rr, cc)] = (lr, c_i)
+                    if not (rr == lr and cc == c_i):
+                        skip_cells.add((rr, cc))
+
+    for rr in range(p_cnt):
+        for cc in range(ncols):
+            if (rr, cc) not in visited_2d:
+                cell_spans[(rr, cc)] = (1, 1)
+                owner_of[(rr, cc)] = (rr, cc)
+    return cell_spans, skip_cells, owner_of
+
+
 def _draw_hwp_bw_grid_table(
     c_obj,
     cur_y: float,
@@ -6206,10 +7230,9 @@ def _draw_hwp_bw_grid_table(
     diff_ctx: Optional[Dict[str, Any]] = None,
 ) -> float:
     """
-    아산공장 한컴오피스(HWP) 표준 흑백 표 조판기:
-    - 원본 문서 좌우 여백(grid.x0 .. grid.x3) 1:1 일치 계승 + 한글/워드식 표 폭(%)·좌우 오프셋·칸 너비 드래그·개별 글자크기 반영
-    - 파란 배경/회색 테두리 없이 순수 흑백(외곽 1.2pt, 헤더 구분선 1.0pt, 내부 0.55pt) 유지
-    - 비교 뷰어용 수정 셀(빨간 박스+노란 형광펜) 및 신규 행/열(연두 형광펜) 정밀 좌표와 드래그 핸들 좌표를 collector에 분리 기록
+    아산공장 한컴오피스(HWP) 표준 흑백 표 조판기 v2 (2D 가로·세로 병합 colspan/rowspan 완벽 지원):
+    - 원본 문서의 다단 분할·가로 병합(orig_header_spans, orig_data_spans)을 그대로 복원하여 표 크기를 드래그 조절해도 칸이 9열로 깨지지 않음
+    - 표 전체 세로폭(⇕ target_table_height_pt), 가로폭(⇔ table_width_pct), 개별 열·행 크기 및 방향키 오프셋 반영
     """
     global FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF
     FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF = ensure_embedded_korean_pdf_fonts()
@@ -6243,7 +7266,7 @@ def _draw_hwp_bw_grid_table(
     page_w_lim = float(ps_meta[0]) if (isinstance(ps_meta, (list, tuple)) and len(ps_meta) == 2) else float(RL_A4[0])
     x_left = max(10.0, min(page_w_lim - usable_w - 10.0, x_left))
     x_right = x_left + usable_w
-    y_min = 36.0
+    y_min = 30.0
 
     ncols = max(1, len(headers))
     if not col_weights or len(col_weights) != ncols:
@@ -6261,67 +7284,131 @@ def _draw_hwp_bw_grid_table(
             else:
                 weights.append(0.92)
     else:
-        weights = [max(0.15, float(w)) for w in col_weights]
+        weights = [max(0.12, float(w)) for w in col_weights]
 
     w_sum = sum(weights) or 1.0
     col_ws = [(wt / w_sum) * usable_w for wt in weights]
 
-    dense_auto = -1.25 if len(rows) >= 32 else (-0.6 if len(rows) >= 24 else 0.0)
-    dense_pad_auto = -3.1 if len(rows) >= 32 else (-1.4 if len(rows) >= 24 else 0.0)
+    dense_auto = -1.35 if len(rows) >= 38 else (-0.85 if len(rows) >= 26 else 0.0)
+    dense_pad_auto = -3.4 if len(rows) >= 38 else (-1.8 if len(rows) >= 26 else 0.0)
 
     custom_hdr_fs = float(lo.get("table_hdr_font_size") or 0.0)
     custom_body_fs = float(lo.get("table_body_font_size") or 0.0)
-    hdr_fs = max(5.8, min(16.0, custom_hdr_fs)) if custom_hdr_fs > 0 else max(6.8, min(12.5, 8.8 + dense_auto * 0.55 + fs_delta))
-    body_fs = max(5.5, min(16.0, custom_body_fs)) if custom_body_fs > 0 else max(6.4, min(12.2, 8.3 + dense_auto + fs_delta))
+    hdr_fs = max(5.8, min(16.0, custom_hdr_fs)) if custom_hdr_fs > 0 else max(6.8, min(12.5, 8.8 + dense_auto * 0.45 + fs_delta))
+    body_fs = max(5.4, min(16.0, custom_body_fs)) if custom_body_fs > 0 else max(6.2, min(12.2, 8.2 + dense_auto + fs_delta))
 
-    line_gap = max(1.2, 2.5 + (dense_pad_auto + pad_delta) * 0.25)
-    cell_vpad = max(1.8, 5.6 + dense_pad_auto + pad_delta)
-    min_rh_base = 11.6 if len(rows) >= 32 else (14.8 if len(rows) >= 24 else 17.5)
+    line_gap = max(1.0, 2.3 + (dense_pad_auto + pad_delta) * 0.22)
+    cell_vpad = max(1.6, 5.2 + dense_pad_auto + pad_delta)
+    min_rh_base = 10.6 if len(rows) >= 38 else (13.8 if len(rows) >= 26 else 17.2)
 
-    def _measure_row(cells: List[str], fs: float, f_name: str) -> Tuple[List[List[str]], float]:
-        padded = [str(x if x is not None else "").strip() for x in cells[:ncols]] + [""] * max(0, ncols - len(cells))
-        wrapped = [_wrap_rl_text(c_obj, padded[i], f_name, fs, max(14.0, col_ws[i] - 6.0)) for i in range(ncols)]
-        max_l = max(len(lines_c) for lines_c in wrapped)
-        rh = max(9.8, min_rh_base + pad_delta, max_l * (fs + line_gap) + cell_vpad)
-        return wrapped, rh
+    # 헤더 가로 병합 스팬 구성 (orig_header_spans 우선, 없으면 '이름(2)' 패턴으로 자동 그룹화)
+    raw_hdr_spans = dctx.get("orig_header_spans") if isinstance(dctx.get("orig_header_spans"), list) else []
+    hdr_spans: List[Tuple[int, int, str]] = []
+    if raw_hdr_spans and max((int(x[1]) for x in raw_hdr_spans if len(x) >= 3), default=-1) == ncols - 1:
+        hdr_spans = [(int(x[0]), int(x[1]), str(x[2] or "")) for x in raw_hdr_spans if len(x) >= 3]
+    else:
+        c_i = 0
+        while c_i < ncols:
+            base_lbl = re.sub(r"\(\d+\)$", "", str(headers[c_i] or "").strip())
+            c_end = c_i
+            while (c_end + 1) < ncols and headers[c_end + 1].strip() == f"{base_lbl}({c_end + 2 - c_i})":
+                c_end += 1
+            hdr_spans.append((c_i, c_end, base_lbl if c_end > c_i else str(headers[c_i] or "")))
+            c_i = c_end + 1
 
-    hdr_wrapped, hdr_h = _measure_row(headers, hdr_fs, FONT_KR_VEC)
-    measured_rows = [_measure_row(r, body_fs, body_font) for r in rows]
+    raw_orig_data_spans = dctx.get("orig_data_spans") if isinstance(dctx.get("orig_data_spans"), list) else None
+    orig_snap_len = len(dctx.get("orig_table_rows") or [])
+    if raw_orig_data_spans and orig_snap_len > 0 and orig_snap_len != len(rows):
+        # 행 추가/삭제 시에는 동적 2D 병합 추론기로 자동 전환
+        active_orig_spans = None
+    else:
+        active_orig_spans = raw_orig_data_spans
+
+    # 전체 행의 2D 병합 스팬을 먼저 계산하여 각 셀의 실제 병합 가로폭(merged_w) 기준으로 줄바꿈·행 높이를 측정!
+    full_spans, full_skips, _ = _build_2d_cell_spans_for_page_chunk(
+        headers=headers,
+        page_rows=rows,
+        start_r=0,
+        end_r=len(rows),
+        ncols=ncols,
+        enable_vmerge=enable_vmerge,
+        orig_data_spans=active_orig_spans,
+        orig_row_count=len(rows),
+    )
+
+    def _measure_header_spans(fs_h: float) -> Tuple[Dict[int, List[str]], float]:
+        h_wrap_map: Dict[int, List[str]] = {}
+        max_hl = 1
+        for c0, c1, h_lbl in hdr_spans:
+            mw = sum(col_ws[c0 : c1 + 1])
+            w_lns = _wrap_rl_text(c_obj, h_lbl, FONT_KR_VEC, fs_h, max(14.0, mw - 6.0))
+            h_wrap_map[c0] = w_lns
+            max_hl = max(max_hl, len(w_lns))
+        hh = max(13.5, min_rh_base + 2.0 + pad_delta, max_hl * (fs_h + line_gap) + cell_vpad + 1.5)
+        return h_wrap_map, hh
+
+    def _measure_all_rows_2d(fs_b: float) -> Tuple[Dict[Tuple[int, int], List[str]], List[float]]:
+        cell_wrapped: Dict[Tuple[int, int], List[str]] = {}
+        row_hs = [max(9.0, min_rh_base + pad_delta) for _ in range(len(rows))]
+        multi_row_reqs: List[Tuple[int, int, float]] = []
+
+        for (r0, c0), (rs, cs) in full_spans.items():
+            mw = sum(col_ws[c0 : c0 + cs])
+            txt_v = str(rows[r0][c0] if (r0 < len(rows) and c0 < len(rows[r0])) else "").strip()
+            w_lns = _wrap_rl_text(c_obj, txt_v, body_font, fs_b, max(12.0, mw - 5.6))
+            cell_wrapped[(r0, c0)] = w_lns
+            need_h = max(8.8, len(w_lns) * (fs_b + line_gap) + cell_vpad)
+            if rs == 1:
+                row_hs[r0] = max(row_hs[r0], need_h)
+            else:
+                multi_row_reqs.append((r0, r0 + rs - 1, need_h))
+
+        # 세로 병합된 셀(예: 4행 병합 주의문구)의 총 필요 높이가 개별 행 높이 합보다 클 때만 부족분을 균등 분배
+        for r_start, r_end, req_h in multi_row_reqs:
+            cur_sum = sum(row_hs[r_start : r_end + 1])
+            if req_h > cur_sum:
+                add_each = (req_h - cur_sum) / max(1, (r_end - r_start + 1))
+                for rr in range(r_start, r_end + 1):
+                    row_hs[rr] += add_each
+        return cell_wrapped, row_hs
+
+    hdr_wrapped_map, hdr_h = _measure_header_spans(hdr_fs)
+    cell_wrapped_map, row_heights = _measure_all_rows_2d(body_fs)
 
     # 개별 행 높이 수동 오버라이드(가로선 드래그) 우선 반영
     rh_ov_map = lo.get("row_heights_override") if isinstance(lo.get("row_heights_override"), dict) else {}
     if rh_ov_map:
-        for r_idx_ov in range(len(measured_rows)):
+        for r_idx_ov in range(len(row_heights)):
             ov_v = rh_ov_map.get(str(r_idx_ov))
             if ov_v and float(ov_v) >= 8.0:
-                measured_rows[r_idx_ov] = (measured_rows[r_idx_ov][0], float(ov_v))
+                row_heights[r_idx_ov] = float(ov_v)
 
-    # 표 전체 세로폭(⇕ target_table_height_pt) 드래그/원본높이 맞춤 반영 (페이지 하단 여백 침범·의도치 않은 다음 장 쪼개짐 방지)
+    # 표 전체 세로폭(⇕ target_table_height_pt) 드래그/원본높이 맞춤 반영
     target_tbl_h = float(lo.get("target_table_height_pt") or 0.0)
-    if target_tbl_h >= 40.0 and len(measured_rows) > 0:
+    if target_tbl_h >= 40.0 and len(row_heights) > 0:
         y_min = 18.0
         max_fit_h = max(48.0, cur_y - y_min)
         eff_target_h = min(target_tbl_h, max_fit_h)
-        nat_data_h = sum(rh for _, rh in measured_rows) or 1.0
+        nat_data_h = sum(row_heights) or 1.0
         nat_total_h = hdr_h + nat_data_h
         if eff_target_h >= nat_total_h:
             scale_d = (eff_target_h - hdr_h) / nat_data_h
-            measured_rows = [(wr, max(8.2, rh * scale_d)) for wr, rh in measured_rows]
+            row_heights = [max(7.6, rh * scale_d) for rh in row_heights]
         else:
-            # 세로폭을 줄일 때는 글자크기·행간도 비례 축소하여 테두리 침범 없이 깔끔하게 압축
-            comp_ratio = max(0.56, eff_target_h / max(1.0, nat_total_h))
+            comp_ratio = max(0.54, eff_target_h / max(1.0, nat_total_h))
             if custom_body_fs <= 0:
-                body_fs = max(5.4, body_fs * max(0.76, comp_ratio ** 0.55))
+                body_fs = max(5.3, body_fs * max(0.75, comp_ratio ** 0.55))
             if custom_hdr_fs <= 0:
                 hdr_fs = max(5.8, hdr_fs * max(0.80, comp_ratio ** 0.5))
             line_gap = max(0.8, line_gap * comp_ratio)
-            hdr_h = max(11.0, hdr_h * max(0.72, comp_ratio))
-            rem_data_h = max(len(measured_rows) * 7.4, eff_target_h - hdr_h)
-            scale_d = rem_data_h / nat_data_h
-            measured_rows = [
-                (_wrap_rl_text_row_cols(c_obj, rows[i], ncols, col_ws, body_font, body_fs), max(7.4, measured_rows[i][1] * scale_d))
-                for i in range(len(measured_rows))
-            ]
+            cell_vpad = max(1.2, cell_vpad * comp_ratio)
+            hdr_wrapped_map, hdr_h_new = _measure_header_spans(hdr_fs)
+            hdr_h = min(hdr_h_new, max(11.0, hdr_h * max(0.72, comp_ratio)))
+            cell_wrapped_map, row_heights_re = _measure_all_rows_2d(body_fs)
+            re_sum = sum(row_heights_re) or 1.0
+            rem_data_h = max(len(row_heights) * 7.0, eff_target_h - hdr_h)
+            scale_d = rem_data_h / re_sum
+            row_heights = [max(7.0, rh * scale_d) for rh in row_heights_re]
 
     # 비교 뷰어용 행·셀별 변경 상태 사전 판별
     row_diffs: List[Tuple[str, List[int], str]] = []
@@ -6350,43 +7437,50 @@ def _draw_hwp_bw_grid_table(
                 row_diffs.append((st_kind, mod_cols, anc_txt))
 
     idx_r = 0
-    total_r = len(measured_rows)
+    total_r = len(row_heights)
     sec_idx_meta = dctx.get("section_idx", -1)
     chg_id_meta = str(dctx.get("change_id") or "")
 
+    col_x_offsets = [0.0]
+    for cw_item in col_ws:
+        col_x_offsets.append(col_x_offsets[-1] + cw_item)
+
     while True:
-        if cur_y - (hdr_h + (measured_rows[idx_r][1] if idx_r < total_r else 0)) < y_min:
+        if cur_y - (hdr_h + (row_heights[idx_r] if idx_r < total_r else 0)) < y_min:
             c_obj.showPage()
             cur_y = (g["y_top"] - 8.0) if header_meta.get("omit_header_box") else (_draw_yonsei_header_box(c_obj, header_meta, collector=collector) - 14.0)
 
         local_page_no = int(c_obj.getPageNumber())
         page_top_y = cur_y
-        cx = x_left
-        col_x_edges = [round(x_left, 2)]
+        col_x_edges = [round(x_left + off, 2) for off in col_x_offsets]
+
+        # HWP 표준 헤더 렌더링 (가로 병합 스팬 + 은은한 흑백 명암 0.90 회색 배경 + 하단 이중/굵은 구분선)
         c_obj.setStrokeColorRGB(0.0, 0.0, 0.0)
         c_obj.setLineWidth(0.6)
-        for c_i in range(ncols):
-            cw = col_ws[c_i]
-            c_obj.rect(cx, cur_y - hdr_h, cw, hdr_h, stroke=1, fill=0)
-            lines_c = hdr_wrapped[c_i]
+        for c0, c1, h_lbl in hdr_spans:
+            hx = x_left + col_x_offsets[c0]
+            hw = col_x_offsets[c1 + 1] - col_x_offsets[c0]
+            c_obj.setFillColorRGB(0.89, 0.89, 0.89)
+            c_obj.rect(hx, cur_y - hdr_h, hw, hdr_h, stroke=1, fill=1)
+            c_obj.setFillColorRGB(0.0, 0.0, 0.0)
+            lines_c = hdr_wrapped_map.get(c0) or [h_lbl]
             tot_th = len(lines_c) * (hdr_fs + line_gap) - line_gap
             ty = cur_y - (hdr_h - tot_th) / 2.0 - hdr_fs + 1.5
             for ln_s in lines_c:
-                _draw_styled_string(c_obj, cx + cw / 2.0, ty, ln_s, FONT_KR_VEC, hdr_fs, bold=True, align="center")
+                _draw_styled_string(c_obj, hx + hw / 2.0, ty, ln_s, FONT_KR_VEC, hdr_fs, bold=True, align="center")
                 ty -= (hdr_fs + line_gap)
-            if collector is not None and c_i in added_col_indices:
+            if collector is not None and any(cc in added_col_indices for cc in range(c0, c1 + 1)):
                 _push_collector_ann(collector, local_page_no, {
                     "kind": "ADDED",
                     "target_type": "COL_HEADER",
                     "section_idx": sec_idx_meta,
                     "change_id": chg_id_meta,
-                    "col_idx": c_i,
-                    "pdf_rect": [cx + 0.8, cur_y - hdr_h + 0.8, cx + cw - 0.8, cur_y - 0.8],
-                    "label": f"신규 열 추가 ({headers[c_i]})",
+                    "col_idx": c0,
+                    "pdf_rect": [hx + 0.8, cur_y - hdr_h + 0.8, hx + hw - 0.8, cur_y - 0.8],
+                    "label": f"신규 열 추가 ({h_lbl})",
                 })
-            cx += cw
-            col_x_edges.append(round(cx, 2))
-        c_obj.setLineWidth(1.0)
+
+        c_obj.setLineWidth(1.05)
         c_obj.line(x_left, cur_y - hdr_h, x_right, cur_y - hdr_h)
         cur_y -= hdr_h
         hdr_bot_y = cur_y
@@ -6394,72 +7488,41 @@ def _draw_hwp_bw_grid_table(
         start_r = idx_r
         end_r = start_r
         avail_y = cur_y
-        while end_r < total_r and (avail_y - measured_rows[end_r][1] >= y_min or end_r == start_r):
-            avail_y -= measured_rows[end_r][1]
+        while end_r < total_r and (avail_y - row_heights[end_r] >= y_min or end_r == start_r):
+            avail_y -= row_heights[end_r]
             end_r += 1
 
         page_rows = rows[start_r:end_r]
-        page_meas = measured_rows[start_r:end_r]
+        page_rhs = row_heights[start_r:end_r]
         p_cnt = len(page_rows)
 
-        if enable_vmerge and ncols >= 5:
-            merge_cand_cols = [0, 1, 2]
-        elif enable_vmerge and ncols >= 4:
-            merge_cand_cols = [0, 1]
-        elif enable_vmerge and ncols >= 3:
-            merge_cand_cols = [0]
-        else:
-            merge_cand_cols = []
-
-        spans: Dict[Tuple[int, int], int] = {}
-        skip_cells: set = set()
-        merged_owner: Dict[Tuple[int, int], int] = {}
-        for c_i in merge_cand_cols:
-            r_k = 0
-            while r_k < p_cnt:
-                val_k = str(page_rows[r_k][c_i] if c_i < len(page_rows[r_k]) else "").strip()
-                if not val_k or val_k in ("-", ".") or (c_i >= 2 and re.match(r"^\d+(\.\d+)?$", val_k)):
-                    spans[(r_k, c_i)] = 1
-                    merged_owner[(r_k, c_i)] = r_k
-                    r_k += 1
-                    continue
-                span_len = 1
-                while (r_k + span_len) < p_cnt:
-                    nxt_val = str(page_rows[r_k + span_len][c_i] if c_i < len(page_rows[r_k + span_len]) else "").strip()
-                    if nxt_val != val_k:
-                        break
-                    parent_mismatch = False
-                    for p_col in range(c_i):
-                        va = str(page_rows[r_k][p_col] if p_col < len(page_rows[r_k]) else "").strip()
-                        vb = str(page_rows[r_k + span_len][p_col] if p_col < len(page_rows[r_k + span_len]) else "").strip()
-                        if va != vb:
-                            parent_mismatch = True
-                            break
-                    if parent_mismatch:
-                        break
-                    span_len += 1
-                spans[(r_k, c_i)] = span_len
-                merged_owner[(r_k, c_i)] = r_k
-                for s_off in range(1, span_len):
-                    skip_cells.add((r_k + s_off, c_i))
-                    merged_owner[(r_k + s_off, c_i)] = r_k
-                r_k += span_len
+        page_spans, page_skips, page_owners = _build_2d_cell_spans_for_page_chunk(
+            headers=headers,
+            page_rows=page_rows,
+            start_r=start_r,
+            end_r=end_r,
+            ncols=ncols,
+            enable_vmerge=enable_vmerge,
+            orig_data_spans=active_orig_spans,
+            orig_row_count=len(rows),
+        )
 
         row_top_ys: List[float] = []
         y_cursor = cur_y
-        for _, rh in page_meas:
+        for rh in page_rhs:
             row_top_ys.append(y_cursor)
             y_cursor -= rh
         page_bot_y = y_cursor
 
         c_obj.setStrokeColorRGB(0.0, 0.0, 0.0)
+        c_obj.setFillColorRGB(1.0, 1.0, 1.0)
         c_obj.setLineWidth(0.55)
         emitted_cell_rects: set = set()
         row_y_ranges: List[Dict[str, Any]] = []
 
         for local_r in range(p_cnt):
             global_r = start_r + local_r
-            wrapped_cols, row_rh = page_meas[local_r]
+            row_rh = page_rhs[local_r]
             r_top = row_top_ys[local_r]
             row_y_ranges.append({
                 "row_idx": global_r,
@@ -6467,29 +7530,30 @@ def _draw_hwp_bw_grid_table(
                 "y_bot": round(r_top - row_rh, 2),
             })
 
-            cx = x_left
             for c_i in range(ncols):
-                cw = col_ws[c_i]
-                if (local_r, c_i) in skip_cells:
-                    cx += cw
+                if (local_r, c_i) in page_skips:
                     continue
-                sp = spans.get((local_r, c_i), 1)
-                merged_h = sum(page_meas[local_r + k][1] for k in range(sp))
+                rs, cs = page_spans.get((local_r, c_i), (1, 1))
+                cx = x_left + col_x_offsets[c_i]
+                cw = col_x_offsets[min(ncols, c_i + cs)] - col_x_offsets[c_i]
+                merged_h = sum(page_rhs[local_r + k] for k in range(min(rs, p_cnt - local_r)))
                 c_obj.rect(cx, r_top - merged_h, cw, merged_h, stroke=1, fill=0)
 
-                lines_c = wrapped_cols[c_i]
+                lines_c = cell_wrapped_map.get((global_r, c_i))
+                if lines_c is None:
+                    raw_v = str(page_rows[local_r][c_i] if c_i < len(page_rows[local_r]) else "").strip()
+                    lines_c = _wrap_rl_text(c_obj, raw_v, body_font, body_fs, max(12.0, cw - 5.6))
                 raw_cell_str = " ".join(lines_c).strip()
 
                 col_al = (col_aligns[c_i] if (col_aligns and c_i < len(col_aligns)) else "auto").lower()
                 eff_al = col_al if col_al in ("left", "center", "right") else align_mode
-                if eff_al == "center":
-                    cell_align = "center"
-                elif eff_al == "right":
-                    cell_align = "right"
-                elif eff_al == "left":
-                    cell_align = "left"
+                if eff_al in ("center", "right", "left"):
+                    cell_align = eff_al
                 else:
-                    use_c = (c_i in merge_cand_cols and sp > 1) or (len(lines_c) == 1 and len(raw_cell_str) <= 14 and not re.match(r"^[1-9가-하][.)]", raw_cell_str))
+                    is_numbered_list = bool(re.match(r"^[1-9가-하][.)]", raw_cell_str))
+                    use_c = (not is_numbered_list) and (
+                        rs > 1 or (len(lines_c) <= 2 and len(raw_cell_str) <= 34)
+                    )
                     cell_align = "center" if use_c else "left"
 
                 tot_th = len(lines_c) * (body_fs + line_gap) - line_gap
@@ -6498,13 +7562,12 @@ def _draw_hwp_bw_grid_table(
                     if cell_align == "center":
                         _draw_styled_string(c_obj, cx + cw / 2.0, ty, ln_s, body_font, body_fs, bold=False, align="center")
                     elif cell_align == "right":
-                        _draw_styled_string(c_obj, cx + cw - 4.2, ty, ln_s, body_font, body_fs, bold=False, align="right")
+                        _draw_styled_string(c_obj, cx + cw - 4.0, ty, ln_s, body_font, body_fs, bold=False, align="right")
                     else:
-                        _draw_styled_string(c_obj, cx + 4.2, ty, ln_s, body_font, body_fs, bold=False, align="left")
+                        _draw_styled_string(c_obj, cx + 4.0, ty, ln_s, body_font, body_fs, bold=False, align="left")
                     ty -= (body_fs + line_gap)
-                cx += cw
 
-            # 행/셀 변경점 하이라이트 좌표 기록 (PDF 자체는 흑백 유지)
+            # 행/셀 변경점 하이라이트 좌표 기록 (2D 병합 셀 크기 그대로 정확히 박스 표시)
             if collector is not None and global_r < len(row_diffs):
                 r_status, mod_cols, anc_txt = row_diffs[global_r]
                 if r_status == "ADDED":
@@ -6521,26 +7584,27 @@ def _draw_hwp_bw_grid_table(
                     for mc in set(mod_cols) | added_col_indices:
                         if mc < 0 or mc >= ncols:
                             continue
-                        owner_r = merged_owner.get((local_r, mc), local_r)
-                        key_dedup = (local_page_no, owner_r, mc)
+                        ow_lr, ow_c = page_owners.get((local_r, mc), (local_r, mc))
+                        key_dedup = (local_page_no, ow_lr, ow_c)
                         if key_dedup in emitted_cell_rects:
                             continue
                         emitted_cell_rects.add(key_dedup)
-                        sp_o = spans.get((owner_r, mc), 1)
-                        mh_o = sum(page_meas[owner_r + k][1] for k in range(sp_o))
-                        top_o = row_top_ys[owner_r]
-                        cx_o = x_left + sum(col_ws[:mc])
-                        cw_o = col_ws[mc]
-                        is_new_col = mc in added_col_indices
+                        rs_o, cs_o = page_spans.get((ow_lr, ow_c), (1, 1))
+                        mh_o = sum(page_rhs[ow_lr + k] for k in range(min(rs_o, p_cnt - ow_lr)))
+                        top_o = row_top_ys[ow_lr]
+                        cx_o = x_left + col_x_offsets[ow_c]
+                        cw_o = col_x_offsets[min(ncols, ow_c + cs_o)] - col_x_offsets[ow_c]
+                        is_new_col = ow_c in added_col_indices
+                        clean_ow_hdr = re.sub(r"\(\d+\)$", "", headers[ow_c])
                         _push_collector_ann(collector, local_page_no, {
                             "kind": "ADDED" if is_new_col else "MODIFIED",
                             "target_type": "CELL",
                             "section_idx": sec_idx_meta,
                             "change_id": chg_id_meta,
-                            "row_idx": start_r + owner_r,
-                            "col_idx": mc,
+                            "row_idx": start_r + ow_lr,
+                            "col_idx": ow_c,
                             "pdf_rect": [cx_o + 0.8, top_o - mh_o + 0.8, cx_o + cw_o - 0.8, top_o - 0.8],
-                            "label": "신규 열 데이터" if is_new_col else f"내용 수정 ({headers[mc]})",
+                            "label": "신규 열 데이터" if is_new_col else f"내용 수정 ({clean_ow_hdr})",
                             "orig_anchor": anc_txt,
                         })
                     if anc_txt:
@@ -6548,21 +7612,6 @@ def _draw_hwp_bw_grid_table(
                             "anchor_text": anc_txt,
                             "label": f"변경 전 항목 ({anc_txt})",
                         })
-                elif added_col_indices:
-                    for mc in added_col_indices:
-                        if 0 <= mc < ncols:
-                            cx_o = x_left + sum(col_ws[:mc])
-                            cw_o = col_ws[mc]
-                            _push_collector_ann(collector, local_page_no, {
-                                "kind": "ADDED",
-                                "target_type": "CELL",
-                                "section_idx": sec_idx_meta,
-                                "change_id": chg_id_meta,
-                                "row_idx": global_r,
-                                "col_idx": mc,
-                                "pdf_rect": [cx_o + 0.8, r_top - row_rh + 0.8, cx_o + cw_o - 0.8, r_top - 0.8],
-                                "label": "신규 열 데이터",
-                            })
 
         c_obj.setLineWidth(1.2)
         c_obj.rect(x_left, page_bot_y, usable_w, page_top_y - page_bot_y, stroke=1, fill=0)
@@ -6874,6 +7923,8 @@ def _render_single_or_multi_sections_pdf_bytes(
                     "table_label": stitle or f"표 #{sec_g_idx + 1}",
                     "orig_table_headers": sec.get("orig_table_headers") or [],
                     "orig_table_rows": sec.get("orig_table_rows") or [],
+                    "orig_header_spans": sec.get("orig_header_spans") or [],
+                    "orig_data_spans": sec.get("orig_data_spans") or [],
                     "orig_page_compact": orig_page_compact,
                     "is_whole_added": table_whole_added,
                     "new_text_hint": str(sec.get("new_text") or ""),
@@ -7381,9 +8432,33 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
                 p_hdr["doc_section"] = p_secs[0]["page_doc_section"]
             sec_lbl = p_secs[0].get("section_title") or p_hdr["doc_section"]
 
-            # 원본 벡터 격자가 아직 섹션에 캐싱되지 않았고 행 수가 일치하면 실시간 추출하여 하이브리드 덮어쓰기/세로폭 승계 활성화
-            if len(p_secs) == 1 and not p_secs[0].get("orig_cell_bboxes"):
+            # 원본 벡터 격자·2D 병합 스팬(orig_data_spans) 보강 및 구형 오추출 초안(제목이 헤더 9열로 삼켜진 상태) 실시간 자동 치유
+            s0_chk = p_secs[0] if len(p_secs) == 1 else None
+            s0_hdrs_chk = (s0_chk.get("table_headers") or []) if s0_chk else []
+            is_stale_swallowed_hdr = bool(
+                s0_chk and len(s0_hdrs_chk) >= 4
+                and all(re.sub(r"\(\d+\)$", "", h.strip()) == s0_hdrs_chk[0].strip() for h in s0_hdrs_chk[:4])
+            )
+            if s0_chk is not None and (not s0_chk.get("orig_cell_bboxes") or not s0_chk.get("orig_data_spans") or is_stale_swallowed_hdr):
                 vec_live = _extract_vector_body_table_from_orig_page(cur_orig_p, omit_header_box=(not orig_has_hdr_box))
+                if vec_live and is_stale_swallowed_hdr and vec_live.get("table_rows"):
+                    s0_chk["section_title"] = vec_live.get("section_title") or s0_chk.get("section_title") or ""
+                    s0_chk["orig_section_title"] = s0_chk["section_title"]
+                    s0_chk["table_headers"] = list(vec_live["table_headers"])
+                    s0_chk["orig_table_headers"] = list(vec_live["table_headers"])
+                    s0_chk["table_rows"] = [list(r) for r in vec_live["table_rows"]]
+                    s0_chk["orig_table_rows"] = [list(r) for r in vec_live["table_rows"]]
+                    s0_chk["col_weights"] = list(vec_live.get("col_weights") or [])
+                    s0_chk["orig_col_weights"] = list(vec_live.get("col_weights") or [])
+                    s0_chk["orig_cell_bboxes"] = vec_live.get("orig_cell_bboxes") or {}
+                    s0_chk["orig_header_spans"] = vec_live.get("orig_header_spans") or []
+                    s0_chk["orig_data_spans"] = vec_live.get("orig_data_spans") or []
+                    s0_chk["orig_top_date_rect"] = vec_live.get("orig_top_date_rect") or []
+                    s0_chk["orig_table_height_pt"] = float(vec_live.get("orig_table_height_pt") or 0.0)
+                    sec_lbl = s0_chk["section_title"] or sec_lbl
+                if vec_live and not s0_chk.get("orig_data_spans") and len(vec_live.get("table_rows") or []) == len(s0_chk.get("table_rows") or []):
+                    s0_chk["orig_header_spans"] = vec_live.get("orig_header_spans") or []
+                    s0_chk["orig_data_spans"] = vec_live.get("orig_data_spans") or []
                 if vec_live:
                     s0 = p_secs[0]
                     if not s0.get("orig_table_height_pt") and vec_live.get("orig_table_height_pt"):
@@ -7837,8 +8912,169 @@ def _find_best_clause_page_in_standards(
     return best_hit or {}
 
 
-def _build_plant_compliance_baseline_digest() -> Tuple[str, List[Dict[str, Any]]]:
-    """사내 보유 인허가·세부 인증품목, 현행 기준서 전체 본문 핵심 섹션(간지 제외), 최근 개정이력을 요약하여 고시 대조 기준선 생성"""
+def _extract_dynamic_plant_scope_lexicon(
+    latest_stds: List[Dict[str, Any]],
+    idx_store: Dict[str, Any],
+    all_files: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    [Gate 1 — 동적 사내 보유 스코프 사전 생성기]
+    """
+    scope_body_chunks: Dict[str, List[str]] = {}
+    all_body_chunks: List[str] = []
+    cert_chunks: List[str] = []
+
+    for f in all_files:
+        if f.get("root_cat") in ("인허가 서류", "인증서") and f.get("kw") not in ("", "기타", "매뉴얼"):
+            cert_txt = f"{f.get('kw', '')} {f.get('rtitle', '')} {f.get('name', '')}"
+            cert_chunks.append(cert_txt)
+
+    for d in latest_stds:
+        fp = str(d.get("folder_path") or "")
+        rc = str(d.get("root_cat") or "")
+        if rc == "선행요건":
+            sc_key = "선행요건"
+        elif rc == "FSSC22000":
+            sc_key = "FSSC22000"
+        elif rc == "기준서" and ">" in fp:
+            sc_key = normalize_revision_scope_name(fp.split(">")[1].strip())
+        else:
+            sc_key = "기타"
+
+        pages = (idx_store.get(d["id"]) or {}).get("pages") or []
+        tot_p = len(pages)
+        for p_i, pt in enumerate(pages):
+            if not pt or _is_divider_or_toc_or_rev_page(pt, p_i, tot_p):
+                continue
+            scope_body_chunks.setdefault(sc_key, []).append(pt)
+            all_body_chunks.append(pt)
+
+    scope_compact_map: Dict[str, str] = {
+        k: _clean_match_str(" ".join(v)) for k, v in scope_body_chunks.items()
+    }
+    cert_compact = _clean_match_str(" ".join(cert_chunks))
+    all_body_compact = _clean_match_str(" ".join(all_body_chunks)) + " " + cert_compact
+
+    return {
+        "scope_compact_map": scope_compact_map,
+        "all_body_compact": all_body_compact,
+        "cert_compact": cert_compact,
+    }
+
+
+_UMBRELLA_FOOD_TERMS = {
+    "식품", "축산물", "유가공품", "유가공업", "유제품", "우유류", "발효유류", "두유류", "음료류",
+    "특수의료용도식품", "환자용식품", "특수영양식품", "건강기능식품", "가공식품", "일반식품",
+    "안전관리인증기준", "선행요건", "제조가공업", "집유업",
+}
+
+_SPECIFIC_SUBTYPE_PAT = re.compile(
+    r"([가-힣A-Za-z0-9·]{2,14}(?:\s+[가-힣A-Za-z0-9·]{2,14}){0,2}\s*"
+    r"(?:영양조제식품|환자용\s*식품|조제유류|조제식|영유아용\s*식품|자연치즈|가공치즈|치즈류?|발효버터|버터류?|"
+    r"분유류?|전지분유|탈지분유|가당연유|연유류?|유크림|크림류?|유청|유당|아이스크림류?|빙과류?|"
+    r"식육가공품|알가공품|비살균\s*액란|액란|레토르트\s*식품|통·병조림|김치류|절임식품|면류|장류|식용유지|수산가공품|세포배양\s*식품원료))"
+)
+
+
+def _extract_specific_regulatory_targets(al: Dict[str, Any]) -> List[str]:
+    candidates: List[str] = []
+    raw_list = al.get("target_specific_subtypes_or_processes")
+    if isinstance(raw_list, list):
+        for x in raw_list:
+            sx = str(x or "").strip()
+            if len(sx) >= 2:
+                candidates.append(sx)
+
+    text_blob = f"{al.get('summary', '')} {al.get('law_change_detail', '')}"
+    for m in _SPECIFIC_SUBTYPE_PAT.finditer(text_blob):
+        phrase = re.sub(r"\s+", " ", m.group(1)).strip()
+        phrase = re.sub(r"^(?:중|및|또는|등|의|에서|대한|관한|따른)\s+", "", phrase).strip()
+        if len(phrase) >= 3:
+            candidates.append(phrase)
+
+    out: List[str] = []
+    seen_c: set = set()
+    for c in candidates:
+        cc = _clean_match_str(c)
+        if not cc or cc in seen_c:
+            continue
+        if cc in {_clean_match_str(u) for u in _UMBRELLA_FOOD_TERMS}:
+            continue
+        seen_c.add(cc)
+        out.append(c)
+    return out
+
+
+def _post_verify_regulatory_alert_deterministically(
+    al: Dict[str, Any],
+    scope_lexicon: Dict[str, Any],
+    clause_hit: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    updated = dict(al)
+    norm_scope = normalize_revision_scope_name(str(updated.get("suggested_scope") or "선행요건"))
+    updated["suggested_scope"] = norm_scope
+
+    app_code = str(updated.get("applicability_code") or "ACTION_NEEDED").upper()
+    if app_code not in ("ACTION_NEEDED", "ALREADY_APPLIED", "NOT_APPLICABLE"):
+        app_code = "ACTION_NEEDED"
+
+    scope_map = scope_lexicon.get("scope_compact_map") or {}
+    scope_corpus = scope_map.get(norm_scope) or ""
+    all_corpus = scope_lexicon.get("all_body_compact") or ""
+    check_corpus = (scope_corpus + " " + (scope_lexicon.get("cert_compact") or "")).strip() or all_corpus
+
+    specific_targets = _extract_specific_regulatory_targets(updated)
+
+    if specific_targets and check_corpus:
+        matched_owned = []
+        unmatched_foreign = []
+        for tgt in specific_targets:
+            tc = _clean_match_str(tgt)
+            core_mod = re.sub(r"(영양조제식품|환자용식품|가공품|식품원료|식품|류)$", "", tc)
+            if tc in check_corpus or (len(core_mod) >= 3 and core_mod in check_corpus):
+                matched_owned.append(tgt)
+            else:
+                unmatched_foreign.append(tgt)
+
+        if not matched_owned and unmatched_foreign:
+            updated["applicability_code"] = "NOT_APPLICABLE"
+            updated["applicability_reason"] = (
+                f"[사내 보유 스코프 자동 대조 — 해당 없음] 고시 개정 대상인 세부 유형·공정({', '.join(unmatched_foreign[:3])})은 "
+                f"아산공장 [{norm_scope}] 현행 기준서·제품설명서 본문 및 인증 범위에 존재하지 않는 미생산·미보유 항목이므로 기준서 개정 대상이 아닙니다."
+            )
+            if int(updated.get("matched_page") or 1) <= 1 and not updated.get("matched_clause_excerpt"):
+                updated["matched_file_id"] = ""
+                updated["matched_internal_file"] = ""
+                updated["matched_view_url"] = ""
+                updated["matched_internal_quote"] = ""
+            return updated
+
+    if app_code == "ACTION_NEEDED":
+        if clause_hit is not None and not clause_hit.get("file_id"):
+            if specific_targets:
+                updated["applicability_code"] = "NOT_APPLICABLE"
+                updated["applicability_reason"] = (
+                    f"[본문 조항 전수 대조 — 해당 없음] 사내 [{norm_scope}] 전체 기준서 본문(표지 제외)에서 "
+                    f"해당 고시 개정 항목({', '.join(specific_targets[:2])})이 검출되지 않아 미보유 항목으로 판정되었습니다."
+                )
+                updated["matched_file_id"] = ""
+                updated["matched_internal_file"] = ""
+                updated["matched_page"] = 1
+                return updated
+
+        m_file = str(updated.get("matched_internal_file") or "")
+        m_page = int(updated.get("matched_page") or 1)
+        has_excerpt = bool(str(updated.get("matched_clause_excerpt") or "").strip())
+        if clause_hit is None and m_file and m_page == 1 and not has_excerpt and ("HACCP PLAN" in m_file.upper() or "팀의구성" in _clean_match_str(m_file)):
+            updated["matched_page"] = 1
+            if specific_targets:
+                updated["applicability_code"] = "NOT_APPLICABLE"
+
+    updated["applicability_code"] = app_code
+    return updated
+
+
+def _build_plant_compliance_baseline_digest() -> Tuple[str, List[Dict[str, Any]], Dict[str, Any]]:
     all_files, _, _ = load_entire_drive_workspace(force=False)
     idx_store = load_persistent_search_index(force=False).get("docs", {})
 
@@ -7855,6 +9091,12 @@ def _build_plant_compliance_baseline_digest() -> Tuple[str, List[Dict[str, Any]]
         and not is_excluded_from_revision_candidates(f.get("name", ""))
     ]
     latest_stds = select_active_and_upcoming_docs(std_pool, infer_general_doc_slot)
+
+    for d in latest_stds:
+        if "제품설명서" in _clean_match_str(d.get("name", "")) and d["id"] not in idx_store:
+            _ensure_pages_for_doc(d, idx_store)
+
+    scope_lexicon = _extract_dynamic_plant_scope_lexicon(latest_stds, idx_store, all_files)
 
     std_lines: List[str] = []
     for d in latest_stds[:75]:
@@ -7883,20 +9125,16 @@ def _build_plant_compliance_baseline_digest() -> Tuple[str, List[Dict[str, Any]]
         pass
 
     digest = (
-        "[아산공장 보유 인허가·세부 품목 인증 현황 (미보유 세부유형 고시는 NOT_APPLICABLE 처리 필수)]\n"
-        + "\n".join(lic_certs[:45]) + "\n"
-        + "- 환자식(특수의료용도식품) 실제 인증 세부유형: 일반환자용 균형영양조제식품, 당뇨환자용 영양조제식품, 암환자용 영양조제식품 (영아용·선천성대사질환·염증성장질환 전용 미생산)\n\n"
+        "[아산공장 보유 인허가·세부 품목 인증 현황 (본문 및 인증서에 없는 미보유 세부유형·설비 고시는 반드시 NOT_APPLICABLE 판정!)]\n"
+        + "\n".join(lic_certs[:45]) + "\n\n"
         f"[아산공장 핵심 공정·한계기준 팩트]\n{KNOWLEDGE_BASE.get('공장현재인증현황', '')}\n\n"
         "[최근 기준서 제·개정 완료 이력]\n" + ("\n".join(rev_lines) if rev_lines else "- 최근 자동개정 이력 없음") + "\n\n"
         "[현행 사내 기준서·제품설명서·선행요건·FSSC 규정 목록 및 실제 본문 발췌]\n" + "\n".join(std_lines)
     )
-    return digest, latest_stds
+    return digest, latest_stds, scope_lexicon
 
 
 def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, Any]:
-    """
-    식약처 법령·고시 스캔 + 아산공장 세부 생산품목 적격성 및 현행 기준서 전체 페이지 정밀 역검색 대조
-    """
     api_key = _clean_gemini_api_key()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY 가 설정되지 않았습니다.")
@@ -7905,7 +9143,7 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
     prev_state = _get_sys_state_value("REGULATORY_MONITOR_STATE") or {}
     dismissed_map: Dict[str, str] = prev_state.get("dismissed_map") or {}
 
-    plant_digest, latest_stds = _build_plant_compliance_baseline_digest()
+    plant_digest, latest_stds, scope_lexicon = _build_plant_compliance_baseline_digest()
     idx_store = load_persistent_search_index(force=False).get("docs", {})
 
     scraped_snippets: List[str] = []
@@ -7929,17 +9167,17 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
     model_slug = _resolve_gemini_model(api_key)
     prompt = f"""오늘 날짜는 {today_s} 입니다.
 연세유업 아산공장 식품안전팀을 위해 최근 식약처(MFDS) 주요 법령·고시 개정·행정예고(식품공전, 식품 및 축산물 안전관리인증기준[HACCP 고시], 식품등의 표시기준 등) 2~4건을 도출하되,
-반드시 아래 **[아산공장 보유 인허가·세부 인증품목 및 현행 기준서 현황]**과 엄격히 대조하십시오.
+반드시 아래 **[아산공장 보유 인허가·세부 인증품목 및 현행 기준서 본문 현황]**과 교집합을 엄격히 대조하십시오.
 
 {chr(10).join(scraped_snippets) if scraped_snippets else "(웹 검색 지식을 활용하여 최근 식약처 주요 고시·행정예고 개정 사항을 도출하십시오.)"}
 
 {plant_digest[:19000]}
 
 [엄격 대조 및 구체화 절대 규칙]
-1. **세부 식품유형 정밀 대조**: 예를 들어 특수의료용도식품 중 아산공장이 인증받지 않은 세부유형(예: 염증성 장질환자용 전용 규격 신설 등)만 바뀐 고시라면 억지로 환자식 개정을 권고하지 말고 `"NOT_APPLICABLE"`로 판정하십시오. 실제 아산공장 보유 품목(우유·멸균유·발효유·가공두유·원액두유·과채주스/음료/액상차/커피·일반/당뇨/암환자용 영양조제식품·집유장)에 직접 적용되는 개정만 `"ACTION_NEEDED"` 또는 `"ALREADY_APPLIED"`로 분류하십시오.
-2. **모호한 '최신화할 것' 금지**: `law_change_detail`에 **법령상 무엇이(변경 전 -> 변경 후 구체적 기준·수치·조항)** 바뀌었는지 명확히 적고, `suggested_reason`에도 어느 문서의 어떤 조항·수치를 어떻게 고쳐야 하는지 구체적으로 작성하십시오.
-3. **`suggested_scope` 값 고정**: 반드시 다음 폴더 키 중 정확히 1개만 기재하십시오: `"환자식"`, `"두유"`, `"원액두유"`, `"우유"`, `"멸균유"`, `"발효유"`, `"음료"`, `"집유장"`, `"선행요건"`, `"FSSC22000"`.
-4. **본문 역검색 키워드(`search_keywords`)**: 사내 기준서 본문 페이지(표지·간지 제외)에서 관련 조항을 정확히 찾아 형광펜을 칠할 수 있도록 구체적인 본문 검색어 3~5개를 배열로 기재하십시오.
+1. **세부 식품유형·공정 교집합 대조 (대분류 뭉뚱그림 절대 금지)**: 상위 분류(예: 특수의료용도식품, 유가공품, 음료류)가 같더라도 실제 개정된 세부 식품유형이나 특정 제조설비/원료(`target_specific_subtypes_or_processes`)가 위 사내 문서 본문·인증 현황에 존재하지 않으면 무조건 `"NOT_APPLICABLE"`로 판정하십시오.
+2. **구체적 `사내 현행 값 ➔ 법령 변경 값` 제시 강제**: `"ACTION_NEEDED"`로 판정하려면 사내 현행 본문(표지 제외)에 실제로 적힌 현재 기준(`current_internal_value`)과 고시가 요구하는 변경 후 기준(`required_new_value`)이 다름을 구체적 수치·문구로 입증해야 합니다.
+3. **`suggested_scope` 값 고정**: `"환자식"`, `"두유"`, `"원액두유"`, `"우유"`, `"멸균유"`, `"발효유"`, `"음료"`, `"집유장"`, `"선행요건"`, `"FSSC22000"` 중 정확히 1개만 기재하십시오.
+4. **본문 역검색 키워드(`search_keywords`)**: 사내 기준서 본문 페이지(표지·간지 제외)에서 해당 조항을 정확히 찾을 수 있는 핵심 단어 3~5개를 배열로 기재하십시오.
 
 반드시 아래 JSON 형식으로만 응답하십시오:
 {{
@@ -7950,17 +9188,20 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
       "id": "REG-01",
       "law_name": "고시·법령명 (고시번호 포함)",
       "status_badge": "개정고시 또는 행정예고",
-      "effective_date": "시행(예정)일 (예: 2027-01-01)",
+      "effective_date": "시행(예정)일 (예: 2026-12-23)",
+      "target_specific_subtypes_or_processes": ["고시가 실제로 개정한 세부 식품유형명 또는 특수설비명 (전 업종 공통이면 빈 배열)"],
       "summary": "고시 핵심 개정 내용 요약",
       "law_change_detail": "[법령 변경 전] ... ➔ [법령 변경 후] ... (구체적 수치·조문 명시)",
+      "current_internal_value": "사내 현행 기준서 본문에 적힌 현재 기준·수치",
+      "required_new_value": "사내 기준서에서 바꿔야 할 목표 수치·문구",
       "applicability_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE",
-      "applicability_reason": "아산공장 세부 인증품목 및 현행 기준서와 대조한 구체적 판정 근거",
+      "applicability_reason": "아산공장 보유 세부품목·공정 교집합 및 현행 본문 수치와 대조한 구체적 판정 근거",
       "matched_internal_file": "대조한 사내 현행 기준서 실제 파일명",
       "matched_internal_quote": "사내 기준서 본문(표지 제외)에 실제로 적힌 조항 구절 6~16자",
       "search_keywords": ["핵심조항단어1", "단어2", "단어3"],
       "impacted_targets": ["선행요건"],
       "suggested_scope": "선행요건",
-      "suggested_reason": "대상 문서명과 구체적 변경 수치·문구를 명시한 개정 지시문"
+      "suggested_reason": "대상 문서명·페이지와 구체적 변경 전·후 수치·문구를 명시한 개정 지시문"
     }}
   ]
 }}"""
@@ -8019,13 +9260,14 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
             "suggested_scope": norm_scope,
             "applicability_code": app_code,
             "matched_file_id": clause_hit.get("file_id", ""),
-            "matched_internal_file": clause_hit.get("file_name") or str(al.get("matched_internal_file") or ""),
+            "matched_internal_file": clause_hit.get("file_name") if clause_hit.get("file_id") else "",
             "matched_view_url": clause_hit.get("view_url", ""),
-            "matched_page": clause_hit.get("page", 1),
-            "matched_internal_quote": clause_hit.get("highlight_quote") or str(al.get("matched_internal_quote") or ""),
+            "matched_page": clause_hit.get("page", 1) if clause_hit.get("file_id") else 0,
+            "matched_internal_quote": clause_hit.get("highlight_quote") if clause_hit.get("file_id") else "",
             "matched_clause_excerpt": clause_hit.get("clause_excerpt", ""),
             "staff_decision": dismissed_map.get(sig_key, ""),
         })
+        al = _post_verify_regulatory_alert_deterministically(al, scope_lexicon, clause_hit=clause_hit)
         enriched_alerts.append(al)
 
     order_rank = {"ACTION_NEEDED": 0, "ALREADY_APPLIED": 1, "NOT_APPLICABLE": 2}
@@ -8087,19 +9329,73 @@ def run_deterministic_and_ai_quality_gate(
         "auto_fixable": bool(hdr_mismatches),
     })
 
-    # 검증 2: 본문 실제 변경 조항 존재 여부 (본문 수정 없이 앞장만 붙는 과잉 문서 경고)
-    empty_body_docs = []
+    # 검증 2: [Gate 4 양성 검증] 본문·표 실제 유효 변경 셀 존재 여부 ('패치 0건' 빈 개정본 발행 원천 차단 = FAIL 잠금!)
+    zero_delta_blocks: List[str] = []
+    empty_body_docs: List[str] = []
+    if not active_docs:
+        zero_delta_blocks.append("선택된 개정 대상 문서가 0건입니다.")
     for d in active_docs:
+        fn_chk = str(d.get("new_file_name") or d.get("orig_file_name") or "")
         en_secs = [s for s in (d.get("sections") or []) if s.get("enabled", True)]
         if not en_secs and not d.get("has_flowchart") and not d.get("manual_date_only"):
-            empty_body_docs.append(str(d.get("new_file_name") or d.get("orig_file_name") or ""))
-    checks.append({
-        "check_id": "CHK_PINPOINT_BODY",
-        "title": "대상 문서별 본문 조항·표 실제 개정 반영 여부",
-        "status": "WARN" if empty_body_docs else "PASS",
-        "detail": (f"본문 교체 페이지 없이 개정이력/날짜만 갱신되는 문서: {', '.join(empty_body_docs)} (불필요 시 STEP 2에서 체크 해제 가능)" if empty_body_docs else "선택된 모든 문서에 구체적 본문 개정 페이지(신·구 대비)가 매핑되어 있음"),
-        "auto_fixable": False,
-    })
+            empty_body_docs.append(fn_chk)
+            continue
+        for s in en_secs:
+            if s.get("is_added_block") or int(s.get("target_orig_page") or 0) == 0:
+                has_any_new = bool(
+                    str(s.get("body_text") or "").strip()
+                    or any(any(str(c).strip() for c in r) for r in (s.get("table_rows") or []) if isinstance(r, list))
+                )
+                if not has_any_new:
+                    zero_delta_blocks.append(f"{fn_chk} (신규 블록): 입력된 표·본문 데이터가 비어 있음")
+                continue
+
+            o_rows_q = s.get("orig_table_rows") or []
+            c_rows_q = s.get("table_rows") or []
+            o_hdrs_q = s.get("orig_table_headers") or []
+            c_hdrs_q = s.get("table_headers") or []
+            o_body_q = _clean_match_str(s.get("orig_body_text") or "")
+            c_body_q = _clean_match_str(s.get("body_text") or "")
+
+            live_diff_cnt = 0
+            if o_body_q != c_body_q:
+                live_diff_cnt += 1
+            if o_hdrs_q and [_clean_match_str(x) for x in o_hdrs_q] != [_clean_match_str(x) for x in c_hdrs_q]:
+                live_diff_cnt += 1
+            if o_rows_q:
+                if len(o_rows_q) != len(c_rows_q):
+                    live_diff_cnt += abs(len(c_rows_q) - len(o_rows_q)) or 1
+                else:
+                    for r_i_q in range(len(c_rows_q)):
+                        max_c_q = max(len(c_rows_q[r_i_q]), len(o_rows_q[r_i_q]))
+                        for c_i_q in range(max_c_q):
+                            cv_q = c_rows_q[r_i_q][c_i_q] if c_i_q < len(c_rows_q[r_i_q]) else ""
+                            ov_q = o_rows_q[r_i_q][c_i_q] if c_i_q < len(o_rows_q[r_i_q]) else ""
+                            if _norm_cell_val_for_diff(cv_q) != _norm_cell_val_for_diff(ov_q):
+                                live_diff_cnt += 1
+
+            if (o_rows_q or s.get("orig_body_text")) and live_diff_cnt == 0:
+                p_log = s.get("pass_audit_log") if isinstance(s.get("pass_audit_log"), dict) else {}
+                why_zero = str(p_log.get("fail_reason") or "원본 대비 실제 변경된 수치·문구가 0건입니다 (사내 미보유 세부유형·공정 고시이거나 이미 기준을 충족하여 개정이 불필요함)")
+                zero_delta_blocks.append(f"{fn_chk} (원본 p.{s.get('target_orig_page')}): {why_zero}")
+
+    if zero_delta_blocks or empty_body_docs:
+        fail_msgs = zero_delta_blocks + [f"{nm}: 본문 교체 페이지가 지정되지 않은 빈 개정 문서입니다" for nm in empty_body_docs]
+        checks.append({
+            "check_id": "CHK_PINPOINT_BODY",
+            "title": "Pass 3 양성 검증 — 대상 페이지 내 실제 유효 변경 셀·문구 존재 여부 (0건 패치 잠금)",
+            "status": "FAIL",
+            "detail": " / ".join(fail_msgs),
+            "auto_fixable": False,
+        })
+    else:
+        checks.append({
+            "check_id": "CHK_PINPOINT_BODY",
+            "title": "Pass 3 양성 검증 — 대상 페이지 내 실제 유효 변경 셀·문구 존재 여부 (0건 패치 잠금)",
+            "status": "PASS",
+            "detail": "모든 교체 대상 페이지에서 원본 대비 실제 변경·추가된 유효 셀 또는 조항이 1건 이상 정확히 확인됨",
+            "auto_fixable": False,
+        })
 
     # 검증 2-B: 원본 교체 페이지 대비 기존 표 행·항목 임의 축약/누락 정량 검사
     shrink_issues = []
@@ -8424,6 +9720,16 @@ def api_revision_overview(auto_scan_if_due: bool = False, _user: Dict[str, Any] 
     }) or ["원액두유", "두유", "우유", "멸균유", "발효유", "음료", "환자식", "집유장"]
 
     reg_state = _get_sys_state_value("REGULATORY_MONITOR_STATE") or {}
+    if reg_state.get("alerts"):
+        idx_store_ov = load_persistent_search_index(force=False).get("docs", {})
+        ov_lexicon = _extract_dynamic_plant_scope_lexicon(latest_stds, idx_store_ov, all_files)
+        verified_ov_alerts = [
+            _post_verify_regulatory_alert_deterministically(al, ov_lexicon, clause_hit=None)
+            for al in (reg_state.get("alerts") or []) if isinstance(al, dict)
+        ]
+        order_rk_ov = {"ACTION_NEEDED": 0, "ALREADY_APPLIED": 1, "NOT_APPLICABLE": 2}
+        verified_ov_alerts.sort(key=lambda x: (1 if x.get("staff_decision") else 0, order_rk_ov.get(x.get("applicability_code"), 0)))
+        reg_state["alerts"] = verified_ov_alerts
     last_ts = float(reg_state.get("last_checked_ts") or 0.0)
     is_due = (time.time() - last_ts) > (30 * 86400)
     if auto_scan_if_due and is_due:
@@ -8623,6 +9929,8 @@ def _build_section_from_orig_pdf_page(
         "orig_table_rows": [],
         "orig_col_weights": [],
         "orig_cell_bboxes": {},
+        "orig_header_spans": [],
+        "orig_data_spans": [],
         "orig_table_rect": [],
         "orig_top_date_rect": [],
         "orig_table_height_pt": 0.0,
@@ -8676,6 +9984,8 @@ def _build_section_from_orig_pdf_page(
             "orig_col_weights": list(cws),
             "col_weights": list(cws),
             "orig_cell_bboxes": vec_parsed.get("orig_cell_bboxes") or {},
+            "orig_header_spans": vec_parsed.get("orig_header_spans") or [],
+            "orig_data_spans": vec_parsed.get("orig_data_spans") or [],
             "orig_table_rect": vec_parsed.get("orig_table_rect") or [],
             "orig_top_date_rect": vec_parsed.get("orig_top_date_rect") or [],
             "orig_table_height_pt": float(vec_parsed.get("orig_table_height_pt") or 0.0),
@@ -8981,12 +10291,17 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
 {related_block_str}
 
 [타겟 라우팅 절대 규칙]
-1. **과잉 연쇄 개정 절대 금지**: 본문이 바뀌지 않는 `1. 팀의구성.pdf`나 무관한 문서를 절대 포함하지 마십시오. 실제 조항·규격·공정이 바뀌는 문서(1~3건)만 선택하십시오.
-2. **정확한 `target_orig_page` 지정**: 위 `[원본 p.X 전체 원문]`에서 수정할 항목이 실제로 수록된 원본 페이지 번호(`X`)를 정확히 숫자로 지정하십시오. (원본에 없는 완전히 새로운 별첨 페이지를 맨 끝에 추가할 때만 `target_orig_page: 0`으로 두고 그 경우에만 `table_headers`/`table_rows`를 채우십시오.)
-3. **6열 제조공정도(`has_flowchart`)**: 제조공정 박스/흐름이 실제로 추가·변경될 때만 `has_flowchart: true`로 두고, 규격·수치·문구 개정일 때는 반드시 `false`로 두십시오.
+1. **[최우선 - 사내 미보유 세부유형·설비 거부 규칙 (`NO_MATCHING_SCOPE`)]**:
+   - 만약 개정 사유가 법령·고시 개정 대조인데, 고시가 겨냥하는 **세부 식품유형이나 특정 설비/원료**(예: 사내 본문에 없는 특정 질환자 전용 영양조제식품, 미생산 치즈/버터/액란 등)가 위 `[대상 품목 현행 문서 원문]`의 생산·인증 품목 범위에 존재하지 않는다면, **절대 억지로 문서를 선택하지 말고** `"plan_status": "NO_MATCHING_SCOPE"`, `"abort_reason": "사내 현행 생산·인증 범위에 해당 세부유형/공정이 존재하지 않아 개정 대상이 아닙니다."`, `"doc_plans": []` 로 응답하십시오! (단, 사용자가 사내 신규 인증 취득·신제품/신규공정 추가 도입을 명시한 경우는 제외)
+2. **[기반영 기준 거부 규칙 (`ALREADY_COMPLIANT`)]**: 위 원문 수치가 이미 개정 기준을 충족하고 있어 바꿀 숫자가 없다면 `"plan_status": "ALREADY_COMPLIANT"`, `"abort_reason": "사내 현행 기준서 수치가 이미 해당 기준을 충족하고 있습니다."`, `"doc_plans": []` 로 응답하십시오.
+3. **과잉 연쇄 개정 절대 금지**: 본문이 바뀌지 않는 `1. 팀의구성.pdf`나 무관한 문서를 절대 포함하지 마십시오. 실제 조항·규격·공정이 바뀌는 문서(1~3건)만 선택하십시오.
+4. **정확한 `target_orig_page` 지정**: 위 `[원본 p.X 전체 원문]`에서 수정할 항목이 실제로 수록된 원본 페이지 번호(`X`, 표지 `p.1` 제외)를 정확히 숫자로 지정하십시오.
+5. **6열 제조공정도(`has_flowchart`)**: 제조공정 박스/흐름이 실제로 추가·변경될 때만 `has_flowchart: true`로 두고, 규격·수치·문구 개정일 때는 반드시 `false`로 두십시오.
 
 반드시 아래 JSON 스키마로만 응답하십시오:
 {{
+  "plan_status": "REVISION_NEEDED 또는 NO_MATCHING_SCOPE 또는 ALREADY_COMPLIANT",
+  "abort_reason": "NO_MATCHING_SCOPE 또는 ALREADY_COMPLIANT 일 때 구체적 사유 (개정 필요 시 빈 문자열)",
   "impact_summary": "이번 개정의 핵심 변경 대상 및 반영 방향 요약 (1~2문장)",
   "what_changes_detail": [
     "변경 항목 1: [대상 문서명 p.X - 표/조항명] 기존 '...' 기준을 '...' 으로 개정"
@@ -9046,6 +10361,25 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             ord_obj = PdfReader(io.BytesIO(ob)) if (PYPDF_INSTALLED and ob and ob[:4] == b"%PDF") else None
             orig_pdf_cache[fid_k] = (ob, ord_obj)
         return orig_pdf_cache[fid_k]
+
+    allow_new_insert = _is_explicit_new_addition_intent(body.revision_type, body.reason_text)
+    # Gate 1 사전 방어: 법령 개정 모드인데 입력된 사유에 사내 해당 품목 본문 코퍼스와 교집합이 없는 미보유 세부유형만 명시된 경우 즉시 NO_MATCHING_SCOPE 반환
+    if not allow_new_insert:
+        scope_lex_plan = _extract_dynamic_plant_scope_lexicon(latest_stds, idx_store, all_files)
+        temp_al_chk = _post_verify_regulatory_alert_deterministically(
+            {
+                "suggested_scope": scope,
+                "applicability_code": "ACTION_NEEDED",
+                "summary": body.reason_text,
+                "law_change_detail": body.reason_text,
+            },
+            scope_lex_plan,
+            clause_hit=None,
+        )
+        if temp_al_chk.get("applicability_code") == "NOT_APPLICABLE":
+            plan_data["plan_status"] = "NO_MATCHING_SCOPE"
+            plan_data["abort_reason"] = temp_al_chk.get("applicability_reason") or "사내 미생산·미인증 세부유형에 관한 고시이므로 기준서 개정 대상이 아닙니다."
+            plan_data["doc_plans"] = []
 
     norm_list: List[Dict[str, Any]] = []
     for idx, raw_dp in enumerate(plan_data.get("doc_plans") or [], 1):
@@ -9134,41 +10468,62 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             orig_rows_p1 = base_sec.get("orig_table_rows") or []
 
             if orig_hdrs_p1 and orig_rows_p1:
-                # [Pass 2]: 원본 페이지 단일 PDF(시각 병합 확인용) + 번호 매겨진 원본 표(Row #0..#N, Col #0..#M)를 전달하여
-                #           전체 표 재작성 없이 오직 `<pre_calc>` 및 변경 패치 명령(operations)만 추출 (temperature=0.0)
+                # [Pass 2]: 2D 병합 스팬을 반영해 실제 값이 들어있는 유효 셀 좌표만 명확히 번호 매겨 전달 (빈 서브컬럼 혼동 및 PDF 타임아웃 원천 차단)
+                orig_spans_p1 = base_sec.get("orig_data_spans") or []
+                hdr_roots_p1 = [re.sub(r"\(\d+\)$", "", str(h or "").strip()) for h in orig_hdrs_p1]
+                active_cols_by_row: Dict[int, List[Tuple[int, int, str]]] = {}
+                if orig_spans_p1:
+                    for sp in orig_spans_p1:
+                        if len(sp) >= 4:
+                            dr0, c0, dr1, c1 = int(sp[0]), int(sp[1]), int(sp[2]), int(sp[3])
+                            h_lbl = hdr_roots_p1[c0] if c0 < len(hdr_roots_p1) else f"열{c0}"
+                            for rr in range(dr0, dr1 + 1):
+                                if rr == dr0 or c0 <= 1:
+                                    active_cols_by_row.setdefault(rr, []).append((c0, c1, h_lbl))
+
+                hdr_summary_list = base_sec.get("orig_header_spans") or [[ci, ci, h] for ci, h in enumerate(orig_hdrs_p1)]
                 numbered_grid_lines = [
-                    "Columns: " + " | ".join([f"[Col {ci}] {h}" for ci, h in enumerate(orig_hdrs_p1)])
+                    "Header Groups: " + " | ".join([
+                        (f"[Col {x[0]}~{x[1]}] {x[2]}" if int(x[1]) > int(x[0]) else f"[Col {x[0]}] {x[2]}")
+                        for x in hdr_summary_list
+                    ])
                 ]
                 for ri, r_vals in enumerate(orig_rows_p1):
-                    cells_str = " | ".join([f"C{ci}:{json.dumps(str(v), ensure_ascii=False)}" for ci, v in enumerate(r_vals)])
-                    numbered_grid_lines.append(f"[Row {ri}] {cells_str}")
+                    ac_list = sorted(active_cols_by_row.get(ri) or [(ci, ci, hdr_roots_p1[ci]) for ci in range(len(orig_hdrs_p1))], key=lambda z: z[0])
+                    cell_tokens = []
+                    for c0, c1, h_nm in ac_list:
+                        val_s = str(r_vals[c0] if c0 < len(r_vals) else "")
+                        if not val_s and c1 > c0:
+                            continue
+                        col_tag = f"C{c0}" if c0 == c1 else f"C{c0}(~C{c1}병합)"
+                        cell_tokens.append(f"{col_tag}[{h_nm}]:{json.dumps(val_s, ensure_ascii=False)}")
+                    numbered_grid_lines.append(f"[Row {ri}] " + " | ".join(cell_tokens))
                 numbered_grid_dump = "\n".join(numbered_grid_lines)
-
-                parts_p2: List[Dict[str, Any]] = []
-                if ord_obj is not None:
-                    sp_pdf = _slice_single_page_pdf_bytes(ord_obj, tp_no)
-                    if sp_pdf and len(sp_pdf) < 4 * 1024 * 1024:
-                        parts_p2.append({"inline_data": {"mime_type": "application/pdf", "data": base64.b64encode(sp_pdf).decode("ascii")}})
 
                 pass2_prompt = f"""[PASS 2 - <pre_calc> 사전 연산 및 핀포인트 셀 패치(Delta Patch) 전용 명령]
 당신에게는 창의성이나 임의 요약 권한이 전혀 없습니다.
-아래는 파이썬 벡터 파서(Pass 1)가 원본 `{raw_dp.get('orig_file_name')}` p.{tp_no} 에서 100% 그대로 추출한 번호 매겨진 원본 표와 첨부된 원본 페이지 PDF입니다.
+아래는 파이썬 벡터 파서(Pass 1)가 원본 `{raw_dp.get('orig_file_name')}` p.{tp_no} (`{base_sec.get('section_title')}`) 에서 100% 그대로 추출한 2D 병합 원본 표입니다.
 
-[개정 사유 원문 (오직 여기에 명시된 항목만 수정 허용 — 미언급 항목 변경 절대 금지!)]:
-{body.reason_text}
-(이 페이지 세부 지시: {base_sec['change_reason']})
+[개정 요청 및 이 페이지 수정 지시]:
+- 사용자 개정 사유 원문: {body.reason_text}
+- 이 페이지 세부 개정 지시: {base_sec['change_reason']}
+- 변경 전(참조): {base_sec.get('old_text', '')} ➔ 변경 후(참조): {base_sec.get('new_text', '')}
 
-[Pass 1 원본 표 데이터 (총 {len(orig_rows_p1)}행 × {len(orig_hdrs_p1)}열)]:
-{numbered_grid_dump[:18000]}
+[Pass 1 원본 표 데이터 (총 {len(orig_rows_p1)}행)]:
+{numbered_grid_dump[:19000]}
 
 [절대 준수 규칙]
-1. 먼저 `pre_calc` 필드에 ① 개정 사유가 요구하는 정확한 대상 항목명, ② 위 원본 표에서 일치하는 정확한 `[Row 번호]`와 `[Col 번호]`(소속 대분류/중분류까지 첨부 PDF로 교차 확인!), ③ 변경 전 값 ➔ 변경 후 값을 단계별로 검증해 적으십시오.
-2. **개정 사유에서 요구하지 않은 다른 행이나 다른 컬럼(예: 무관한 방사능 수치, 미생물 규격, 표기 형식, '기준치:' 접두어 추가, 비고란 분리 등)은 단 1글자도 건드리지 마십시오!**
-3. 기존 셀의 수치·문구 수정은 `"MODIFY_CELL"`, 원본에 없던 새 규격 행 추가는 `"INSERT_ROW"`, 행 삭제는 `"DELETE_ROW"`로만 출력하십시오.
+1. **[미보유 세부유형·공정 공식 중단 (`NO_MATCHING_SCOPE`)]**:
+   - 위 원본 표의 좌측 분류(유형·구분·공정)를 확인하여, 개정 요청이 지시하는 세부 식품유형이나 공정 행이 표에 아예 존재하지 않고 법령 최신화 요청(`신규 인증 추가 모드 여부: {allow_new_insert}`)이라면, **절대 다른 유형의 행을 대신 수정하거나 미인증 유형 행을 임의 추가하지 말고** `"patch_status": "NO_MATCHING_SCOPE"`, `"operations": []` 로 응답하십시오!
+   - 현행 표의 수치가 이미 요구 기준을 충족하여 바꿀 값이 없다면 `"patch_status": "ALREADY_COMPLIANT"`, `"operations": []` 로 응답하십시오.
+2. 먼저 `pre_calc` 필드에 ① 개정 요청이 지시하는 정확한 대상 세부유형 및 항목명, ② 원본 표 내 해당 세부유형 존재 여부와 정확한 `[Row 번호]`·`C번호`(`C3(~C7병합)`일 때 시작 열 번호 `3`), ③ 변경 전 값 ➔ 변경 후 값을 단계별로 검증해 적으십시오.
+3. **개정 요청에서 지시하지 않은 다른 행이나 다른 컬럼(무관한 방사능 수치, 미생물 규격, '기준치:' 접두어 추가 등)은 단 1글자도 건드리지 마십시오!**
+4. 기존 셀의 수치·문구 수정은 `"MODIFY_CELL"`, 신규 인증/신규 항목 추가는 `"INSERT_ROW"`, 행 삭제는 `"DELETE_ROW"`로 출력하십시오.
 
 반드시 아래 JSON 스키마로만 응답하십시오:
 {{
-  "pre_calc": "1) 개정 대상 항목 특정: ... 2) 원본 표 매칭 좌표 검증: Row X, Col Y ... 3) 미수정 행 간섭 여부: 없음",
+  "patch_status": "PATCH_APPLIED 또는 NO_MATCHING_SCOPE 또는 ALREADY_COMPLIANT",
+  "pre_calc": "1) 개정 대상 세부유형·항목 특정: ... 2) 원본 표 매칭 좌표 검증: ... 3) 판정 및 미수정 행 간섭 여부: ...",
   "old_summary": "변경 전 핵심 문구·수치 1줄",
   "new_summary": "변경 후 핵심 문구·수치 1줄",
   "operations": [
@@ -9179,25 +10534,31 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
       "item_name": "대상 항목명",
       "old_val": "원본 셀 값",
       "new_val": "개정 후 셀 값 (원본 표기 스타일 유지)",
-      "reason_quote": "개정 사유 원문 내 근거 구절"
+      "reason_quote": "개정 사유 내 근거 구절"
     }}
   ]
 }}"""
-                parts_p2.append({"text": pass2_prompt})
+                p2_json: Dict[str, Any] = {}
+                p2_err_msg = ""
                 try:
-                    p2_res = gemini_generate_json_or_text(parts_p2, json_mode=True, temperature=0.0, timeout_sec=36)
+                    p2_res = gemini_generate_json_or_text([{"text": pass2_prompt}], json_mode=True, temperature=0.0, timeout_sec=32)
                     m_p2 = re.search(r"\{.*\}", (p2_res or "").strip(), re.DOTALL)
                     p2_json = json.loads(m_p2.group(0)) if m_p2 else {}
-                except Exception:
-                    p2_json = {}
+                except Exception as exc_p2:
+                    p2_err_msg = str(exc_p2)[:160]
 
-                # [Pass 3]: 파이썬 화이트리스트 잠금 적용 + 기계적 배열 패치 + 미수정 셀 100% 보존 역방향 감사
+                # [Pass 3]: 파이썬 병합셀 좌표 자동 스냅 + 화이트리스트 잠금 + 미수정 셀 100% 보존 역방향 감사
+                whitelist_ctx = f"{body.reason_text} {base_sec.get('change_reason', '')} {base_sec.get('old_text', '')} {base_sec.get('new_text', '')} {donor_block_str[:600]}"
                 patched_rows, audit_info = _apply_verified_delta_ops_to_table(
                     orig_headers=orig_hdrs_p1,
                     orig_rows=orig_rows_p1,
                     operations=p2_json.get("operations") or [],
-                    reason_text=f"{body.reason_text} {donor_block_str[:600]}",
+                    reason_text=whitelist_ctx,
                     pre_calc_note=str(p2_json.get("pre_calc") or ""),
+                    orig_data_spans=orig_spans_p1,
+                    patch_status=str(p2_json.get("patch_status") or "PATCH_APPLIED"),
+                    p2_err_msg=p2_err_msg,
+                    allow_new_scope_insert=allow_new_insert,
                 )
                 audit_info["pass1_source"] = (base_sec.get("pass_audit_log") or {}).get("pass1_source", "PYTHON_VECTOR_GRID")
                 base_sec["table_rows"] = patched_rows
