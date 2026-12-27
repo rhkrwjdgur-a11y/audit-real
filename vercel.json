@@ -18,5 +18,10 @@
       "path": "/api/cron/monthly-regulatory",
       "schedule": "0 23 1 * *"
     }
-  ]
+  ],
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 60
+    }
+  }
 }
