@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-26 20:25 KST — 심사 대응 모드(법정 기한 현황 · 기준서 제·개정 관리 탭 숨김/복원 토글) 반영본 -->
+<!-- Build: 2026-12-27 10:45 KST — 심사 대응 모드 + 3대 문서체계(1순위 HACCP ➔ 2순위 선행요건 ➔ 3순위 FSSC) 전수대조 성적표 · 법령 5대요건 무축약 분해 · FSSC 3분할 표준양식 · 전 페이지 개정일자 통일 반영본 -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -1683,6 +1683,8 @@ let REVISION_STATE = {
     reasonText: ''
   },
   commonMeta: null,
+  tierAssessments: [],
+  law5Factors: null,
   impactSummary: '',
   whatChangesDetail: [],
   followUpNotes: [],
@@ -5444,19 +5446,20 @@ const CLIENT_SCOPE_ALIASES = {
   '과채주스': '음료', '과채음료': '음료', '혼합음료': '음료', '유산균음료': '음료', '액상차': '음료', '커피': '음료', '음료': '음료',
   '집유업': '집유장', '집유장': '집유장',
   '공통선행요건': '선행요건', '선행요건': '선행요건',
-  'fssc': 'FSSC22000', 'FSSC22000': 'FSSC22000'
+  'fssc': 'FSSC22000', 'FSSC22000': 'FSSC22000',
+  '전사_3대체계_통합': '전사_3대체계_통합', '전사통합': '전사_3대체계_통합', '전체품목': '전사_3대체계_통합'
 };
 
 function normalizeClientScopeName(rawScope) {
   const s = String(rawScope || '').trim();
-  if (!s) return '선행요건';
+  if (!s) return '전사_3대체계_통합';
   if (CLIENT_SCOPE_ALIASES[s]) return CLIENT_SCOPE_ALIASES[s];
   for (const k of Object.keys(CLIENT_SCOPE_ALIASES)) {
     if (s.includes(k) || k.includes(s)) return CLIENT_SCOPE_ALIASES[k];
   }
   const prods = REVISION_STATE.haccpProducts || [];
   const hit = prods.find(p => s.includes(p) || p.includes(s));
-  return hit || '선행요건';
+  return hit || '전사_3대체계_통합';
 }
 
 function persistRevisionDraftToLocal() {
@@ -5468,6 +5471,8 @@ function persistRevisionDraftToLocal() {
       step: REVISION_STATE.step,
       form: REVISION_STATE.form,
       commonMeta: REVISION_STATE.commonMeta,
+      tierAssessments: REVISION_STATE.tierAssessments,
+      law5Factors: REVISION_STATE.law5Factors,
       impactSummary: REVISION_STATE.impactSummary,
       whatChangesDetail: REVISION_STATE.whatChangesDetail,
       followUpNotes: REVISION_STATE.followUpNotes,
@@ -5507,6 +5512,8 @@ function restoreSavedRevisionDraft() {
     if (!p || !Array.isArray(p.docPlans) || !p.docPlans.length) return;
     REVISION_STATE.form = Object.assign(REVISION_STATE.form, p.form || {});
     REVISION_STATE.commonMeta = p.commonMeta || null;
+    REVISION_STATE.tierAssessments = p.tierAssessments || [];
+    REVISION_STATE.law5Factors = p.law5Factors || null;
     REVISION_STATE.impactSummary = p.impactSummary || '';
     REVISION_STATE.whatChangesDetail = p.whatChangesDetail || [];
     REVISION_STATE.followUpNotes = p.followUpNotes || [];
@@ -5610,17 +5617,26 @@ function applyRegulatoryAlertToForm(alertIdx) {
   if (!al) return;
   REVISION_STATE.subView = 'wizard';
   REVISION_STATE.step = 1;
-  REVISION_STATE.form.targetScope = normalizeClientScopeName(al.suggested_scope || (al.impacted_targets && al.impacted_targets[0]) || '선행요건');
-  REVISION_STATE.form.donorScope = ''; // 타 품목(가공두유 등) 기준 혼입 원천 차단
+  const rawSc = al.suggested_scope || (al.impacted_targets && al.impacted_targets[0]) || '전사_3대체계_통합';
+  REVISION_STATE.form.targetScope = ['선행요건', 'FSSC22000'].includes(rawSc) ? '전사_3대체계_통합' : normalizeClientScopeName(rawSc);
+  REVISION_STATE.form.donorScope = '';
   REVISION_STATE.form.revisionType = '법령·고시 개정 반영';
   if (al.effective_date && /^\d{4}-\d{2}-\d{2}$/.test(al.effective_date)) {
     REVISION_STATE.form.effectiveDate = al.effective_date;
   }
+  const lf = al.law_5_factors || {};
+  const lfLines = [];
+  if (lf.legal_basis) lfLines.push(`• 법적 근거: ${lf.legal_basis}`);
+  if (lf.principle_and_exception) lfLines.push(`• 원칙 및 예외 전제 사유: ${lf.principle_and_exception}`);
+  if (lf.quant_and_logic) lfLines.push(`• 정량 시간·수치 및 필수 자격 조건(AND/OR): ${lf.quant_and_logic}`);
+  if (lf.exemption_scope) lfLines.push(`• 갈음·면제 및 적용 범위: ${lf.exemption_scope}`);
+  if (lf.required_evidence) lfLines.push(`• 현장 확인 증빙: ${lf.required_evidence}`);
   const detailPart = al.law_change_detail ? `\n• 법령 개정 세부기준: ${al.law_change_detail}` : '';
-  const targetDocPart = al.matched_internal_file ? `\n• 사내 대조 기준서: ${al.matched_internal_file} (p.${al.matched_page || 1})` : '';
-  REVISION_STATE.form.reasonText = `[${al.law_name || '식약처 고시 개정'}] ${al.suggested_reason || al.summary || ''}${detailPart}${targetDocPart}`.trim();
+  const lfBlock = lfLines.length ? `\n${lfLines.join('\n')}` : '';
+  const targetDocPart = al.matched_internal_file ? `\n• 1차 대조 본문 위치: ${al.matched_internal_file} (p.${al.matched_page || 1})` : '';
+  REVISION_STATE.form.reasonText = `[${al.law_name || '식약처 고시 개정'}] ${al.suggested_reason || al.summary || ''}${detailPart}${lfBlock}${targetDocPart}`.trim();
   renderMainShell();
-  showToast(`✓ [${REVISION_STATE.form.targetScope}] 품목으로 고시 개정 내용이 정확히 매칭되었습니다.`);
+  showToast('✓ 3대 문서 체계(1순위 HACCP ➔ 2순위 선행요건 ➔ 3순위 FSSC) 통합 검토 및 무축약 법령 요건이 입력되었습니다.');
 }
 
 async function handleRevisionCertUpload(inputEl) {
@@ -6381,6 +6397,8 @@ async function runGenerateRevisionPlan() {
     if (res.common_meta && res.common_meta.target_scope) {
       REVISION_STATE.form.targetScope = res.common_meta.target_scope;
     }
+    REVISION_STATE.tierAssessments = pl.tier_assessments || [];
+    REVISION_STATE.law5Factors = pl.law_5_factors || null;
     REVISION_STATE.impactSummary = pl.impact_summary || '';
     REVISION_STATE.whatChangesDetail = pl.what_changes_detail || [];
     REVISION_STATE.followUpNotes = pl.follow_up_notes || [];
@@ -6533,11 +6551,23 @@ async function autoFixRevisionIssues() {
   let flowSteps = [];
   let ccpLines = [];
 
+  const prodCodeMapClient = {
+    '원액두유': 'YS-HACCP(원액두유)', '두유': 'YS-HACCP(두)', '가공두유': 'YS-HACCP(두)',
+    '우유': 'YS-HACCP(우)', '멸균유': 'YS-HACCP(멸)', '발효유': 'YS-HACCP(발)',
+    '음료': 'YS-HACCP(음료)', '환자식': 'YS-HACCP(환.식)', '집유장': 'YS-HACCP(집유)'
+  };
   REVISION_STATE.docPlans.forEach(d => {
     if (!d.include || d.track !== 'DIRECT') return;
-    const isHaccpProd = String(d.folder_path || '').startsWith('기준서');
-    if (isHaccpProd && expCode) d.doc_code = expCode;
+    const fpStr = String(d.folder_path || '');
+    const isHaccpProd = fpStr.startsWith('기준서');
+    if (isHaccpProd && !d.is_fssc) {
+      const subProd = fpStr.includes('>') ? normalizeClientScopeName(fpStr.split('>')[1].trim()) : (String(d.orig_file_name || '').includes('집유장') ? '집유장' : '');
+      const perDocCode = prodCodeMapClient[subProd] || expCode;
+      if (perDocCode) d.doc_code = perDocCode;
+    }
     if (expDate) d.rev_date = expDate;
+    d.stamp_opts = d.stamp_opts || { enable_stamp: true, dx_pt: 0, dy_pt: 0, font_size: 9.6 };
+    d.stamp_opts.enable_stamp = true;
     if (!Array.isArray(d.rev_history_rows) || !d.rev_history_rows.length) {
       d.rev_history_rows = [[expDate, d.next_rev || '개정', cm.reason_summary || '기준 개정 반영', expAuthor, expApprover]];
     } else {
@@ -7302,6 +7332,87 @@ async function saveRegulatoryStaffDecision(sigKey, decisionStr) {
   }
 }
 
+function renderLaw5FactorsCardHtml(lf) {
+  if (!lf || typeof lf !== 'object') return '';
+  const rows = [
+    ['1. 법적 근거 (고시·조문)', lf.legal_basis],
+    ['2. 원칙 주체 · 예외 발동 사유', lf.principle_and_exception],
+    ['3. 정량 시간·수치 및 자격 요건(AND/OR)', lf.quant_and_logic],
+    ['4. 갈음·면제 특례 및 적용 범위', lf.exemption_scope],
+    ['5. 현장 구비 증빙 · 연관 표 점검', lf.required_evidence]
+  ].filter(x => x[1] && String(x[1]).trim());
+  if (!rows.length) return '';
+  return `
+    <div style="margin-top:7px; background:#FFFFFF; border:1px solid #93C5FD; border-left:4px solid #1D4ED8; border-radius:7px; padding:8px 10px; font-size:11.9px;">
+      <div style="font-weight:900; color:#1E3A8A; margin-bottom:4px;">🛡️ 대내외 심사·타부서 반론 방어용 법령 5대 요건 분해 (무축약 반영 기준)</div>
+      ${rows.map(([k, v]) => `<div style="margin-top:2px; color:#0F172A;"><b>• ${esc(k)}:</b> ${esc(v)}</div>`).join('')}
+    </div>
+  `;
+}
+
+function renderTierAssessmentsScorecardHtml(tiers, showDocOpenBtn = true) {
+  if (!Array.isArray(tiers) || !tiers.length) return '';
+  const metaMap = {
+    ACTION_NEEDED: { cls: 'b-err', txt: '🔴 개정 반영 대상' },
+    OPTIONAL_SUPPLEMENT: { cls: 'b-warn', txt: '🟡 선택 보완 가능 (법령 포괄위임)' },
+    ALREADY_APPLIED: { cls: 'b-ok', txt: '🟢 기반영 완료 (개정 불필요)' },
+    NOT_APPLICABLE: { cls: 'b-gray', txt: '⚪ 해당 조항·문서 없음 (개정 불필요)' }
+  };
+  return `
+    <div style="margin-top:8px; border:1px solid #CBD5E1; border-radius:8px; overflow:hidden; background:#FFFFFF;">
+      <div style="background:#0F172A; color:#F8FAFC; padding:6px 10px; font-size:11.7px; font-weight:900; display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+        <span>📊 아산공장 3대 문서 체계 독립 전수 스캔 성적표 (1순위 발견 시에도 2·3순위 패스 없이 전수 대조)</span>
+        <span style="color:#93C5FD;">표지·목차·개정이력 페이지 매칭 제외 완료</span>
+      </div>
+      <table class="std-tbl" style="font-size:11.9px; margin:0;">
+        <thead>
+          <tr>
+            <th style="width:210px;">검토 우선순위 · 문서체계</th>
+            <th style="width:170px;">판정 결과</th>
+            <th>실제 본문 전수 대조 근거 및 검출 조항 위치</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${tiers.map(t => {
+            const m = metaMap[t.status_code] || metaMap.NOT_APPLICABLE;
+            const cntNote = t.checked_doc_count ? ` <span style="font-size:10.8px; color:var(--muted); font-weight:600;">(${t.checked_doc_count}개 파일 스캔)</span>` : '';
+            return `
+              <tr>
+                <td style="font-weight:900; color:var(--navy);">${esc(t.tier_name || `${t.tier_rank}순위`)}${cntNote}</td>
+                <td><span class="badge ${m.cls}">${m.txt}</span></td>
+                <td>
+                  <div style="color:#1E293B; font-weight:700;">${esc(t.reason || '-')}</div>
+                  ${(t.matched_file && t.matched_page > 0) ? `
+                    <div style="margin-top:3px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11.3px; color:#047857; font-weight:800;">
+                      <span>📄 검출 본문: ${esc(t.matched_file)} (p.${t.matched_page})</span>
+                      ${(showDocOpenBtn && t.matched_file_id) ? `
+                        <button type="button" class="btn btn-sm" style="padding:1px 7px; font-size:10.8px;"
+                          onclick="openRegDoc('${esc(regDoc({id: t.matched_file_id, name: t.matched_file, webViewLink: t.matched_view_url, mimeType: 'application/pdf'}, {page: t.matched_page || 1, highlightKw: t.matched_quote || '', reason: (t.tier_name || '') + ' 대조 조항 (p.' + (t.matched_page || 1) + ')'}))}')">
+                          본문 열기 (p.${t.matched_page})
+                        </button>
+                      ` : ''}
+                    </div>
+                  ` : ''}
+                </td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function toggleRevisionTierDocsInclude(tierRank, checkedVal) {
+  (REVISION_STATE.docPlans || []).forEach(d => {
+    if (Number(d.tier_rank || 1) === Number(tierRank)) {
+      d.include = Boolean(checkedVal);
+    }
+  });
+  markRevisionDraftDirty();
+  renderMainShell();
+}
+
 function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
   const verdictMeta = {
     ACTION_NEEDED: { badgeCls: 'b-err', lbl: '🔴 개정 필요 (미반영 · 기준 상이)', bg: '#FFFBEB', border: '#F59E0B' },
@@ -7360,6 +7471,8 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
                           <b>📌 해당 페이지 실제 원문 발췌:</b> “${esc(al.matched_clause_excerpt)}”
                         </div>
                       ` : ''}
+                      ${renderLaw5FactorsCardHtml(al.law_5_factors)}
+                      ${renderTierAssessmentsScorecardHtml(al.tier_assessments, true)}
                     </div>
                   </div>
 
@@ -7559,7 +7672,8 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
           <div>
             <label style="font-size:12px; font-weight:800; color:var(--sub);">개정 대상 품목 · 체계</label>
             <select id="revTargetScope" class="form-select" onchange="REVISION_STATE.form.targetScope=this.value">
-              ${st.haccpProducts.map(p => `<option value="${esc(p)}" ${fm.targetScope === p ? 'selected' : ''}>품목 HACCP — ${esc(p)}</option>`).join('')}
+              <option value="전사_3대체계_통합" ${fm.targetScope === '전사_3대체계_통합' ? 'selected' : ''}>🌐 전사 3대 체계 통합 검토 (1순위 전품목 HACCP ➔ 2순위 선행요건 ➔ 3순위 FSSC)</option>
+              ${st.haccpProducts.map(p => `<option value="${esc(p)}" ${fm.targetScope === p ? 'selected' : ''}>품목 HACCP — ${esc(p)} (+선행요건·FSSC 연쇄대조)</option>`).join('')}
               <option value="선행요건" ${fm.targetScope === '선행요건' ? 'selected' : ''}>공통 선행요건 기준서 (1~13번)</option>
               <option value="FSSC22000" ${fm.targetScope === 'FSSC22000' ? 'selected' : ''}>FSSC 22000 규정 · QC공정도</option>
             </select>
@@ -7627,15 +7741,30 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
 
         <div class="what-changes-box">
           <div style="font-weight:900; color:var(--navy); font-size:13.6px; margin-bottom:5px;">
-            🎯 이번 개정 핵심 요약: ${esc(st.impactSummary || '실제 본문 수정이 필요한 문서와 페이지를 특정했습니다.')}
+            🎯 이번 개정 핵심 요약: ${esc(st.impactSummary || '3대 문서 체계를 전수 스캔하여 실제 본문 수정이 필요한 문서와 페이지를 특정했습니다.')}
           </div>
+          ${renderTierAssessmentsScorecardHtml(st.tierAssessments, true)}
+          ${renderLaw5FactorsCardHtml(st.law5Factors)}
           ${(st.whatChangesDetail && st.whatChangesDetail.length > 0) ? `
-            <ul style="padding-left:18px; font-size:12.5px; color:var(--text); line-height:1.6;">
+            <ul style="padding-left:18px; margin-top:8px; font-size:12.5px; color:var(--text); line-height:1.6;">
               ${st.whatChangesDetail.map(item => `<li><b>${esc(item)}</b></li>`).join('')}
             </ul>
           ` : ''}
-          <div style="margin-top:6px; font-size:11.6px; color:var(--muted);">
-            ※ 본문이 바뀌지 않는 나머지 원본 페이지들은 기존 표·도면을 100% 그대로 보존하며, 상단 머리글 우측의 <b>개정일자(${esc((st.commonMeta && st.commonMeta.effective_date) || fm.effectiveDate)})</b>만 순수 흑백 굵은 글씨로 일괄 통일됩니다.
+          <div style="margin-top:7px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
+            <span style="font-size:11.6px; color:var(--muted);">
+              ※ 선택된 모든 개정 문서는 첫 장부터 끝 장까지 전 페이지 머리글의 <b>개정일자(${esc((st.commonMeta && st.commonMeta.effective_date) || fm.effectiveDate)})</b>가 문서 단위로 무조건 일괄 통일됩니다 (FSSC 규정은 3분할 머리글 <code>개정번호</code>·<code>제(개)정일자</code>·하단 <code>Rev</code> 꼬리말 및 <code>p.2 개정이력 현황</code> 표 자동 누적).
+            </span>
+            <div style="display:flex; gap:5px; flex-wrap:wrap;">
+              ${[1, 2, 3].map(rk => {
+                const cnt = st.docPlans.filter(x => Number(x.tier_rank || 1) === rk).length;
+                if (!cnt) return '';
+                const lbl = rk === 1 ? '1순위 HACCP' : (rk === 2 ? '2순위 선행요건' : '3순위 FSSC');
+                return `
+                  <button type="button" class="btn btn-sm" style="padding:2px 8px; font-size:11.2px;" onclick="toggleRevisionTierDocsInclude(${rk}, true)">☑ ${lbl} 전체선택(${cnt})</button>
+                  <button type="button" class="btn btn-sm" style="padding:2px 8px; font-size:11.2px;" onclick="toggleRevisionTierDocsInclude(${rk}, false)">☐ ${lbl} 해제</button>
+                `;
+              }).join('')}
+            </div>
           </div>
         </div>
 
@@ -7649,6 +7778,8 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                     onchange="REVISION_STATE.docPlans[${idx}].include=this.checked; markRevisionDraftDirty(); renderMainShell();" />
                   <div style="flex:1; min-width:0;">
                     <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                      <span class="badge ${Number(d.tier_rank || 1) === 1 ? 'b-err' : (Number(d.tier_rank) === 2 ? 'b-info' : 'b-warn')}">${esc(d.tier_label || (Number(d.tier_rank || 1) === 1 ? '1순위 · HACCP' : (Number(d.tier_rank) === 2 ? '2순위 · 선행요건' : '3순위 · FSSC')))}</span>
+                      ${d.optional_supplement ? '<span class="badge b-warn">선택 보완 (체크 시 동시개정)</span>' : ''}
                       <span class="badge b-dark">${esc(d.corp_name || '연세대학교 연세유업')}</span>
                       <span class="badge b-info">${esc(d.doc_code || '')}</span>
                       <strong style="font-size:13.6px; color:var(--navy);">${esc(d.new_file_name)}</strong>
@@ -7727,11 +7858,15 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
               🎛️ 원클릭 흑백 양식 · 전 페이지 ‘개정일자’ 스탬프 미세 보정 <span style="font-weight:600; color:var(--muted); font-size:11.4px;">(버튼 클릭 시 우측 비교 뷰어에 즉시 반영됩니다)</span>
             </div>
             <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-              <label style="display:inline-flex; align-items:center; gap:4px; font-size:11.8px; font-weight:800; cursor:pointer;">
-                <input type="checkbox" ${curDoc.include_rev_cover !== false ? 'checked' : ''}
-                  onchange="REVISION_STATE.docPlans[${curIdx}].include_rev_cover=this.checked; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
-                맨 앞장 흑백 제·개정이력 전용 1면 포함 ${curDoc.has_existing_rev_cover ? '(기존 1면 자동 갱신)' : ''}
-              </label>
+              ${curDoc.is_fssc ? `
+                <span class="badge b-info" style="font-size:11.4px;">📘 FSSC 3분할 표준양식 활성 (가짜 표지 미생성 · 원본 p.2 개정이력 현황 표 자동 누적)</span>
+              ` : `
+                <label style="display:inline-flex; align-items:center; gap:4px; font-size:11.8px; font-weight:800; cursor:pointer;">
+                  <input type="checkbox" ${curDoc.include_rev_cover !== false ? 'checked' : ''}
+                    onchange="REVISION_STATE.docPlans[${curIdx}].include_rev_cover=this.checked; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
+                  맨 앞장 흑백 제·개정이력 전용 1면 포함 ${curDoc.has_existing_rev_cover ? '(기존 1면 자동 갱신)' : ''}
+                </label>
+              `}
               <label style="display:inline-flex; align-items:center; gap:4px; font-size:11.8px; font-weight:800; cursor:pointer;">
                 <input type="checkbox" ${curDoc.stamp_opts.enable_stamp !== false ? 'checked' : ''}
                   onchange="toggleDocStampEnable(${curIdx}, this.checked)" />
