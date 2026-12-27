@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-27 19:15 KST — 실제 HWP PDF tm×cm 좌표·연속표·다중표 복원 · 12pt 원본 글자크기 승계 · 기준서 톤앤매너 정화 · STEP1 초안·임시저장 비우기 상시노출 완결본 -->
+<!-- Build: 2026-12-27 19:40 KST — 전사 3대체계 통합검토 ReadTimeout(44s)·서버리스 타임아웃 원천해결 (2단계 분산 병렬 하이드레이션 + 실시간 진행률 표시 + 대표표 패치 전품목 고속이식) -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -5663,7 +5663,8 @@ function applyRegulatoryAlertToForm(alertIdx) {
   if (lf.required_evidence) lfLines.push(`• 현장 확인 증빙: ${lf.required_evidence}`);
   const detailPart = al.law_change_detail ? `\n• 법령 개정 세부기준: ${al.law_change_detail}` : '';
   const lfBlock = lfLines.length ? `\n${lfLines.join('\n')}` : '';
-  const targetDocPart = al.matched_internal_file ? `\n• 1차 대조 본문 위치: ${al.matched_internal_file} (p.${al.matched_page || 1})` : '';
+  const mpNum = Number(al.matched_page || 0);
+  const targetDocPart = (al.matched_internal_file && mpNum > 2) ? `\n• 1차 대조 본문 위치: ${al.matched_internal_file} (p.${mpNum})` : '';
   REVISION_STATE.form.reasonText = `[${al.law_name || '식약처 고시 개정'}] ${al.suggested_reason || al.summary || ''}${detailPart}${lfBlock}${targetDocPart}`.trim();
   renderMainShell();
   showToast('✓ 3대 문서 체계(1순위 HACCP ➔ 2순위 선행요건 ➔ 3순위 FSSC) 통합 검토 및 무축약 법령 요건이 입력되었습니다.');
@@ -6396,7 +6397,7 @@ async function runGenerateRevisionPlan() {
   if (!fm.reasonText.trim()) {
     return alert('추가·변경된 공정이나 인증·개정 내용을 입력해 주세요.');
   }
-  openProgress('🧠 대상 품목 전체 페이지 스캔 및 핀포인트 1:1 흑백 교체 초안 설계 중...', 42, `${fm.targetScope} 실제 변경 대상 페이지·수치 특정 중`);
+  openProgress('🧠 [1/2단계] 3대 문서 체계(HACCP·선행요건·FSSC) 전수 스캔 및 개정 대상 페이지 특정 중...', 24, `${fm.targetScope} 핵심 조항 대조 중`);
   try {
     const res = await apiCall('/api/revision/generate-plan', {
       method: 'POST',
@@ -6409,7 +6410,8 @@ async function runGenerateRevisionPlan() {
         dept: fm.dept || '식품안전팀',
         reviewer: fm.reviewer || '김상원 / 오재필',
         approver: fm.approver || '생산본부장 이양규',
-        reason_text: fm.reasonText
+        reason_text: fm.reasonText,
+        defer_hydration: true
       })
     });
     const pl = res.plan || {};
@@ -6423,6 +6425,59 @@ async function runGenerateRevisionPlan() {
       alert(`${abortTitle}\n\n${abortDetail}\n\n※ 만약 신규 품목 인증 취득이나 신규 설비 도입으로 행을 새로 신설하려는 경우, STEP 1의 [개정 구분]을 '신규·변경 인증 반영'으로 선택한 뒤 다시 실행해 주세요.`);
       return;
     }
+
+    let docPlans = pl.doc_plans || [];
+    const pendingIndices = docPlans.map((d, i) => (d && d.needs_hydration) ? i : -1).filter(i => i >= 0);
+
+    if (pendingIndices.length > 0) {
+      const law5Digest = String(pl.law_5_digest || '');
+      const allowNewIns = Boolean(pl.allow_new_insert);
+      const primaryIndices = pendingIndices.filter(i => docPlans[i]._is_primary_template);
+      const restIndices = pendingIndices.filter(i => !docPlans[i]._is_primary_template);
+      let sharedTableHints = [];
+      let doneCnt = 0;
+      const totHydrate = pendingIndices.length;
+
+      const hydrateOneIndex = async (idx0) => {
+        const curDp = docPlans[idx0];
+        updateProgress(
+          `📄 [2/2단계] 문서별 원본 표·조항 1:1 정밀 추출 및 패치 중 (${doneCnt + 1}/${totHydrate})`,
+          30 + Math.round((doneCnt / Math.max(1, totHydrate)) * 66),
+          curDp.orig_file_name || curDp.new_file_name || `문서 #${idx0 + 1}`,
+          '타임아웃 방지 분산 조판 중'
+        );
+        const hRes = await apiCall('/api/revision/hydrate-doc-plan', {
+          method: 'POST',
+          body: JSON.stringify({
+            doc_idx: idx0 + 1,
+            common_meta: res.common_meta,
+            raw_doc_plan: curDp,
+            law_5_digest: law5Digest,
+            allow_new_insert: allowNewIns,
+            template_table_hints: sharedTableHints
+          })
+        });
+        if (hRes && hRes.doc_plan) {
+          docPlans[idx0] = hRes.doc_plan;
+          if (Array.isArray(hRes.emitted_table_hints) && hRes.emitted_table_hints.length > 0) {
+            sharedTableHints = sharedTableHints.concat(hRes.emitted_table_hints);
+          }
+        }
+        doneCnt++;
+      };
+
+      // 1차: 대표 품목 템플릿 먼저 조판하여 표 셀 패치 좌표 힌트 확보
+      for (const pIdx of primaryIndices) {
+        await hydrateOneIndex(pIdx);
+      }
+      // 2차: 나머지 형제 품목 및 2·3순위 문서는 3개씩 병렬 고속 조판
+      const BATCH_SZ = 3;
+      for (let b = 0; b < restIndices.length; b += BATCH_SZ) {
+        const slice = restIndices.slice(b, b + BATCH_SZ);
+        await Promise.all(slice.map(idx0 => hydrateOneIndex(idx0)));
+      }
+    }
+
     REVISION_STATE.commonMeta = res.common_meta;
     if (res.common_meta && res.common_meta.target_scope) {
       REVISION_STATE.form.targetScope = res.common_meta.target_scope;
@@ -6432,7 +6487,7 @@ async function runGenerateRevisionPlan() {
     REVISION_STATE.impactSummary = pl.impact_summary || '';
     REVISION_STATE.whatChangesDetail = pl.what_changes_detail || [];
     REVISION_STATE.followUpNotes = pl.follow_up_notes || [];
-    REVISION_STATE.docPlans = pl.doc_plans || [];
+    REVISION_STATE.docPlans = docPlans;
     REVISION_STATE.advisoryRequests = pl.advisory_requests || [];
     REVISION_STATE.selectedDocIdx = 0;
     REVISION_STATE.selectedNodeId = '';
