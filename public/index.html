@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-27 17:12 KST — 표+하단서술 혼합페이지 보존 · 원본 글자크기/줄간격 1:1 승계 · 4.1 중복차단 · 좌측머리글 원본유지 시뮬레이션 완결본 -->
+<!-- Build: 2026-12-27 19:15 KST — 실제 HWP PDF tm×cm 좌표·연속표·다중표 복원 · 12pt 원본 글자크기 승계 · 기준서 톤앤매너 정화 · STEP1 초안·임시저장 비우기 상시노출 완결본 -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -5540,6 +5540,36 @@ function clearSavedRevisionDraft(silent = false) {
   }
 }
 
+function resetCurrentAndSavedRevisionDraft() {
+  if ((REVISION_STATE.docPlans && REVISION_STATE.docPlans.length > 0) || REVISION_STATE.savedDraftMeta) {
+    if (!confirm('현재 화면에 불러온 개정 초안과 브라우저 임시저장 데이터를 모두 비우고 STEP 1 초기 상태로 되돌리시겠습니까?')) return;
+  }
+  try { localStorage.removeItem(REV_DRAFT_STORAGE_KEY); } catch (_e) {}
+  REVISION_STATE.savedDraftMeta = null;
+  REVISION_STATE.docPlans = [];
+  REVISION_STATE.commonMeta = null;
+  REVISION_STATE.tierAssessments = [];
+  REVISION_STATE.law5Factors = null;
+  REVISION_STATE.impactSummary = '';
+  REVISION_STATE.whatChangesDetail = [];
+  REVISION_STATE.followUpNotes = [];
+  REVISION_STATE.advisoryRequests = [];
+  REVISION_STATE.selectedDocIdx = 0;
+  REVISION_STATE.selectedNodeId = '';
+  REVISION_STATE.activeManipTarget = null;
+  REVISION_STATE.qaReport = null;
+  REVISION_STATE.qaVerified = false;
+  REVISION_STATE.staffConfirmed = false;
+  REVISION_STATE.lastAppliedResult = null;
+  REVISION_STATE.step = 1;
+  if (VIEWER_STATE.open && VIEWER_STATE.revCompare && VIEWER_STATE.revCompare.active) {
+    closeRightViewer();
+  } else {
+    renderMainShell();
+  }
+  showToast('🗑️ 현재 개정 초안 및 임시저장 데이터가 모두 초기화되었습니다.');
+}
+
 function markRevisionDraftDirty() {
   REVISION_STATE.qaVerified = false;
   REVISION_STATE.staffConfirmed = false;
@@ -7642,14 +7672,16 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
     </div>
 
     ${st.step === 1 ? `
-      ${(!hasPlans && st.savedDraftMeta) ? `
+      ${(hasPlans || st.savedDraftMeta) ? `
         <div style="margin-bottom:12px; padding:10px 14px; background:#EFF6FF; border:1.5px solid #60A5FA; border-radius:10px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
           <div style="font-size:12.6px; color:#1E3A8A; font-weight:800;">
-            💾 이전에 편집 중이던 <b>[${esc(st.savedDraftMeta.scope)}]</b> 개정 초안(${st.savedDraftMeta.count}건 · 저장시각: ${esc(st.savedDraftMeta.savedAt)})이 자동 임시저장되어 있습니다.
+            ${hasPlans
+              ? `💾 현재 메모리에 <b>[${esc((st.commonMeta && st.commonMeta.target_scope) || fm.targetScope)}]</b> 개정 초안(${st.docPlans.length}건)이 열려 있습니다. 새 버전으로 처음부터 다시 분석하려면 우측 [임시저장·초안 비우기]를 눌러주세요.`
+              : `💾 이전에 편집 중이던 <b>[${esc(st.savedDraftMeta.scope)}]</b> 개정 초안(${st.savedDraftMeta.count}건 · 저장시각: ${esc(st.savedDraftMeta.savedAt)})이 자동 임시저장되어 있습니다.`}
           </div>
           <div style="display:flex; gap:6px;">
-            <button type="button" class="btn btn-sm btn-primary" onclick="restoreSavedRevisionDraft()">📂 이어서 불러오기</button>
-            <button type="button" class="btn btn-sm" onclick="clearSavedRevisionDraft(false)">임시저장 비우기</button>
+            ${!hasPlans ? `<button type="button" class="btn btn-sm btn-primary" onclick="restoreSavedRevisionDraft()">📂 이어서 불러오기</button>` : `<button type="button" class="btn btn-sm btn-primary" onclick="REVISION_STATE.step=3; renderMainShell();">📐 열려있는 초안 편집(STEP 3)으로</button>`}
+            <button type="button" class="btn btn-sm" style="color:#B91C1C; border-color:#FCA5A5;" onclick="resetCurrentAndSavedRevisionDraft()">🗑️ 임시저장·초안 비우기</button>
           </div>
         </div>
       ` : ''}
@@ -7658,6 +7690,9 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
         <div class="card-hdr">
           <div class="card-title">STEP 1. 신규·변경 인증서 업로드, AI 핀포인트 분석 또는 직접 수동 개정</div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" style="color:#B91C1C; border-color:#FCA5A5;" onclick="resetCurrentAndSavedRevisionDraft()" title="현재 메모리에 남아 있는 이전 초안과 브라우저 임시저장을 모두 깨끗이 비웁니다">
+              🗑️ 임시저장 비우기
+            </button>
             <button type="button" class="btn btn-sm btn-ok" onclick="openManualRevisionModal()">
               ⚡ AI 분석 없이 기존 문서 불러와 빠른 수동 개정
             </button>
