@@ -1,4 +1,4 @@
-# Build: 2026-12-26 18:55 KST — 사내 기준서 실물 검증 반영본 (모의회수 상·하반기 6개월 주기 · 용수/저수조/노로 사내 운영주기 정합화 · 기한대장 6개월 주기 만료일 자동보정)
+# Build: 2026-12-27 10:45 KST — 3대 문서체계(1순위 전품목 HACCP ➔ 2순위 선행요건 ➔ 3순위 FSSC) 조기종료 없는 독립 전수대조 · 대내외 방어형 법령 5대요건 분해 · FSSC 3분할 표준양식/p.2 개정이력 누적 · 서술형 줄바꿈/내어쓰기 원형보존 · 전 페이지 개정일자 무조건 통일 스탬프 반영본
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -25,6 +25,7 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 import gspread
@@ -698,8 +699,15 @@ def load_users_from_sheet(force: bool = False) -> List[Dict[str, str]]:
 # ==============================================================================
 # 3. 날짜 정규화 · 드라이브 실물 + 마스터 시트(DB) 정밀 결합 및 최신/구버전 슬롯 엔진
 # ==============================================================================
+_UNICODE_HYPHENS_RE = re.compile(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uFE58\uFE63\uFF0D]")
+
+
+def _norm_hyphens(s: Any) -> str:
+    return _UNICODE_HYPHENS_RE.sub("-", str(s or ""))
+
+
 def _clean_match_str(s: str) -> str:
-    return re.sub(r"[\sㆍ·•._\-,/()\[\]]+", "", str(s or "")).lower()
+    return re.sub(r"[\sㆍ·•._\-,/()\[\]]+", "", _norm_hyphens(s)).lower()
 
 
 def _safe_ymd(y: Any, m: Any, d: Any) -> Optional[Tuple[int, int, int]]:
@@ -1007,7 +1015,7 @@ def infer_general_doc_slot(f: Dict[str, Any]) -> str:
     root_cat = str(f.get("root_cat") or (fp.split(">")[0].strip() if fp else "")).strip()
     kw = str(f.get("kw", "")).strip()
 
-    m_ys = re.search(r'(YS-[가-힣A-Za-z]+-[MPI]-\d+)', nm, re.IGNORECASE)
+    m_ys = re.search(r'(YS-[가-힣A-Za-z]+-[MPI]-\d+)', _norm_hyphens(nm), re.IGNORECASE)
     if m_ys:
         return f"FSSC::{m_ys.group(1).upper()}"
 
@@ -1499,7 +1507,7 @@ def get_subtabs_for_category(category_key: str, files: List[Dict[str, Any]]) -> 
         deduped = group_latest_with_history(files, infer_general_doc_slot)
         t_q, t_m, t_p, t_prod, t_sup, t_qc_mr = [], [], [], [], [], []
         for f in deduped:
-            nm = f["name"]
+            nm = _norm_hyphens(f["name"])
             fp_s = str(f.get("folder_path", ""))
             if any(x in nm for x in ["YS-품질", "품질경영매뉴얼", "YS-경영"]):
                 t_q.append(f)
@@ -2862,7 +2870,7 @@ def _derive_doc_group_info(doc_item: Dict[str, Any]) -> Tuple[str, str]:
         clean_prp = re.sub(r"^\d+\.\s*\([^)]*\)\s*|\.pdf$", "", nm, flags=re.IGNORECASE).split("_")[0].split("-")[0].strip()
         return ("선행요건 관리기준서", clean_prp or nm)
     if root_cat == "FSSC22000":
-        m_code = re.search(r"(YS-[가-힣A-Za-z]+-[MPI]-\d+)", nm, re.IGNORECASE)
+        m_code = re.search(r"(YS-[가-힣A-Za-z]+-[MPI]-\d+)", _norm_hyphens(nm), re.IGNORECASE)
         return ("FSSC 22000 전사 규정", m_code.group(1).upper() if m_code else re.sub(r"_rev.*|\.pdf$", "", nm, flags=re.IGNORECASE).strip())
     if root_cat == "인증서":
         return ("국내외 인증서", re.sub(r"\.pdf$", "", nm, flags=re.IGNORECASE))
@@ -3151,7 +3159,7 @@ def resolve_citation_item_to_doc(cit: Dict[str, Any], latest_pool: List[Dict[str
         cited_page = 1
 
     target_clean = _clean_match_str(re.sub(r"\.pdf$", "", doc_title, flags=re.IGNORECASE))
-    m_ys = re.search(r"(ys-[가-힣a-z]+-[mpi]-\d+)", doc_title.replace(" ", ""), re.IGNORECASE)
+    m_ys = re.search(r"(ys-[가-힣a-z]+-[mpi]-\d+)", _norm_hyphens(doc_title).replace(" ", ""), re.IGNORECASE)
     ys_code = _clean_match_str(m_ys.group(1)) if m_ys else ""
     tokens = [t.lower() for t in re.split(r"[\s_(),/\-]+", re.sub(r"\.pdf$", "", doc_title, flags=re.IGNORECASE)) if len(t) >= 2]
 
@@ -5017,21 +5025,43 @@ SCOPE_ALIAS_MAP: Dict[str, str] = {
 def normalize_revision_scope_name(raw_scope: str, available_products: Optional[List[str]] = None) -> str:
     s = str(raw_scope or "").strip()
     if not s:
-        return "선행요건"
+        return "전사_3대체계_통합"
+    if s in ("전사_3대체계_통합", "전사통합", "전체품목", "ALL_3TIERS"):
+        return "전사_3대체계_통합"
     if s in SCOPE_ALIAS_MAP:
         mapped = SCOPE_ALIAS_MAP[s]
     else:
         sc = _clean_match_str(s)
+        if any(k in sc for k in ("3대체계", "전사통합", "전품목통합")):
+            return "전사_3대체계_통합"
         mapped = s
         for k, v in SCOPE_ALIAS_MAP.items():
             if _clean_match_str(k) in sc or sc in _clean_match_str(k):
                 mapped = v
                 break
-    if available_products and mapped not in available_products and mapped not in ("선행요건", "FSSC22000"):
+    if available_products and mapped not in available_products and mapped not in ("선행요건", "FSSC22000", "전사_3대체계_통합"):
         for p in available_products:
             if _clean_match_str(p) in _clean_match_str(mapped) or _clean_match_str(mapped) in _clean_match_str(p):
                 return p
     return mapped
+
+
+def _infer_doc_product_code_from_path(folder_path: str, file_name: str, fallback_code: str = "YS-HACCP(공통)") -> str:
+    fn_norm = _norm_hyphens(file_name)
+    m_fssc = re.search(r"(YS-[가-힣A-Za-z]+-[MPI]-\d+)", fn_norm, re.IGNORECASE)
+    if m_fssc:
+        return m_fssc.group(1).upper()
+    fp = str(folder_path or "").strip()
+    if fp.startswith("선행요건"):
+        return "YS-HACCP(선행요건)"
+    if fp.startswith("기준서"):
+        if ">" in fp:
+            prod = normalize_revision_scope_name(fp.split(">")[1].strip())
+            if prod in PRODUCT_DOC_CODE_MAP:
+                return PRODUCT_DOC_CODE_MAP[prod]
+        if "집유장" in fn_norm:
+            return PRODUCT_DOC_CODE_MAP["집유장"]
+    return fallback_code
 
 
 def is_excluded_from_revision_candidates(filename: str) -> bool:
@@ -5110,8 +5140,24 @@ def _fmt_full_dot_date(iso_str: str) -> str:
     return f"{int(m.group(1)):04d}.{int(m.group(2)):02d}.{int(m.group(3)):02d}"
 
 
+def _fmt_fssc_spaced_dot_date(iso_str: str) -> str:
+    m = re.match(r"^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})$", str(iso_str or "").strip())
+    if not m:
+        d_now = now_kst()
+        return f"{d_now.year:04d}. {d_now.month}. {d_now.day}"
+    return f"{int(m.group(1)):04d}. {int(m.group(2))}. {int(m.group(3))}"
+
+
+def _fmt_fssc_yy_dot_date(iso_str: str) -> str:
+    m = re.match(r"^20(\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})$", str(iso_str or "").strip())
+    if not m:
+        d_now = now_kst()
+        return f"{str(d_now.year)[2:]}.{d_now.month:02d}.{d_now.day:02d}"
+    return f"{int(m.group(1)):02d}.{int(m.group(2)):02d}.{int(m.group(3)):02d}"
+
+
 def _build_revised_filename(orig_name: str, eff_date_iso: str, next_rev: str = "") -> str:
-    nm = str(orig_name or "개정기준서.pdf").strip()
+    nm = _norm_hyphens(str(orig_name or "개정기준서.pdf").strip())
     ext_m = re.search(r"(\.(?:pdf|xlsx))$", nm, re.IGNORECASE)
     ext = ext_m.group(1) if ext_m else ".pdf"
     stem = nm[:-len(ext)] if ext_m else nm
@@ -5148,32 +5194,77 @@ def _build_revised_filename(orig_name: str, eff_date_iso: str, next_rev: str = "
 
 def extract_metadata_from_orig_pages(pages_txt: List[str], file_name: str = "", default_code: str = "YS-HACCP(공통)") -> Dict[str, Any]:
     """
-    원본 기준서 페이지 텍스트에서 실제 표기된 법인명(연세우유/연세유업), 문서코드, 제정일자(예: 2003-11-30),
-    직전 개정일자, 페이지별 좌측 장 제목(예: 중요관리점 ( 7 )), 기존 1면 개정이력 표지 존재 여부를 정밀 추출하여 승계
+    원본 기준서·FSSC 규정 페이지 텍스트에서 유니코드 하이픈(‐, U+2010 등)을 정규화하여
+    실제 법인명, 표준번호(YS-부서-P-번호 / YS-HACCP), 개정번호(Rev), 제정일자, 직전 제(개)정일자,
+    FSSC 3분할 규정 제목 및 2면 개정이력 현황 표 존재 여부를 정밀 추출하여 승계
     """
-    head_joined = " \n ".join((pages_txt or [])[:4])
-    corp_name = "연세대학교 연세우유" if "연세우유" in head_joined.replace(" ", "") else "연세대학교 연세유업"
+    norm_pages = [_norm_hyphens(p or "") for p in (pages_txt or [])]
+    norm_fn = _norm_hyphens(file_name or "")
+    head_joined = " \n ".join(norm_pages[:4])
 
+    m_fssc_code = re.search(r"(YS-[가-힣A-Za-z]+-[MPI]-\d+)", f"{norm_fn} {head_joined}", re.IGNORECASE)
     doc_code = default_code
-    m_cd = re.search(r"(YS-[A-Za-z가-힣0-9().\-]+)", head_joined)
-    if m_cd:
-        doc_code = m_cd.group(1).strip()
+    if m_fssc_code:
+        doc_code = m_fssc_code.group(1).strip().upper()
+    else:
+        m_cd = re.search(r"(YS-[A-Za-z가-힣0-9().\-]+)", head_joined)
+        if m_cd:
+            doc_code = m_cd.group(1).strip()
+
+    is_fssc = bool(m_fssc_code) or (doc_code.upper().startswith("YS-") and "HACCP" not in doc_code.upper())
+
+    if is_fssc and "연세대학교" not in head_joined[:120]:
+        corp_name = "연세유업"
+    else:
+        corp_name = "연세대학교 연세우유" if "연세우유" in head_joined.replace(" ", "") else "연세대학교 연세유업"
 
     est_date = ""
     m_est = re.search(r"제\s*정\s*일\s*자\s*[:：]?\s*(20\d{2}|19\d{2})\s*[년.\-/]\s*(\d{1,2})\s*[월.\-/]\s*(\d{1,2})", head_joined)
     if m_est:
         est_date = f"{int(m_est.group(1)):04d}-{int(m_est.group(2)):02d}-{int(m_est.group(3)):02d}"
-    if not est_date:
-        est_date = "2015-05-01"
 
     prev_rev_date = ""
-    m_rev = re.search(r"개\s*정\s*일\s*자\s*[:：]?\s*(20\d{2})\s*[년.\-/]\s*(\d{1,2})\s*[월.\-/]\s*(\d{1,2})", head_joined)
+    m_rev = re.search(
+        r"(?:제\s*\(\s*개\s*\)\s*정\s*일\s*자|개\s*정\s*일\s*자)\s*[:：]?\s*(20\d{2})\s*[년.\-/]\s*(\d{1,2})\s*[월.\-/]\s*(\d{1,2})",
+        head_joined,
+    )
     if m_rev:
         prev_rev_date = f"{int(m_rev.group(1)):04d}-{int(m_rev.group(2)):02d}-{int(m_rev.group(3)):02d}"
 
-    is_fssc = doc_code.upper().startswith("YS-") and "HACCP" not in doc_code.upper()
+    if not est_date:
+        est_date = prev_rev_date or "2015-05-01"
+
+    orig_rev_no = parse_rev_number(norm_fn)
+    m_rev_hdr = re.search(r"개\s*정\s*번\s*호\s*[:：]\s*(\d+)", head_joined)
+    if m_rev_hdr:
+        try:
+            orig_rev_no = max(orig_rev_no, int(m_rev_hdr.group(1)))
+        except Exception:
+            pass
+    next_rev_no = (orig_rev_no + 1) if orig_rev_no > 0 else 1
+
+    fssc_main_body_pages = max(1, len(norm_pages))
+    m_pg_tot = re.search(r"페\s*이\s*지\s*[:：]?\s*1\s*/\s*(\d+)", head_joined)
+    if m_pg_tot:
+        try:
+            fssc_main_body_pages = max(1, int(m_pg_tot.group(1)))
+        except Exception:
+            pass
+
+    fssc_reg_title = ""
     if is_fssc:
-        main_title = "FSSC 22000 표준규정"
+        m_rt = re.search(r"연세(?:대학교\s*)?연세(?:유업|우유)\s+([가-힣A-Za-z0-9\s()·]{2,26}?(?:규정|매뉴얼|지침|절차서))\s+표준번호", head_joined)
+        if m_rt:
+            fssc_reg_title = re.sub(r"\s+", " ", m_rt.group(1)).strip()
+        if not fssc_reg_title:
+            clean_stem = re.sub(r"^YS-[가-힣A-Za-z]+-[MPI]-\d+\s*", "", norm_fn, flags=re.IGNORECASE)
+            clean_stem = re.sub(r"[_\-\s]*rev\.?\s*\d+.*$|\.pdf$|\.xlsx$", "", clean_stem, flags=re.IGNORECASE).strip()
+            if clean_stem.endswith("규정") and " " not in clean_stem and len(clean_stem) >= 4:
+                clean_stem = clean_stem[:-2] + " 규정"
+            fssc_reg_title = clean_stem or "FSSC 22000 규정"
+
+    if is_fssc:
+        main_title = fssc_reg_title or "FSSC 22000 표준규정"
     elif "선행요건" in head_joined and "HACCP 관리기준서" not in head_joined:
         main_title = "선행요건 관리기준서"
     else:
@@ -5181,18 +5272,30 @@ def extract_metadata_from_orig_pages(pages_txt: List[str], file_name: str = "", 
 
     per_page_section: Dict[int, str] = {}
     sec_pat = re.compile(r"연세대학교\s*연세(?:우유|유업)\s+([가-힣A-Za-z0-9\s()·\-_]{2,26}?)\s+(?:전\s*체|HACCP|선행요건|YS-)")
-    for idx, p_txt in enumerate(pages_txt or [], 1):
-        m_s = sec_pat.search(p_txt or "")
-        if m_s:
-            cand_s = re.sub(r"\s+", " ", m_s.group(1)).strip()
-            if 2 <= len(cand_s) <= 24 and "관리기준서" not in cand_s:
-                per_page_section[idx] = cand_s
+    for idx, p_txt in enumerate(norm_pages, 1):
+        if is_fssc:
+            per_page_section[idx] = fssc_reg_title or main_title
+        else:
+            m_s = sec_pat.search(p_txt or "")
+            if m_s:
+                cand_s = re.sub(r"\s+", " ", m_s.group(1)).strip()
+                if 2 <= len(cand_s) <= 24 and "관리기준서" not in cand_s:
+                    per_page_section[idx] = cand_s
 
-    p1_txt = (pages_txt[0] if pages_txt else "") or ""
+    p1_txt = (norm_pages[0] if norm_pages else "") or ""
     p1_c = _clean_match_str(p1_txt)
+    p2_txt = (norm_pages[1] if len(norm_pages) >= 2 else "") or ""
+    p2_c = _clean_match_str(p2_txt)
+
+    has_fssc_p2_rev_table = bool(
+        is_fssc
+        and len(norm_pages) >= 2
+        and any(k in p2_c for k in ("개정이력현황", "개정이력", "개정번호개정일자"))
+    )
     has_existing_rev_cover = bool(
-        len(pages_txt or []) >= 2
-        and any(k in p1_c for k in ("제개정이력", "revisionhistory", "문서승인및제개정"))
+        (not is_fssc)
+        and len(norm_pages) >= 2
+        and any(k in p1_c for k in ("제개정이력", "개정이력", "revisionhistory", "문서승인및제개정"))
     )
 
     existing_rev_rows: List[List[str]] = []
@@ -5206,20 +5309,30 @@ def extract_metadata_from_orig_pages(pages_txt: List[str], file_name: str = "", 
                 m_r.group(5).strip(),
             ])
 
-    sample_body = " ".join((pages_txt or [])[1:5]) or p1_txt
+    sample_body = " ".join(norm_pages[1:5]) or p1_txt
     narrative_hits = len(re.findall(r"(?:^|\s)(?:가|나|다|라|마)\.\s+[가-힣]", sample_body))
-    fn_c = _clean_match_str(file_name)
-    default_font_family = "serif" if ("팀의구성" in fn_c or narrative_hits >= 4) else "gothic"
+    fn_c = _clean_match_str(norm_fn)
+    default_font_family = "gothic" if is_fssc else ("serif" if ("팀의구성" in fn_c or narrative_hits >= 4) else "gothic")
 
     return {
-        "total_pages": len(pages_txt or []),
+        "total_pages": len(norm_pages),
+        "is_fssc": is_fssc,
+        "fssc_reg_title": fssc_reg_title,
+        "orig_rev_no": orig_rev_no,
+        "next_rev_no": next_rev_no,
+        "fssc_main_body_pages": fssc_main_body_pages,
+        "has_fssc_p2_rev_table": has_fssc_p2_rev_table,
         "corp_name": corp_name,
         "doc_code": doc_code,
         "est_date": est_date,
         "prev_rev_date": prev_rev_date,
         "main_title": main_title,
         "per_page_section": per_page_section,
-        "default_doc_section": per_page_section.get(2) or per_page_section.get(1) or re.sub(r"^\d+\.\s*\([^)]*\)\s*|\.pdf$", "", file_name, flags=re.IGNORECASE)[:18] or "관리기준서",
+        "default_doc_section": (
+            fssc_reg_title
+            if is_fssc
+            else (per_page_section.get(2) or per_page_section.get(1) or re.sub(r"^\d+\.\s*\([^)]*\)\s*|\.pdf$", "", norm_fn, flags=re.IGNORECASE)[:18] or "관리기준서")
+        ),
         "has_existing_rev_cover": has_existing_rev_cover,
         "existing_rev_rows": existing_rev_rows[-8:],
         "default_font_family": default_font_family,
@@ -5254,13 +5367,26 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
     dp.setdefault("plan_id", f"DOC-{idx}")
     dp["include"] = bool(dp.get("include", dp.get("track", "DIRECT") == "DIRECT"))
     dp["track"] = str(dp.get("track") or "DIRECT").upper()
-    dp["doc_code"] = str(dp.get("doc_code") or default_code).strip()
+    raw_dc = _norm_hyphens(str(dp.get("doc_code") or "")).strip()
+    inferred_dc = _infer_doc_product_code_from_path(str(dp.get("folder_path") or ""), str(dp.get("orig_file_name") or dp.get("new_file_name") or ""), default_code)
+    is_fssc_dp = bool(dp.get("is_fssc")) or bool(re.match(r"^YS-[가-힣A-Za-z]+-[MPI]-\d+$", raw_dc or inferred_dc, re.IGNORECASE))
+    if is_fssc_dp and not re.match(r"^YS-[가-힣A-Za-z]+-[MPI]-\d+$", raw_dc, re.IGNORECASE):
+        raw_dc = inferred_dc
+    dp["is_fssc"] = is_fssc_dp
+    dp["doc_code"] = raw_dc or inferred_dc or default_code
     dp["rev_date"] = str(dp.get("rev_date") or eff_date).strip()
-    dp["corp_name"] = str(dp.get("corp_name") or "연세대학교 연세유업").strip()
+    dp["corp_name"] = str(dp.get("corp_name") or ("연세유업" if is_fssc_dp else "연세대학교 연세유업")).strip()
     dp["est_date"] = str(dp.get("est_date") or "2015-05-01").strip()
-    dp["main_title"] = str(dp.get("main_title") or "HACCP 관리기준서").strip()
-    dp["include_rev_cover"] = bool(dp.get("include_rev_cover", True))
+    dp["main_title"] = str(dp.get("main_title") or ("FSSC 22000 표준규정" if is_fssc_dp else "HACCP 관리기준서")).strip()
+    dp["has_fssc_p2_rev_table"] = bool(dp.get("has_fssc_p2_rev_table", is_fssc_dp))
+    if "include_rev_cover" in dp and dp.get("include_rev_cover") is not None:
+        dp["include_rev_cover"] = False if is_fssc_dp else bool(dp.get("include_rev_cover"))
+    else:
+        dp["include_rev_cover"] = (not is_fssc_dp)
     dp["has_existing_rev_cover"] = bool(dp.get("has_existing_rev_cover", False))
+    dp["tier_rank"] = int(dp.get("tier_rank") or (3 if is_fssc_dp else (2 if str(dp.get("folder_path") or "").startswith("선행요건") else 1)))
+    dp["tier_label"] = str(dp.get("tier_label") or ({1: "1순위 · 품목별 HACCP 기준서", 2: "2순위 · 선행요건 기준서", 3: "3순위 · FSSC 22000 규정"}.get(dp["tier_rank"], "기준서")))
+    dp["optional_supplement"] = bool(dp.get("optional_supplement", False))
 
     raw_style = dp.get("style_opts") if isinstance(dp.get("style_opts"), dict) else {}
     dp["style_opts"] = {
@@ -6577,7 +6703,9 @@ def _apply_verified_delta_ops_to_table(
     return working_rows, audit_log
 
 
-def _is_section_eligible_for_inplace_patch(sec: Dict[str, Any]) -> bool:
+def _is_section_eligible_for_inplace_patch(sec: Dict[str, Any], is_fssc_doc: bool = False) -> bool:
+    if is_fssc_doc:
+        return False
     """행 추가·삭제 및 사용자 표 크기/위치 드래그가 없는 순수 셀 수정 건인지 판별하여 원본 PDF 셀 부분 덮어쓰기(In-Place) 분기"""
     if not isinstance(sec, dict) or sec.get("is_added_block"):
         return False
@@ -6827,8 +6955,262 @@ def _try_render_inplace_patched_orig_page(
     return True
 
 
+def _extract_fssc_3col_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, float]]:
+    """FSSC 22000 전사 규정(YS-부서-P-번호) 상단 3분할 머리글 격자(x0, x1, x2, x3, y_top, y_bot) 정밀 추출"""
+    if not PYPDF_INSTALLED or orig_page is None:
+        return None
+    try:
+        pw = float(orig_page.mediabox.width)
+        ph = float(orig_page.mediabox.height)
+        cur_pt = [0.0, 0.0]
+        h_segs: List[Tuple[float, float, float]] = []
+        v_segs: List[Tuple[float, float, float]] = []
+
+        def _tx(x: float, y: float, m: Any) -> Tuple[float, float]:
+            return (float(m[0]) * x + float(m[2]) * y + float(m[4]), float(m[1]) * x + float(m[3]) * y + float(m[5]))
+
+        def _vop(op: Any, operands: Any, cm: Any, _tm: Any):
+            if op == b"m" and len(operands) == 2:
+                px, py = _tx(float(operands[0]), float(operands[1]), cm)
+                cur_pt[0], cur_pt[1] = px, py
+            elif op == b"l" and len(operands) == 2:
+                nx, ny = _tx(float(operands[0]), float(operands[1]), cm)
+                x1, y1 = cur_pt[0], cur_pt[1]
+                if abs(y1 - ny) < 2.0 and abs(nx - x1) > 30.0:
+                    ym = (y1 + ny) / 2.0
+                    if ym > ph * 0.75:
+                        h_segs.append((ym, min(x1, nx), max(x1, nx)))
+                elif abs(x1 - nx) < 2.0 and abs(ny - y1) > 14.0:
+                    xm = (x1 + nx) / 2.0
+                    if max(y1, ny) > ph * 0.75:
+                        v_segs.append((xm, min(y1, ny), max(y1, ny)))
+                cur_pt[0], cur_pt[1] = nx, ny
+            elif op == b"re" and len(operands) == 4:
+                rx, ry, rw, rh = [float(v) for v in operands]
+                p1 = _tx(rx, ry, cm)
+                p2 = _tx(rx + rw, ry + rh, cm)
+                xa, xb = min(p1[0], p2[0]), max(p1[0], p2[0])
+                ya, yb = min(p1[1], p2[1]), max(p1[1], p2[1])
+                if yb > ph * 0.75:
+                    if (yb - ya) <= 3.0 and (xb - xa) > 30.0:
+                        h_segs.append(((ya + yb) / 2.0, xa, xb))
+                    elif (xb - xa) <= 3.0 and (yb - ya) > 14.0:
+                        v_segs.append(((xa + xb) / 2.0, ya, yb))
+                    elif (xb - xa) > 30.0 and (yb - ya) > 14.0:
+                        h_segs.append((ya, xa, xb))
+                        h_segs.append((yb, xa, xb))
+                        v_segs.append((xa, ya, yb))
+                        v_segs.append((xb, ya, yb))
+
+        orig_page.extract_text(visitor_operand_before=_vop)
+
+        def _cluster_1d(vals: List[float], tol: float = 2.6) -> List[float]:
+            if not vals:
+                return []
+            sv = sorted(vals)
+            grps: List[List[float]] = [[sv[0]]]
+            for v in sv[1:]:
+                if abs(v - grps[-1][-1]) <= tol:
+                    grps[-1].append(v)
+                else:
+                    grps.append([v])
+            return [sum(g) / len(g) for g in grps]
+
+        wide_h = [s for s in h_segs if (s[2] - s[1]) > pw * 0.62 and s[0] > ph * 0.78]
+        if len(wide_h) < 2:
+            return None
+        y_tops = sorted(_cluster_1d([s[0] for s in wide_h]), reverse=True)
+        y_top = y_tops[0]
+        y_bots = [y for y in y_tops[1:] if 42.0 <= (y_top - y) <= 108.0]
+        if not y_bots:
+            return None
+        y_bot = y_bots[0]
+        full_v = _cluster_1d([s[0] for s in v_segs if s[1] <= (y_bot + 7.0) and s[2] >= (y_top - 7.0)])
+        if len(full_v) < 4:
+            return None
+        x0, x3 = full_v[0], full_v[-1]
+        mids = [x for x in full_v[1:-1] if (x0 + 55.0) < x < (x3 - 80.0)]
+        if len(mids) < 2:
+            return None
+        return {
+            "is_fssc_grid": 1.0,
+            "x0": round(x0, 2),
+            "x1": round(mids[0], 2),
+            "x2": round(mids[-1], 2),
+            "x2_sub": round(mids[-1] + (x3 - mids[-1]) * 0.44, 2),
+            "x3": round(x3, 2),
+            "y_top": round(y_top, 2),
+            "y_row1": round(y_top - (y_top - y_bot) / 3.0, 2),
+            "y_row2": round(y_top - (y_top - y_bot) * 2.0 / 3.0, 2),
+            "y_bot": round(y_bot, 2),
+        }
+    except Exception:
+        return None
+
+
+def _draw_fssc_3col_header_and_footer(c_obj, header_meta: Dict[str, Any], collector: Optional[Dict[str, Any]] = None) -> float:
+    """FSSC 22000 표준 순수 흑백 3분할 머리글(연세유업 | 규정명 | 표준번호·개정번호·제(개)정일자·페이지) 및 좌하단 꼬리말 조판"""
+    ps = header_meta.get("page_size")
+    pw = float(ps[0]) if (isinstance(ps, (list, tuple)) and len(ps) == 2) else float(RL_A4[0])
+    ph = float(ps[1]) if (isinstance(ps, (list, tuple)) and len(ps) == 2) else float(RL_A4[1])
+    g = header_meta.get("grid")
+    if isinstance(g, dict) and g.get("x0") and g.get("x3") and g.get("y_top") and g.get("y_bot"):
+        x0, x1, x2, x3 = float(g["x0"]), float(g["x1"]), float(g["x2"]), float(g["x3"])
+        y_top, y_bot = float(g["y_top"]), float(g["y_bot"])
+    else:
+        x0, x1, x2, x3 = 42.0, 145.0, 392.0, pw - 42.0
+        y_top, y_bot = ph - 36.0, ph - 98.0
+
+    corp_nm = str(header_meta.get("corp_name") or "연세유업").strip()
+    if "연세유업" in corp_nm and len(corp_nm) > 6:
+        corp_nm = "연세유업"
+    reg_title = str(header_meta.get("fssc_reg_title") or header_meta.get("doc_section") or header_meta.get("main_title") or "표준 규정").strip()
+    doc_cd = _norm_hyphens(str(header_meta.get("doc_code") or "YS-품질-P-100")).strip()
+    rev_no_str = str(header_meta.get("rev_no_str") or "1").strip()
+    rev_d_iso = str(header_meta.get("rev_date") or now_kst().strftime("%Y-%m-%d")).strip()
+    rev_d_disp = _fmt_fssc_spaced_dot_date(rev_d_iso)
+    pg_disp = str(header_meta.get("fssc_page_label") or f"{int(c_obj.getPageNumber())} / {header_meta.get('fssc_main_body_pages') or 1}").strip()
+
+    c_obj.saveState()
+    c_obj.setStrokeColorRGB(0.0, 0.0, 0.0)
+    c_obj.setLineWidth(1.0)
+    c_obj.rect(x0, y_bot, x3 - x0, y_top - y_bot, stroke=1, fill=0)
+    c_obj.setLineWidth(0.65)
+    c_obj.line(x1, y_bot, x1, y_top)
+    c_obj.line(x2, y_bot, x2, y_top)
+    c_obj.restoreState()
+
+    mid_y = (y_top + y_bot) / 2.0
+    _draw_styled_string(c_obj, (x0 + x1) / 2.0, mid_y - 4.2, corp_nm[:12], FONT_KR_VEC, 11.8, bold=True, align="center")
+
+    t_fs = 14.2
+    while t_fs > 10.2 and c_obj.stringWidth(_safe_pdf_text(reg_title, FONT_KR_BOLD), FONT_KR_BOLD, t_fs) > (x2 - x1 - 12.0):
+        t_fs -= 0.5
+    _draw_styled_string(c_obj, (x1 + x2) / 2.0, mid_y - t_fs * 0.36, reg_title, FONT_KR_VEC, t_fs, bold=True, align="center")
+
+    box_h = y_top - y_bot
+    step_h = box_h / 4.0
+    info_fs = 8.4
+    lx = x2 + 7.5
+    rows_meta = [
+        f"표준번호 :  {doc_cd}",
+        f"개정번호 :  {rev_no_str}",
+        f"제(개)정일자 : {rev_d_disp}",
+        f"페 이 지 :  {pg_disp}",
+    ]
+    for r_i, r_str in enumerate(rows_meta):
+        ry = y_top - (r_i + 0.5) * step_h - info_fs * 0.36
+        _draw_styled_string(c_obj, lx, ry, r_str, FONT_KR_VEC, info_fs, bold=(r_i in (1, 2)), align="left")
+
+    footer_str = f"{doc_cd} (Rev.{rev_no_str})"
+    _draw_styled_string(c_obj, x0 + 1.0, 22.0, footer_str, FONT_KR_VEC, 8.2, bold=False, align="left")
+
+    if collector is not None and header_meta.get("highlight_header_rev_date", True):
+        cur_p = int(c_obj.getPageNumber())
+        ry_rev_top = y_top - 1.0 * step_h
+        ry_dt_bot = y_top - 3.0 * step_h
+        _push_collector_ann(collector, cur_p, {
+            "kind": "MODIFIED",
+            "target_type": "HEADER_REV_DATE",
+            "pdf_rect": [x2 + 2.0, ry_dt_bot + 1.0, x3 - 2.0, ry_rev_top - 1.0],
+            "label": f"개정번호(Rev.{rev_no_str}) 및 제(개)정일자 갱신",
+        })
+    return y_bot
+
+
+def extract_structured_narrative_from_orig_page(orig_page, is_fssc: bool = False) -> Tuple[str, str]:
+    """
+    표가 없는 서술형 기준서·FSSC 규정 페이지에서 상단 머리글 표와 하단 꼬리말(YS-... Rev.X / 페이지번호)을 완전히 배제하고,
+    PDF 텍스트의 실제 Y좌표(줄바꿈)와 X좌표(조항 번호 계층 들여쓰기: 1., 4.1, 4.4.1, (1), 가.)를 원형 그대로 복원
+    """
+    if not PYPDF_INSTALLED or orig_page is None:
+        return ("", "")
+    try:
+        pw = float(orig_page.mediabox.width)
+        ph = float(orig_page.mediabox.height)
+        hdr_g = _extract_fssc_3col_header_grid_from_orig_page(orig_page) if is_fssc else _extract_exact_header_grid_from_orig_page(orig_page)
+        if not hdr_g:
+            hdr_g = _extract_exact_header_grid_from_orig_page(orig_page) or _extract_fssc_3col_header_grid_from_orig_page(orig_page)
+        y_ceiling = (float(hdr_g["y_bot"]) - 4.0) if (hdr_g and hdr_g.get("y_bot")) else (ph - 102.0)
+        y_floor = 40.0
+
+        frags: List[Tuple[float, float, str, float]] = []
+
+        def _vtxt(text: Any, _cm: Any, tm: Any, _fd: Any, fs: Any):
+            s = _norm_hyphens(str(text or "")).strip()
+            if not s:
+                return
+            tx, ty = float(tm[4]), float(tm[5])
+            if ty > y_ceiling or ty < y_floor:
+                return
+            if re.match(r"^YS-[가-힣A-Za-z]+-[MPI]-\d+\s*\(\s*Rev\.?\s*\d+\s*\)$", s, re.IGNORECASE):
+                return
+            eff_fs = abs(float(fs or 9.5) * (float(tm[0]) if abs(float(tm[0])) > 0.1 else 1.0))
+            frags.append((tx, ty, s, eff_fs))
+
+        orig_page.extract_text(visitor_text=_vtxt)
+        if not frags:
+            return ("", "")
+
+        frags.sort(key=lambda it: (-round(it[1] / 3.2), it[0]))
+        lines_raw: List[Tuple[float, float, str]] = []
+        cur_y_ref = None
+        cur_items: List[Tuple[float, str]] = []
+
+        for tx, ty, s_txt, _ in frags:
+            if cur_y_ref is None or abs(ty - cur_y_ref) > 3.6:
+                if cur_items:
+                    cur_items.sort(key=lambda z: z[0])
+                    ln_s = re.sub(r"\s+", " ", " ".join(x[1] for x in cur_items)).strip()
+                    if ln_s:
+                        lines_raw.append((cur_items[0][0], cur_y_ref, ln_s))
+                cur_items = [(tx, s_txt)]
+                cur_y_ref = ty
+            else:
+                cur_items.append((tx, s_txt))
+        if cur_items and cur_y_ref is not None:
+            cur_items.sort(key=lambda z: z[0])
+            ln_s = re.sub(r"\s+", " ", " ".join(x[1] for x in cur_items)).strip()
+            if ln_s:
+                lines_raw.append((cur_items[0][0], cur_y_ref, ln_s))
+
+        if not lines_raw:
+            return ("", "")
+
+        min_x = min(x[0] for x in lines_raw)
+        formatted_lines: List[str] = []
+        prev_y = None
+        clause_start_re = re.compile(r"^(?:\d+(?:\.\d+)*\.?|\(\d+(?:\.\d+)*\)|[가-하]\.|[①-⑮]|[-•※◈■])\s*")
+
+        for lx, ly, ltxt in lines_raw:
+            if len(formatted_lines) <= 2 and any(hk in ltxt.replace(" ", "") for hk in ("표준번호:", "제(개)정일자:", "개정번호:")):
+                continue
+            if prev_y is not None and (prev_y - ly) > 21.0:
+                formatted_lines.append("")
+            rel_dx = max(0.0, lx - min_x)
+            indent_steps = min(6, int(round(rel_dx / 11.0)))
+            prefix_sp = "  " * indent_steps
+            if (
+                formatted_lines
+                and formatted_lines[-1] != ""
+                and not clause_start_re.match(ltxt)
+                and (prev_y is not None and (prev_y - ly) <= 16.5)
+                and len(formatted_lines[-1].strip()) >= 34
+            ):
+                formatted_lines[-1] = formatted_lines[-1].rstrip() + " " + ltxt
+            else:
+                formatted_lines.append(f"{prefix_sp}{ltxt}")
+            prev_y = ly
+
+        return ("", "\n".join(formatted_lines).strip())
+    except Exception:
+        return ("", "")
+
+
 def _draw_yonsei_header_box(c_obj, header_meta: Dict[str, Any], collector: Optional[Dict[str, Any]] = None) -> float:
-    """원본 PDF에서 추출한 고유 여백·격자(grid)를 그대로 계승하는 100% 순수 흑백 · 굵은 고딕 1줄 타이틀 표준 4분할 머리글"""
+    """원본 PDF에서 추출한 고유 여백·격자(grid)를 그대로 계승하는 순수 흑백 표준 머리글 (HACCP 4분할 / FSSC 3분할 자동 분기)"""
+    if isinstance(header_meta, dict) and header_meta.get("is_fssc"):
+        return _draw_fssc_3col_header_and_footer(c_obj, header_meta, collector=collector)
     g = _resolve_active_grid(header_meta)
     x0, x1, x2, x2_sub, x3 = g["x0"], g["x1"], g["x2"], g["x2_sub"], g["x3"]
     y_top, y_row1, y_row2, y_bot = g["y_top"], g["y_row1"], g["y_row2"], g["y_bot"]
@@ -7908,7 +8290,10 @@ def _render_single_or_multi_sections_pdf_bytes(
             body_start_p = int(c_obj.getPageNumber())
             orig_body_comp = _clean_match_str(sec.get("orig_body_text") or "")
 
+            top_clause_re = re.compile(r"^\d+\.\s+[가-힣A-Za-z]")
+            hang_marker_re = re.compile(r"^((?:\d+(?:\.\d+)+\.?|\d+\.|\(\d+(?:\.\d+)*\)|[가-하]\.|[①-⑮]|[-•※])\s+)")
             for raw_para in sbody.splitlines():
+                lead_spaces = len(raw_para) - len(raw_para.lstrip(" "))
                 p_strip = raw_para.strip()
                 if not p_strip:
                     cur_y -= lh * 0.45
@@ -7927,15 +8312,33 @@ def _render_single_or_multi_sections_pdf_bytes(
                     para_is_new_or_mod = True
                     para_kind = "ADDED" if not sec.get("old_text") else "MODIFIED"
 
+                indent_pt = min(54.0, lead_spaces * 4.2)
+                is_major_heading = bool(lead_spaces == 0 and top_clause_re.match(p_strip) and len(p_strip) <= 28)
+                m_hang = hang_marker_re.match(p_strip)
+                hang_pt = 0.0
+                if m_hang and not is_major_heading:
+                    hang_pt = min(32.0, c_obj.stringWidth(_safe_pdf_text(m_hang.group(1), body_font), body_font, p_fs))
+
+                first_max_w = max(80.0, usable_w - 6.0 - indent_pt)
+                cont_max_w = max(70.0, first_max_w - hang_pt)
+                first_pass_lines = _wrap_rl_text(c_obj, p_strip, body_font, p_fs, first_max_w)
+                if len(first_pass_lines) <= 1 or hang_pt <= 1.0:
+                    wrapped_para_lines = [(0.0, ln_item) for ln_item in first_pass_lines]
+                else:
+                    l0 = first_pass_lines[0]
+                    rem_str = _safe_pdf_text(p_strip, body_font)[len(l0):].lstrip()
+                    rest_lines = _wrap_rl_text(c_obj, rem_str, body_font, p_fs, cont_max_w) if rem_str else []
+                    wrapped_para_lines = [(0.0, l0)] + [(hang_pt, rl_s) for rl_s in rest_lines]
+
                 para_top_y = cur_y + p_fs + 1.0
                 para_p = int(c_obj.getPageNumber())
-                for p_ln in _wrap_rl_text(c_obj, p_strip, body_font, p_fs, max(80.0, usable_w - 4.0)):
-                    if cur_y < y_min + 14.0:
+                for extra_x, p_ln in wrapped_para_lines:
+                    if cur_y < y_min + 18.0:
                         c_obj.showPage()
                         cur_y = (eff_pagesize[1] - 44.0) if omit_hdr else (_draw_yonsei_header_box(c_obj, header_meta, collector=collector) - 15.0)
                         para_p = int(c_obj.getPageNumber())
                         para_top_y = cur_y + p_fs + 1.0
-                    _draw_styled_string(c_obj, sec_x_left + 2.0, cur_y, p_ln, body_font, p_fs, bold=False)
+                    _draw_styled_string(c_obj, sec_x_left + 2.0 + indent_pt + extra_x, cur_y, p_ln, body_font, p_fs, bold=is_major_heading)
                     cur_y -= lh
                 if collector is not None and para_is_new_or_mod:
                     _push_collector_ann(collector, para_p, {
@@ -8048,11 +8451,104 @@ def _render_standard_tables_to_pdf_bytes(
     return out_io.getvalue()
 
 
+def _detect_fssc_header_and_footer_stamp_targets(orig_page, page_w: float, page_h: float) -> Optional[Dict[str, Any]]:
+    """FSSC 22000 3분할 머리글의 '개정번호', '제(개)정일자' 및 좌하단 'YS-... (Rev.XX)' 꼬리말의 정확한 마스킹·스탬프 좌표 추출"""
+    if not PYPDF_INSTALLED or orig_page is None:
+        return None
+    fssc_g = _extract_fssc_3col_header_grid_from_orig_page(orig_page)
+    x2_bound = float(fssc_g["x2"]) if fssc_g else (page_w * 0.62)
+    x3_bound = float(fssc_g["x3"]) if fssc_g else (page_w - 38.0)
+
+    rev_no_line: Optional[Tuple[float, float, float]] = None
+    rev_dt_line: Optional[Tuple[float, float, float]] = None
+    footer_line: Optional[Tuple[float, float, float, str]] = None
+    has_std_code_lbl = False
+
+    try:
+        top_frags: List[Tuple[float, float, str, float]] = []
+        bot_frags: List[Tuple[float, float, str, float]] = []
+
+        def _vis(text, _cm, tm, _fd, fs):
+            t = _norm_hyphens(str(text or "")).strip()
+            if not t:
+                return
+            tx, ty = float(tm[4]), float(tm[5])
+            eff_fs = abs(float(fs or 8.5) * (float(tm[0]) if abs(float(tm[0])) > 0.1 else 1.0))
+            eff_fs = max(6.5, min(13.0, eff_fs if eff_fs > 1.0 else 8.5))
+            if ty > page_h * 0.76 and tx >= x2_bound - 12.0:
+                top_frags.append((tx, ty, t, eff_fs))
+            elif ty < 52.0:
+                bot_frags.append((tx, ty, t, eff_fs))
+
+        orig_page.extract_text(visitor_text=_vis)
+
+        top_frags.sort(key=lambda z: (-round(z[1] / 3.0), z[0]))
+        grouped_top: List[Tuple[float, float, str, float]] = []
+        for fx, fy, ft, ffs in top_frags:
+            if not grouped_top or abs(fy - grouped_top[-1][1]) > 3.6:
+                grouped_top.append((fx, fy, ft, ffs))
+            else:
+                px, py, pt, pfs = grouped_top[-1]
+                grouped_top[-1] = (min(px, fx), py, f"{pt} {ft}", max(pfs, ffs))
+
+        for gx, gy, gt, gfs in grouped_top:
+            gtc = gt.replace(" ", "")
+            if "표준번호" in gtc:
+                has_std_code_lbl = True
+            if "개정번호" in gtc:
+                rev_no_line = (gx, gy, gfs)
+            if "제(개)정일자" in gtc or "제개정일자" in gtc or ("개정일자" in gtc and has_std_code_lbl):
+                rev_dt_line = (gx, gy, gfs)
+
+        bot_frags.sort(key=lambda z: (-round(z[1] / 3.0), z[0]))
+        grouped_bot: List[Tuple[float, float, str, float]] = []
+        for fx, fy, ft, ffs in bot_frags:
+            if not grouped_bot or abs(fy - grouped_bot[-1][1]) > 3.6:
+                grouped_bot.append((fx, fy, ft, ffs))
+            else:
+                px, py, pt, pfs = grouped_bot[-1]
+                grouped_bot[-1] = (min(px, fx), py, f"{pt} {ft}", max(pfs, ffs))
+
+        for gx, gy, gt, gfs in grouped_bot:
+            m_ft = re.search(r"(YS-[가-힣A-Za-z]+-[MPI]-\d+)\s*\(\s*Rev\.?\s*\d+\s*\)", gt, re.IGNORECASE)
+            if m_ft:
+                footer_line = (gx, gy, gfs, m_ft.group(1).upper())
+                break
+    except Exception:
+        return None
+
+    if not rev_dt_line and not (fssc_g and has_std_code_lbl):
+        return None
+
+    if not rev_dt_line and fssc_g:
+        bh = fssc_g["y_top"] - fssc_g["y_bot"]
+        sh = bh / 4.0
+        rev_no_line = (fssc_g["x2"] + 7.5, fssc_g["y_top"] - 1.5 * sh - 3.0, 8.4)
+        rev_dt_line = (fssc_g["x2"] + 7.5, fssc_g["y_top"] - 2.5 * sh - 3.0, 8.4)
+
+    return {
+        "is_fssc": True,
+        "x2": round(x2_bound, 2),
+        "x3": round(x3_bound, 2),
+        "rev_no_line": rev_no_line,
+        "rev_dt_line": rev_dt_line,
+        "footer_line": footer_line,
+    }
+
+
 def _detect_rev_date_cell_bbox_on_page(orig_page, page_w: float, page_h: float) -> Optional[Tuple[float, float, float, float]]:
     """
-    해당 원본 페이지 상단에 실제 머리글 '개정일자' 칸이 존재할 때만 정확한 셀 내부 마스킹 좌표(mx, my, mw, mh)를 반환.
-    머리글이 없는 본문 연속표·별첨 페이지(예: 제품설명서 하위 면 등)에서는 None 을 반환해 본문 침범을 원천 방지.
+    해당 원본 페이지 상단에 실제 머리글 '개정일자'(HACCP 4분할) 또는 '제(개)정일자'(FSSC 3분할) 칸이 존재할 때
+    정확한 셀 내부 마스킹 좌표(mx, my, mw, mh)를 반환.
     """
+    fssc_t = _detect_fssc_header_and_footer_stamp_targets(orig_page, page_w, page_h)
+    if fssc_t and fssc_t.get("rev_dt_line"):
+        lx, ly, lfs = fssc_t["rev_dt_line"]
+        x2_b, x3_b = fssc_t["x2"], fssc_t["x3"]
+        y_low = ly - 2.6
+        y_high = (fssc_t["rev_no_line"][1] + lfs + 2.6) if fssc_t.get("rev_no_line") else (ly + lfs + 2.6)
+        return (x2_b + 2.2, y_low, max(45.0, (x3_b - x2_b) - 4.4), max(12.0, y_high - y_low))
+
     page_grid = _extract_exact_header_grid_from_orig_page(orig_page)
     if page_grid and page_grid.get("x2_sub") and page_grid.get("x3") and page_grid.get("y_bot") and page_grid.get("y_row2"):
         inset = 1.8
@@ -8068,14 +8564,14 @@ def _detect_rev_date_cell_bbox_on_page(orig_page, page_w: float, page_h: float) 
     try:
         def _vis(text, _cm, tm, _fd, _fs):
             nonlocal rev_lbl_xy, has_est_lbl
-            t = (text or "").strip()
+            t = _norm_hyphens(text or "").strip()
             if not t:
                 return
             tx, ty = float(tm[4]), float(tm[5])
-            if ty < page_h * 0.78 or tx < page_w * 0.45:
+            if ty < page_h * 0.76 or tx < page_w * 0.45:
                 return
             tc = t.replace(" ", "")
-            if "개정일자" in tc:
+            if "개정일자" in tc or "제(개)정일자" in tc:
                 rev_lbl_xy = (tx, ty)
             if "제정일자" in tc:
                 has_est_lbl = True
@@ -8107,33 +8603,77 @@ def _attach_and_stamp_rev_date_on_writer(
     new_rev_date_iso: str,
     stamp_opts: Dict[str, Any],
     stamp_meta_out: Optional[Dict[str, Any]] = None,
+    fssc_rev_no: str = "",
+    fssc_doc_code: str = "",
 ) -> bool:
     """
-    pypdf 7.0.0+ 호환 무결성 스탬프:
-    1) 먼저 원본 페이지에서 머리글 '개정일자' 칸 존재 여부와 좌표를 판별하고,
-    2) 반드시 PdfWriter 에 페이지를 먼저 등록(writer.add_page)한 뒤,
-    3) 등록된 writer 소속 PageObject 에 오버레이를 병합(merge_page)하여 DeprecationError 를 원천 차단.
+    전 페이지 개정일자 무조건 통일 스탬프 엔진 (HACCP 4분할 & FSSC 3분할 + 꼬리말 완벽 지원):
+    - HACCP 문서: 상단 머리글 우하단 '개정일자' 칸을 마스킹하고 새 개정일자(YYYY년 MM월 DD일) 스탬프
+    - FSSC 규정: 상단 머리글 우측 칸의 '개정번호 : XX' + '제(개)정일자 : YYYY. M. D' 및 좌하단 'YS-... (Rev.XX)' 꼬리말까지 동시 통일 스탬프
     """
     mb = orig_page.mediabox
     pw = float(mb.width)
     ph = float(mb.height)
 
     can_stamp = REPORTLAB_INSTALLED and bool(stamp_opts.get("enable_stamp", True))
-    bbox = _detect_rev_date_cell_bbox_on_page(orig_page, pw, ph) if can_stamp else None
+    fssc_targets = _detect_fssc_header_and_footer_stamp_targets(orig_page, pw, ph) if can_stamp else None
+    bbox = _detect_rev_date_cell_bbox_on_page(orig_page, pw, ph) if (can_stamp and not fssc_targets) else None
 
     attached_page = writer_obj.add_page(orig_page)
     if attached_page is None:
         attached_page = writer_obj.pages[-1]
 
-    if not can_stamp or bbox is None:
+    if not can_stamp or (fssc_targets is None and bbox is None):
         return False
 
     global FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF
     FONT_KR_VEC, FONT_KR_BOLD, FONT_KR_SERIF = ensure_embedded_korean_pdf_fonts()
 
-    mx, my, mw, mh = bbox
     dx_pt = float(stamp_opts.get("dx_pt") or 0.0)
     dy_pt = float(stamp_opts.get("dy_pt") or 0.0)
+
+    if fssc_targets is not None:
+        ov_buf = io.BytesIO()
+        oc = rl_canvas.Canvas(ov_buf, pagesize=(pw, ph))
+        x2_b, x3_b = float(fssc_targets["x2"]), float(fssc_targets["x3"])
+        mask_x = x2_b + 2.2
+        mask_w = max(45.0, (x3_b - x2_b) - 4.4)
+        fs_dt_disp = _fmt_fssc_spaced_dot_date(new_rev_date_iso)
+
+        dt_lx, dt_ly, dt_fs = fssc_targets["rev_dt_line"]
+        use_fs = max(7.4, min(9.2, float(dt_fs or 8.4)))
+        y_min_mask = dt_ly - 2.4
+        y_max_mask = dt_ly + use_fs + 2.4
+
+        oc.setFillColorRGB(1.0, 1.0, 1.0)
+        if fssc_targets.get("rev_no_line") and fssc_rev_no:
+            rn_lx, rn_ly, rn_fs = fssc_targets["rev_no_line"]
+            y_max_mask = max(y_max_mask, rn_ly + use_fs + 2.4)
+            oc.rect(mask_x, rn_ly - 2.2, mask_w, use_fs + 4.4, stroke=0, fill=1)
+            _draw_styled_string(oc, rn_lx + dx_pt, rn_ly + dy_pt, f"개정번호 :  {fssc_rev_no}", FONT_KR_VEC, use_fs, bold=True, align="left")
+
+        oc.setFillColorRGB(1.0, 1.0, 1.0)
+        oc.rect(mask_x, dt_ly - 2.2, mask_w, use_fs + 4.4, stroke=0, fill=1)
+        _draw_styled_string(oc, dt_lx + dx_pt, dt_ly + dy_pt, f"제(개)정일자 : {fs_dt_disp}", FONT_KR_VEC, use_fs, bold=True, align="left")
+
+        if fssc_targets.get("footer_line") and fssc_rev_no:
+            ft_x, ft_y, ft_fs, ft_code = fssc_targets["footer_line"]
+            code_to_draw = _norm_hyphens(fssc_doc_code or ft_code)
+            oc.setFillColorRGB(1.0, 1.0, 1.0)
+            oc.rect(max(10.0, ft_x - 2.0), ft_y - 2.5, 165.0, max(11.0, ft_fs + 4.5), stroke=0, fill=1)
+            _draw_styled_string(oc, ft_x, ft_y, f"{code_to_draw} (Rev.{fssc_rev_no})", FONT_KR_VEC, max(7.5, min(9.0, ft_fs)), bold=False, align="left")
+
+        oc.showPage()
+        oc.save()
+        ov_reader = PdfReader(io.BytesIO(ov_buf.getvalue()))
+        attached_page.merge_page(ov_reader.pages[0])
+
+        if isinstance(stamp_meta_out, dict):
+            stamp_meta_out["orig_rect"] = [round(mask_x, 2), round(y_min_mask, 2), round(mask_x + mask_w, 2), round(y_max_mask, 2)]
+            stamp_meta_out["stamped_rect"] = [round(mask_x + dx_pt, 2), round(y_min_mask + dy_pt, 2), round(mask_x + mask_w + dx_pt, 2), round(y_max_mask + dy_pt, 2)]
+        return True
+
+    mx, my, mw, mh = bbox
     fs = float(stamp_opts.get("font_size") or 9.5)
     date_txt = _fmt_kr_header_date(new_rev_date_iso)
 
@@ -8161,18 +8701,28 @@ def _attach_and_stamp_rev_date_on_writer(
     return True
 
 
-def _sanitize_stamped_page_text(raw_txt: str, new_rev_date_iso: str) -> str:
-    """스탬프 처리된 원본 페이지의 추출 텍스트에서 마스킹된 옛날 개정일자를 새 개정일자로 정규화하여 [텍스트인덱스] 및 AI 혼동 방지"""
+def _sanitize_stamped_page_text(raw_txt: str, new_rev_date_iso: str, fssc_rev_no: str = "") -> str:
+    """스탬프 처리된 원본 페이지의 추출 텍스트에서 마스킹된 옛날 개정일자·제(개)정일자·개정번호를 새 값으로 정규화"""
     if not raw_txt:
         return ""
     kr_new = _fmt_kr_header_date(new_rev_date_iso)
+    fssc_dt_new = _fmt_fssc_spaced_dot_date(new_rev_date_iso)
+    updated = _norm_hyphens(raw_txt)
+    updated = re.sub(
+        r"(제\s*\(\s*개\s*\)\s*정\s*일\s*자\s*[:：]?\s*)20\d{2}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}",
+        rf"\g<1>{fssc_dt_new}",
+        updated,
+        count=1,
+    )
     updated = re.sub(
         r"(개\s*정\s*일\s*자\s*[:：]?\s*)20\d{2}\s*[년.\-/]\s*\d{1,2}\s*[월.\-/]\s*\d{1,2}\s*일?",
         rf"\g<1>{kr_new}",
-        raw_txt,
+        updated,
         count=1,
     )
-    # merge_page 로 페이지 말미에 중복 부착된 날짜 문자열 정리
+    if fssc_rev_no:
+        updated = re.sub(r"(개\s*정\s*번\s*호\s*[:：]\s*)\d+", rf"\g<1>{fssc_rev_no}", updated, count=1)
+        updated = re.sub(r"(\(\s*Rev\.?\s*)\d+(\s*\))", rf"\g<1>{fssc_rev_no}\g<2>", updated)
     if updated.endswith(kr_new) and updated.count(kr_new) >= 2:
         updated = updated[:-len(kr_new)].strip()
     return updated
@@ -8237,27 +8787,47 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
     orig_meta: Dict[str, Any] = {}
     orig_pages_txt: List[str] = []
     inherited_grid: Optional[Dict[str, float]] = None
+    is_fssc_doc = bool(dp.get("is_fssc"))
     if orig_bytes and orig_reader:
         orig_pages_txt = extract_pdf_pages_text_from_bytes(orig_bytes)
         orig_meta = extract_metadata_from_orig_pages(orig_pages_txt, dp.get("orig_file_name", ""), def_code)
+        is_fssc_doc = bool(orig_meta.get("is_fssc") or is_fssc_doc)
         for cand_p in orig_reader.pages[:min(4, orig_total)]:
-            inherited_grid = _extract_exact_header_grid_from_orig_page(cand_p)
+            inherited_grid = (
+                _extract_fssc_3col_header_grid_from_orig_page(cand_p)
+                if is_fssc_doc
+                else _extract_exact_header_grid_from_orig_page(cand_p)
+            )
             if inherited_grid:
                 break
 
-    corp_nm = orig_meta.get("corp_name") or dp.get("corp_name") or "연세대학교 연세유업"
+    corp_nm = orig_meta.get("corp_name") or dp.get("corp_name") or ("연세유업" if is_fssc_doc else "연세대학교 연세유업")
     est_dt = orig_meta.get("est_date") or dp.get("est_date") or "2015-05-01"
-    doc_cd = dp.get("doc_code") or orig_meta.get("doc_code") or def_code
-    main_ttl = orig_meta.get("main_title") or dp.get("main_title") or "HACCP 관리기준서"
+    raw_dp_code = _norm_hyphens(str(dp.get("doc_code") or "")).strip()
+    if is_fssc_doc and orig_meta.get("doc_code") and "HACCP" in raw_dp_code.upper():
+        doc_cd = orig_meta["doc_code"]
+    else:
+        doc_cd = orig_meta.get("doc_code") if (is_fssc_doc and orig_meta.get("doc_code")) else (raw_dp_code or orig_meta.get("doc_code") or def_code)
+    main_ttl = orig_meta.get("main_title") or dp.get("main_title") or ("FSSC 22000 표준규정" if is_fssc_doc else "HACCP 관리기준서")
     per_page_sec = orig_meta.get("per_page_section") or {}
     has_orig_cover = bool(orig_meta.get("has_existing_rev_cover") or dp.get("has_existing_rev_cover"))
+    has_fssc_p2_rev = bool(orig_meta.get("has_fssc_p2_rev_table"))
+    fssc_rev_num_str = re.sub(r"[^0-9]", "", str(dp.get("next_rev") or "")) or str(orig_meta.get("next_rev_no") or "")
+    fssc_body_tot = int(orig_meta.get("fssc_main_body_pages") or orig_total or 1)
+
+    if is_fssc_doc:
+        dp["include_rev_cover"] = False
 
     if not (dp.get("style_opts") or {}).get("font_family") and orig_meta.get("default_font_family"):
         dp["style_opts"]["font_family"] = orig_meta["default_font_family"]
 
     base_header: Dict[str, Any] = {
+        "is_fssc": is_fssc_doc,
+        "fssc_reg_title": orig_meta.get("fssc_reg_title") or main_ttl,
+        "rev_no_str": fssc_rev_num_str,
+        "fssc_main_body_pages": fssc_body_tot,
         "corp_name": corp_nm,
-        "doc_section": dp.get("doc_section") or orig_meta.get("default_doc_section") or "HACCP 관리기준서",
+        "doc_section": (orig_meta.get("fssc_reg_title") if is_fssc_doc else None) or dp.get("doc_section") or orig_meta.get("default_doc_section") or "HACCP 관리기준서",
         "dept_scope": dp.get("dept_scope") or "전  체",
         "main_title": main_ttl,
         "doc_code": doc_cd,
@@ -8383,6 +8953,58 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
         else:
             appended_secs.append(s)
 
+    if is_fssc_doc and has_fssc_p2_rev and orig_total >= 2 and 2 not in secs_by_page:
+        vec_p2 = _extract_vector_body_table_from_orig_page(orig_reader.pages[1], omit_header_box=False)
+        if vec_p2 and vec_p2.get("table_headers") and vec_p2.get("table_rows"):
+            p2_hdrs = list(vec_p2["table_headers"])
+            p2_orig_rows = [list(r) for r in vec_p2["table_rows"]]
+            p2_new_rows = [list(r) for r in p2_orig_rows]
+            changed_p_nums = sorted([str(k) for k in secs_by_page.keys() if k != 2]) or ["전체"]
+            last_hist_reason = str((dp.get("rev_history_rows") or [["", "", ""]])[-1][2] or "").strip()
+            if last_hist_reason in ("", "기준서 개정"):
+                rev_reason_cell = str(dp.get("change_highlight") or common_meta.get("reason_summary") or "관련 법령·기준 개정에 따른 조항 현행화").strip()
+            else:
+                rev_reason_cell = last_hist_reason
+            ncols_p2 = len(p2_hdrs)
+            if ncols_p2 >= 6:
+                new_fssc_row = [
+                    fssc_rev_num_str,
+                    _fmt_fssc_yy_dot_date(eff_date),
+                    rev_reason_cell[:140],
+                    ", ".join(changed_p_nums),
+                    author_nm,
+                    str(common_meta.get("dept") or "식품안전팀"),
+                ][:ncols_p2]
+                new_fssc_row += [""] * max(0, ncols_p2 - len(new_fssc_row))
+            else:
+                new_fssc_row = [fssc_rev_num_str, _fmt_fssc_yy_dot_date(eff_date), rev_reason_cell[:140], author_nm, "승인"][:ncols_p2]
+                new_fssc_row += [""] * max(0, ncols_p2 - len(new_fssc_row))
+            if not any(str(r[0]).strip() == fssc_rev_num_str for r in p2_orig_rows if r):
+                p2_new_rows.append(new_fssc_row)
+            secs_by_page[2] = [{
+                "sec_global_idx": -2,
+                "change_id": "CHG-FSSC-REV-P2",
+                "enabled": True,
+                "is_added_block": False,
+                "target_orig_page": 2,
+                "page_doc_section": orig_meta.get("fssc_reg_title") or main_ttl,
+                "section_title": vec_p2.get("section_title") or "개정 이력 현황",
+                "change_reason": "FSSC 규정 2면 개정 이력 현황 표 신규 개정 행 누적",
+                "old_text": f"기존 Rev.{orig_meta.get('orig_rev_no') or ''}",
+                "new_text": f"Rev.{fssc_rev_num_str} ({_fmt_fssc_yy_dot_date(eff_date)}) 개정이력 추가",
+                "body_text": vec_p2.get("body_text") or "",
+                "table_headers": p2_hdrs,
+                "table_rows": p2_new_rows,
+                "orig_section_title": vec_p2.get("section_title") or "개정 이력 현황",
+                "orig_body_text": vec_p2.get("body_text") or "",
+                "orig_table_headers": list(p2_hdrs),
+                "orig_table_rows": p2_orig_rows,
+                "orig_col_weights": list(vec_p2.get("col_weights") or []),
+                "col_weights": list(vec_p2.get("col_weights") or []),
+                "col_aligns": ["auto"] * ncols_p2,
+                "layout_opts": {"patch_mode": "rebuild", "table_width_pct": 100.0, "enable_vmerge": False},
+            }]
+
     flow_target_p = 0
     if dp.get("has_flowchart") and (dp.get("flowchart_spec") or {}).get("nodes"):
         flow_target_p = int((dp.get("flowchart_spec") or {}).get("target_orig_page") or 0)
@@ -8436,21 +9058,32 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
     for p_no in range(start_orig_idx, orig_total + 1):
         cur_orig_p = orig_reader.pages[p_no - 1]
         cur_pw, cur_ph = float(cur_orig_p.mediabox.width), float(cur_orig_p.mediabox.height)
-        own_grid = _extract_exact_header_grid_from_orig_page(cur_orig_p)
+        own_grid = (
+            _extract_fssc_3col_header_grid_from_orig_page(cur_orig_p)
+            if is_fssc_doc
+            else _extract_exact_header_grid_from_orig_page(cur_orig_p)
+        )
         page_grid = own_grid or (inherited_grid if abs(cur_pw - RL_A4[0]) < 15.0 else None)
         orig_full_p_txt = orig_pages_txt[p_no - 1] if (p_no - 1) < len(orig_pages_txt) else ""
-        orig_p_txt_head = orig_full_p_txt[:240].replace(" ", "")
+        orig_p_txt_head = _norm_hyphens(orig_full_p_txt[:280]).replace(" ", "")
         orig_rev_bbox = _detect_rev_date_cell_bbox_on_page(cur_orig_p, cur_pw, cur_ph)
         orig_has_hdr_box = bool(
             own_grid is not None
             or "제정일자" in orig_p_txt_head
             or "개정일자" in orig_p_txt_head
+            or "제(개)정일자" in orig_p_txt_head
+            or "표준번호" in orig_p_txt_head
             or orig_rev_bbox is not None
         )
         p_hdr = dict(base_header)
         p_hdr["grid"] = page_grid
         p_hdr["page_size"] = (cur_pw, cur_ph)
         p_hdr["omit_header_box"] = (not orig_has_hdr_box)
+        if is_fssc_doc:
+            m_orig_pglbl = re.search(r"페\s*이\s*지\s*[:：]?\s*([가-힣A-Za-z0-9\s:/\-]+?)(?:\s+YS-|\s+\d+\.|$)", _norm_hyphens(orig_full_p_txt[:260]))
+            p_hdr["fssc_page_label"] = m_orig_pglbl.group(1).strip() if (m_orig_pglbl and "/" in m_orig_pglbl.group(1)) else (
+                f"{p_no} / {fssc_body_tot}" if p_no <= fssc_body_tot else f"별첨 : {p_no - fssc_body_tot} / {max(1, orig_total - fssc_body_tot)}"
+            )
         if per_page_sec.get(p_no):
             p_hdr["doc_section"] = per_page_sec[p_no]
 
@@ -8545,7 +9178,7 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
 
             # [분기 1 - 모드 A]: 행 구조 변경이 없는 순수 셀 수정이면 원본 PDF 셀 부분 덮어쓰기(In-Place Patch) 수행
             did_inplace = False
-            if len(p_secs) == 1 and _is_section_eligible_for_inplace_patch(p_secs[0]):
+            if len(p_secs) == 1 and _is_section_eligible_for_inplace_patch(p_secs[0], is_fssc_doc=is_fssc_doc):
                 col_inp = _new_layout_diff_collector()
                 did_inplace = _try_render_inplace_patched_orig_page(
                     writer_obj=writer,
@@ -8620,7 +9253,12 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
         if not replaced_here:
             orig_p_obj = orig_reader.pages[p_no - 1]
             stamp_meta: Dict[str, Any] = {}
-            was_stamped = _attach_and_stamp_rev_date_on_writer(writer, orig_p_obj, eff_date, dp["stamp_opts"], stamp_meta_out=stamp_meta)
+            was_stamped = _attach_and_stamp_rev_date_on_writer(
+                writer, orig_p_obj, eff_date, dp["stamp_opts"],
+                stamp_meta_out=stamp_meta,
+                fssc_rev_no=(fssc_rev_num_str if is_fssc_doc else ""),
+                fssc_doc_code=(doc_cd if is_fssc_doc else ""),
+            )
             np_no = len(writer.pages)
             if was_stamped:
                 stamped_pages_cnt += 1
@@ -8697,7 +9335,7 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
         for pm in page_map:
             if pm["kind"] == "STAMPED_ORIG" and 1 <= pm["new_page"] <= len(extracted_txts):
                 idx_0 = pm["new_page"] - 1
-                extracted_txts[idx_0] = _sanitize_stamped_page_text(extracted_txts[idx_0], eff_date)
+                extracted_txts[idx_0] = _sanitize_stamped_page_text(extracted_txts[idx_0], eff_date, fssc_rev_no=(fssc_rev_num_str if is_fssc_doc else ""))
 
     mod_total = sum(1 for lst in rev_annotations_by_page.values() for a in lst if a.get("kind") == "MODIFIED")
     add_total = sum(1 for lst in rev_annotations_by_page.values() for a in lst if a.get("kind") == "ADDED")
@@ -8852,16 +9490,16 @@ def build_pure_xlsx_bytes(sheets: List[Tuple[str, List[List[Any]]]]) -> bytes:
 
 
 def _is_divider_or_toc_or_rev_page(page_txt: str, page_idx_0: int, total_pages: int) -> bool:
-    """'5. 중요관리점 (Critical Control Point)' 같은 대제목 간지 표지·목차·개정이력 페이지를 판별하여 본문 매칭에서 제외"""
+    """대제목 간지 표지·목차 및 다면(p.1~p.4) 제·개정이력 표 페이지(예: 팀의 구성 p.2, FSSC p.2 개정이력 현황)를 판별하여 본문 매칭에서 원천 제외"""
     if total_pages <= 1:
         return False
-    t = str(page_txt or "").strip()
+    t = _norm_hyphens(str(page_txt or "")).strip()
     if not t:
         return True
-    if ("목 차" in t or "목차" in t) and (t.count("·") >= 8 or t.count("..") >= 4):
+    if ("목 차" in t or "목차" in t) and (t.count("·") >= 6 or t.count("..") >= 4 or page_idx_0 == 0):
         return True
     stripped = re.sub(
-        r"연세대학교|연세유업|연세우유|HACCP|관리기준서|선행요건|표준규정|YS-[A-Za-z가-힣0-9().\-]+|제정일자|개정일자|전\s*체|20\d{2}년\s*\d{1,2}월\s*\d{1,2}일|\d+\.\s*[가-힣A-Za-z\s()]+",
+        r"연세대학교|연세유업|연세우유|HACCP|관리기준서|선행요건|표준규정|YS-[A-Za-z가-힣0-9().\-]+|제정일자|제\(개\)정일자|개정일자|전\s*체|20\d{2}년\s*\d{1,2}월\s*\d{1,2}일|\d+\.\s*[가-힣A-Za-z\s()]+",
         " ",
         t,
     )
@@ -8869,8 +9507,12 @@ def _is_divider_or_toc_or_rev_page(page_txt: str, page_idx_0: int, total_pages: 
     if len(stripped) < 55 and total_pages > 2:
         return True
     t_c = _clean_match_str(t)
-    if page_idx_0 == 0 and any(k in t_c for k in ("제개정이력", "revisionhistory", "문서승인및제개정")) and total_pages > 2:
-        return True
+    if page_idx_0 <= 3 and total_pages > 2:
+        if any(k in t_c for k in ("제개정이력", "개정이력현황", "revisionhistory", "문서승인및제개정", "개정번호개정일자개정내용")):
+            return True
+        date_cnt = len(re.findall(r"(?:199\d|20[0-2]\d)[.\-/년]\s*\d{1,2}[.\-/월]", t))
+        if date_cnt >= 4 and any(rk in t_c for rk in ("개정사유", "개정내용", "승인자", "인사이동", "제정")) and not any(bk in t_c for bk in ("적용범위", "책임과권한", "교육방법", "한계기준")):
+            return True
     return False
 
 
@@ -9196,6 +9838,68 @@ def _build_plant_compliance_baseline_digest() -> Tuple[str, List[Dict[str, Any]]
     return digest, latest_stds, scope_lexicon
 
 
+def _enrich_tier_assessments_with_real_clause_hits(
+    raw_tiers: Any,
+    search_keywords: List[str],
+    latest_stds: List[Dict[str, Any]],
+    idx_store: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """
+    [조기 종료 없는 3대 문서 체계 독립 전수 대조 보강기]
+    1순위(품목별 HACCP 기준서 전체) ➔ 2순위(선행요건 1~13번 전체) ➔ 3순위(FSSC 22000 규정 전체)를
+    단 하나도 패스하지 않고 실제 본문(표지·개정이력 제외)에서 역검색하여 각 체계별 판정·검토 문서 수·근거 페이지를 확정
+    """
+    tier_pools = {
+        1: [d for d in latest_stds if d.get("root_cat") == "기준서"],
+        2: [d for d in latest_stds if d.get("root_cat") == "선행요건"],
+        3: [d for d in latest_stds if d.get("root_cat") == "FSSC22000"],
+    }
+    tier_titles = {
+        1: "1순위 (메인) · 품목별 HACCP 기준서",
+        2: "2순위 · 선행요건 관리기준서 (1~13번)",
+        3: "3순위 · FSSC 22000 전사 규정 · QC공정도",
+    }
+    by_rank: Dict[int, Dict[str, Any]] = {}
+    if isinstance(raw_tiers, list):
+        for item in raw_tiers:
+            if isinstance(item, dict):
+                rk = int(item.get("tier_rank") or 0)
+                if rk in (1, 2, 3):
+                    by_rank[rk] = dict(item)
+
+    out_tiers: List[Dict[str, Any]] = []
+    for rk in (1, 2, 3):
+        pool = tier_pools[rk]
+        raw_t = by_rank.get(rk, {})
+        st_code = str(raw_t.get("status_code") or "NOT_APPLICABLE").upper().strip()
+        if st_code not in ("ACTION_NEEDED", "OPTIONAL_SUPPLEMENT", "ALREADY_APPLIED", "NOT_APPLICABLE"):
+            st_code = "NOT_APPLICABLE"
+        hint_file = str(raw_t.get("matched_file") or "")
+        hint_quote = str(raw_t.get("matched_quote") or "")
+        hit = _find_best_clause_page_in_standards(
+            matched_doc_hint=hint_file,
+            quote_hint=hint_quote,
+            search_keywords=search_keywords,
+            scope_hint="",
+            latest_stds=pool,
+            idx_store=idx_store,
+        )
+        out_tiers.append({
+            "tier_rank": rk,
+            "tier_name": tier_titles[rk],
+            "checked_doc_count": len(pool),
+            "status_code": st_code,
+            "reason": str(raw_t.get("reason") or f"총 {len(pool)}개 문서 본문 전수 스캔 완료").strip(),
+            "matched_file_id": hit.get("file_id", "") if hit else "",
+            "matched_file": hit.get("file_name", "") if (hit and hit.get("file_id")) else "",
+            "matched_view_url": hit.get("view_url", "") if hit else "",
+            "matched_page": hit.get("page", 1) if (hit and hit.get("file_id")) else 0,
+            "matched_quote": hit.get("highlight_quote", "") if hit else "",
+            "matched_excerpt": hit.get("clause_excerpt", "") if hit else "",
+        })
+    return out_tiers
+
+
 def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, Any]:
     api_key = _clean_gemini_api_key()
     if not api_key:
@@ -9229,41 +9933,58 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
     model_slug = _resolve_gemini_model(api_key)
     prompt = f"""오늘 날짜는 {today_s} 입니다.
 연세유업 아산공장 식품안전팀을 위해 최근 식약처(MFDS) 주요 법령·고시 개정·행정예고(식품공전, 식품 및 축산물 안전관리인증기준[HACCP 고시], 식품등의 표시기준 등) 2~4건을 도출하되,
-반드시 아래 **[아산공장 보유 인허가·세부 인증품목 및 현행 기준서 본문 현황]**과 교집합을 엄격히 대조하십시오.
+반드시 아래 **[아산공장 보유 인허가·세부 인증품목 및 3대 문서 체계 현행 본문 현황]**과 교집합을 끝까지 엄격히 대조하십시오.
 
 {chr(10).join(scraped_snippets) if scraped_snippets else "(웹 검색 지식을 활용하여 최근 식약처 주요 고시·행정예고 개정 사항을 도출하십시오.)"}
 
-{plant_digest[:19000]}
+{plant_digest[:19500]}
 
-[엄격 대조 및 구체화 절대 규칙]
+[엄격 대조 · 대내외 방어형 5대 법령요건 분해 · 3대 체계 독립 전수 대조 절대 규칙]
 1. **세부 식품유형·공정 교집합 대조 (대분류 뭉뚱그림 절대 금지)**: 상위 분류(예: 특수의료용도식품, 유가공품, 음료류)가 같더라도 실제 개정된 세부 식품유형이나 특정 제조설비/원료(`target_specific_subtypes_or_processes`)가 위 사내 문서 본문·인증 현황에 존재하지 않으면 무조건 `"NOT_APPLICABLE"`로 판정하십시오.
-2. **구체적 `사내 현행 값 ➔ 법령 변경 값` 제시 강제**: `"ACTION_NEEDED"`로 판정하려면 사내 현행 본문(표지 제외)에 실제로 적힌 현재 기준(`current_internal_value`)과 고시가 요구하는 변경 후 기준(`required_new_value`)이 다름을 구체적 수치·문구로 입증해야 합니다.
-3. **`suggested_scope` 값 고정**: `"환자식"`, `"두유"`, `"원액두유"`, `"우유"`, `"멸균유"`, `"발효유"`, `"음료"`, `"집유장"`, `"선행요건"`, `"FSSC22000"` 중 정확히 1개만 기재하십시오.
-4. **본문 역검색 키워드(`search_keywords`)**: 사내 기준서 본문 페이지(표지·간지 제외)에서 해당 조항을 정확히 찾을 수 있는 핵심 단어 3~5개를 배열로 기재하십시오.
+2. **외부 심사원 지적 & 사내 타 부서 반론 방어형 [법령 요건 5대 요소 분해(`law_5_factors`)] 강제 (요약·축약 절대 금지)**:
+   - `"유자격자"`, `"관련 교육 이수자"`, `"정기적으로"` 같은 모호한 축약어로 법령을 뭉뚱그리지 마십시오!
+   - 반드시 ① `legal_basis`(정식 법령·고시번호·시행일·조항 번호), ② `principle_and_exception`(원칙 수행 주체 및 질병·출장 등 부득이한 사유 예외 전제 조건), ③ `quant_and_logic`(정량 시간·수치 및 동시 충족[AND] / 선택 충족[OR] 논리 조건 — 예: HACCP 팀장 신규교육 16시간 이수 **및[AND]** 당해연도 정기교육[식품·축산물 각 4시간 또는 식품·축산물 통합 정기교육 6시간]을 **모두 이수**한 팀원), ④ `exemption_scope`(팀장 신규교육 16시간 이수 시 당해 정기교육 갈음 특례 및 식품·축산물 일원화 적용 범위), ⑤ `required_evidence`(수료증 증빙 및 `팀원이력` 표 연동 기재 사항) 5가지를 빠짐없이 분해하십시오.
+3. **조기 종료 없는 [1순위 품목별 HACCP 기준서 ➔ 2순위 선행요건(1~13번) ➔ 3순위 FSSC 22000 규정] 3개 체계 독립 전수 판정(`tier_assessments`) 의무**:
+   - 1순위(품목별 HACCP 기준서)에서 개정 대상이 발견되었다고 해서 2순위·3순위를 절대 건너뛰지 말고, 반대로 1순위(`1. 팀의 구성` 3.3·4.1항 및 `6. HACCP PLAN` 내 `12. HACCP 교육` 2.2항 강사 자격란 등)를 보지 않은 채 대번에 3순위 FSSC 규정(`YS-지원-P-200` 등)만 찍는 오류를 절대 범하지 마십시오!
+   - 3개 체계(`tier_rank`: 1, 2, 3) 각각에 대해 `"ACTION_NEEDED"`(법정 요건·자격 조건 누락/상이로 개정 필요), `"OPTIONAL_SUPPLEMENT"`(법령 포괄 위임 문구로 상충은 없으나 세부 단서 선택 보완 가능), `"ALREADY_APPLIED"`(정량 조건까지 이미 충족), `"NOT_APPLICABLE"`(해당 조항·문서 없음)과 구체적 근거를 모두 작성하십시오.
+4. **`suggested_scope` 값 지정**: 전 품목 공통 기준이거나 복수 체계 대조 건이면 `"전사_3대체계_통합"`, 특정 단일 품목 전용이면 `"환자식"`, `"두유"`, `"원액두유"`, `"우유"`, `"멸균유"`, `"발효유"`, `"음료"`, `"집유장"`, `"선행요건"`, `"FSSC22000"` 중 정확히 1개를 기재하십시오.
+5. **본문 역검색 키워드(`search_keywords`)**: 사내 기준서 본문 페이지(표지·간지·개정이력 제외)에서 실제 조항을 찾을 핵심 단어 3~6개를 기재하십시오.
 
 반드시 아래 JSON 형식으로만 응답하십시오:
 {{
   "checked_date": "{today_s}",
-  "overall_note": "이번 달 법령·고시 점검 및 아산공장 현행 기준서 대조 총평 1줄",
+  "overall_note": "이번 달 법령·고시 점검 및 아산공장 3대 문서 체계(HACCP·선행요건·FSSC) 전수 대조 총평 1줄",
   "alerts": [
     {{
       "id": "REG-01",
-      "law_name": "고시·법령명 (고시번호 포함)",
+      "law_name": "고시·법령명 (고시번호 및 조문 포함)",
       "status_badge": "개정고시 또는 행정예고",
-      "effective_date": "시행(예정)일 (예: 2026-12-23)",
-      "target_specific_subtypes_or_processes": ["고시가 실제로 개정한 세부 식품유형명 또는 특수설비명 (전 업종 공통이면 빈 배열)"],
+      "effective_date": "시행(예정)일 (예: 2026-08-11)",
+      "target_specific_subtypes_or_processes": ["특정 세부 식품유형명 또는 특수설비명 (전 품목 공통이면 빈 배열)"],
       "summary": "고시 핵심 개정 내용 요약",
-      "law_change_detail": "[법령 변경 전] ... ➔ [법령 변경 후] ... (구체적 수치·조문 명시)",
-      "current_internal_value": "사내 현행 기준서 본문에 적힌 현재 기준·수치",
-      "required_new_value": "사내 기준서에서 바꿔야 할 목표 수치·문구",
+      "law_change_detail": "[법령 변경 전] ... ➔ [법령 변경 후] ... (법정 시간·수치·AND/OR 조건·조문 번호 무축약 명시)",
+      "law_5_factors": {{
+        "legal_basis": "법령·고시 번호 및 조·항",
+        "principle_and_exception": "원칙 수행 주체 및 위임·예외 발동 전제 사유",
+        "quant_and_logic": "정량 시간·수치 및 AND(동시 충족) / OR(선택 충족) 자격 요건",
+        "exemption_scope": "갈음·면제 특례 및 식품·축산물 적용 범위",
+        "required_evidence": "현장 확인 수료증 증빙 및 연관 이력표 점검 사항"
+      }},
+      "tier_assessments": [
+        {{"tier_rank": 1, "status_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "8개 품목 HACCP 기준서(팀의 구성·HACCP PLAN 내 교육/CCP 등) 원문 대조 구체적 판정 근거", "matched_file": "대표 매칭 파일명", "matched_quote": "본문 조항 구절 6~16자"}},
+        {{"tier_rank": 2, "status_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "선행요건 1~13번 원문 대조 구체적 판정 근거", "matched_file": "", "matched_quote": ""}},
+        {{"tier_rank": 3, "status_code": "ACTION_NEEDED 또는 OPTIONAL_SUPPLEMENT 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "FSSC 22000 규정·QC공정도 원문 대조 구체적 판정 근거", "matched_file": "대표 매칭 파일명", "matched_quote": "본문 조항 구절 6~16자"}}
+      ],
+      "current_internal_value": "사내 현행 기준서 본문에 적힌 현재 기준·문구",
+      "required_new_value": "심사원 및 타 부서 반론 방어를 위해 사내 기준서에 반영할 정밀 기준·자격 조건 문구",
       "applicability_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE",
-      "applicability_reason": "아산공장 보유 세부품목·공정 교집합 및 현행 본문 수치와 대조한 구체적 판정 근거",
-      "matched_internal_file": "대조한 사내 현행 기준서 실제 파일명",
-      "matched_internal_quote": "사내 기준서 본문(표지 제외)에 실제로 적힌 조항 구절 6~16자",
-      "search_keywords": ["핵심조항단어1", "단어2", "단어3"],
-      "impacted_targets": ["선행요건"],
-      "suggested_scope": "선행요건",
-      "suggested_reason": "대상 문서명·페이지와 구체적 변경 전·후 수치·문구를 명시한 개정 지시문"
+      "applicability_reason": "1순위 HACCP ➔ 2순위 선행요건 ➔ 3순위 FSSC 전수 대조 종합 판정 근거",
+      "matched_internal_file": "1순위 최우선 대조 사내 현행 기준서 실제 파일명",
+      "matched_internal_quote": "사내 기준서 본문(표지·개정이력 제외) 실제 조항 구절 6~16자",
+      "search_keywords": ["핵심조항단어1", "단어2", "단어3", "단어4"],
+      "impacted_targets": ["전사_3대체계_통합"],
+      "suggested_scope": "전사_3대체계_통합",
+      "suggested_reason": "법적 근거(고시번호·조항), 예외 전제 사유, 정량 시간 및 AND/OR 동시 충족 조건을 축약 없이 모두 포함한 상세 개정 지시문"
     }}
   ]
 }}"""
@@ -9280,7 +10001,7 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
             r = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:generateContent?key={api_key}",
                 json=payload,
-                timeout=45,
+                timeout=48,
             )
             r.encoding = "utf-8"
             if r.status_code != 200:
@@ -9301,19 +10022,43 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
     for i, al in enumerate(parsed_res.get("alerts") or [], 1):
         al_id = str(al.get("id") or f"REG-{i:02d}")
         sig_key = _clean_match_str(f"{al.get('law_name', '')}_{al.get('effective_date', '')}")[:40] or al_id
-        norm_scope = normalize_revision_scope_name(str(al.get("suggested_scope") or "선행요건"))
+        norm_scope = normalize_revision_scope_name(str(al.get("suggested_scope") or "전사_3대체계_통합"))
+        s_kws = al.get("search_keywords") if isinstance(al.get("search_keywords"), list) else []
 
-        clause_hit = _find_best_clause_page_in_standards(
-            matched_doc_hint=str(al.get("matched_internal_file") or ""),
-            quote_hint=str(al.get("matched_internal_quote") or ""),
-            search_keywords=al.get("search_keywords") if isinstance(al.get("search_keywords"), list) else [],
-            scope_hint=norm_scope,
+        tier_list = _enrich_tier_assessments_with_real_clause_hits(
+            raw_tiers=al.get("tier_assessments"),
+            search_keywords=s_kws,
             latest_stds=latest_stds,
             idx_store=idx_store,
         )
 
+        primary_tier_hit = next(
+            (t for t in tier_list if t.get("status_code") == "ACTION_NEEDED" and t.get("matched_file_id")),
+            next((t for t in tier_list if t.get("matched_file_id")), None),
+        )
+        if primary_tier_hit:
+            clause_hit = {
+                "file_id": primary_tier_hit["matched_file_id"],
+                "file_name": primary_tier_hit["matched_file"],
+                "view_url": primary_tier_hit["matched_view_url"],
+                "page": primary_tier_hit["matched_page"],
+                "highlight_quote": primary_tier_hit["matched_quote"],
+                "clause_excerpt": primary_tier_hit["matched_excerpt"],
+            }
+        else:
+            clause_hit = _find_best_clause_page_in_standards(
+                matched_doc_hint=str(al.get("matched_internal_file") or ""),
+                quote_hint=str(al.get("matched_internal_quote") or ""),
+                search_keywords=s_kws,
+                scope_hint="" if norm_scope == "전사_3대체계_통합" else norm_scope,
+                latest_stds=latest_stds,
+                idx_store=idx_store,
+            )
+
         app_code = str(al.get("applicability_code") or "ACTION_NEEDED").upper()
-        if app_code not in ("ACTION_NEEDED", "ALREADY_APPLIED", "NOT_APPLICABLE"):
+        if any(t.get("status_code") == "ACTION_NEEDED" for t in tier_list):
+            app_code = "ACTION_NEEDED"
+        elif app_code not in ("ACTION_NEEDED", "ALREADY_APPLIED", "NOT_APPLICABLE"):
             app_code = "ACTION_NEEDED"
 
         al.update({
@@ -9321,6 +10066,8 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
             "sig_key": sig_key,
             "suggested_scope": norm_scope,
             "applicability_code": app_code,
+            "law_5_factors": al.get("law_5_factors") if isinstance(al.get("law_5_factors"), dict) else {},
+            "tier_assessments": tier_list,
             "matched_file_id": clause_hit.get("file_id", ""),
             "matched_internal_file": clause_hit.get("file_name") if clause_hit.get("file_id") else "",
             "matched_view_url": clause_hit.get("view_url", ""),
@@ -9330,6 +10077,9 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
             "staff_decision": dismissed_map.get(sig_key, ""),
         })
         al = _post_verify_regulatory_alert_deterministically(al, scope_lexicon, clause_hit=clause_hit)
+        if al.get("applicability_code") == "NOT_APPLICABLE":
+            for t in (al.get("tier_assessments") or []):
+                t["status_code"] = "NOT_APPLICABLE"
         enriched_alerts.append(al)
 
     order_rank = {"ACTION_NEEDED": 0, "ALREADY_APPLIED": 1, "NOT_APPLICABLE": 2}
@@ -9338,7 +10088,7 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
     state_obj = {
         "last_checked_at": now_kst().strftime("%Y-%m-%d %H:%M:%S"),
         "last_checked_ts": time.time(),
-        "overall_note": parsed_res.get("overall_note") or f"{today_s} 기준 식약처 고시 및 아산공장 현행 기준서 본문 대조 완료",
+        "overall_note": parsed_res.get("overall_note") or f"{today_s} 기준 식약처 고시 및 아산공장 3대 문서 체계(HACCP·선행요건·FSSC) 전수 대조 완료",
         "alerts": enriched_alerts,
         "dismissed_map": dismissed_map,
     }
@@ -9366,29 +10116,36 @@ def run_deterministic_and_ai_quality_gate(
 
     checks: List[Dict[str, Any]] = []
 
-    # 검증 1: 머리글 코드 · 개정일자 · 개정이력표 통일성
+    # 검증 1: 품목·체계별 표준 머리글 코드 · 전 페이지 개정일자 무조건 일괄 통일 · 개정이력표 정합성
     hdr_mismatches = []
+    stamp_disabled_docs = []
     for d in active_docs:
         fn = str(d.get("new_file_name") or d.get("orig_file_name") or "")
         if fn.lower().endswith(".xlsx"):
             continue
-        dc = str(d.get("doc_code") or "").strip()
+        dc = _norm_hyphens(str(d.get("doc_code") or "")).strip()
         rd = str(d.get("rev_date") or expected_date).strip()
-        is_haccp_prod = str(d.get("folder_path", "")).startswith("기준서")
-        if is_haccp_prod and expected_code and dc != expected_code:
-            hdr_mismatches.append(f"{fn}: 머리글 코드 '{dc}' ≠ 기준 '{expected_code}'")
+        fp_d = str(d.get("folder_path") or "").strip()
+        per_doc_exp_code = _infer_doc_product_code_from_path(fp_d, fn, expected_code)
+        if fp_d.startswith("기준서") and per_doc_exp_code and "HACCP" in per_doc_exp_code and dc != per_doc_exp_code:
+            hdr_mismatches.append(f"{fn}: 머리글 코드 '{dc}' ≠ 해당 품목 표준 '{per_doc_exp_code}'")
+        elif d.get("is_fssc") and "HACCP" in dc.upper():
+            hdr_mismatches.append(f"{fn}: FSSC 규정에 HACCP 머리글 코드('{dc}')가 잘못 지정됨")
         if expected_date and rd != expected_date:
             hdr_mismatches.append(f"{fn}: 머리글 개정일자 '{rd}' ≠ 시행일 '{expected_date}'")
+        if not bool((d.get("stamp_opts") or {}).get("enable_stamp", True)):
+            stamp_disabled_docs.append(f"{fn}: 미수정 페이지 상단 개정일자 일괄 통일 스탬프가 꺼져 있음(문서 내 페이지별 개정일자 불일치 위험)")
         rev_rows = d.get("rev_history_rows") or []
         if not rev_rows or not any(expected_author in " ".join(str(c) for c in r) for r in rev_rows):
             hdr_mismatches.append(f"{fn}: 개정이력표 내 작성자('{expected_author}') 누락")
 
+    all_hdr_issues = hdr_mismatches + stamp_disabled_docs
     checks.append({
         "check_id": "CHK_HEADER_REV",
-        "title": "전 문서 머리글 코드 · 제/개정일자 · 개정이력표 통일성",
-        "status": "FAIL" if hdr_mismatches else "PASS",
-        "detail": " / ".join(hdr_mismatches) if hdr_mismatches else f"전체 대상 문서 머리글({expected_code or '표준코드'})·개정일자({expected_date}) 및 개정이력(작성: {expected_author}) 일치 확인",
-        "auto_fixable": bool(hdr_mismatches),
+        "title": "문서별 표준 머리글(HACCP 4분할 / FSSC 3분할) 및 첫 장~끝 장 전 페이지 개정일자 일괄 통일성",
+        "status": "FAIL" if all_hdr_issues else "PASS",
+        "detail": " / ".join(all_hdr_issues) if all_hdr_issues else f"선택된 전체 문서({len(active_docs)}건) 고유 표준코드 · 개정이력(작성: {expected_author}) 및 미수정 페이지 포함 전 페이지 개정일자({expected_date}) 100% 일괄 통일 확인",
+        "auto_fixable": bool(all_hdr_issues),
     })
 
     # 검증 2: [Gate 4 양성 검증] 본문·표 실제 유효 변경 셀 존재 여부 ('패치 0건' 빈 개정본 발행 원천 차단 = FAIL 잠금!)
@@ -9613,7 +10370,7 @@ def run_deterministic_and_ai_quality_gate(
             ],
             ensure_ascii=False,
         )[:16000]
-        ai_p = f"""당신은 식약처 HACCP 및 FSSC 22000 선임심사원입니다.
+        ai_p = f"""당신은 식약처 HACCP 및 FSSC 22000 선임심사원이자 사내 부서 간 업무 분장 분쟁을 사전 차단하는 법규 검증관입니다.
 연세유업 아산공장의 다음 기준서 개정 초안을 최종 배포하기 전 검증하여 반드시 JSON으로만 응답하십시오.
 [아산공장 실제 공정·한계기준 팩트 요약]:
 {json.dumps({k: KNOWLEDGE_BASE[k] for k in list(KNOWLEDGE_BASE.keys())[:15]}, ensure_ascii=False)[:4000]}
@@ -9624,12 +10381,12 @@ def run_deterministic_and_ai_quality_gate(
 {draft_digest}
 
 판정 기준:
-- "FAIL": 문서 간 검사주기/한계기준이 서로 충돌하거나, 아산공장 실제 기준과 다른 허위 설비·수치가 적혔거나, 표 열 밀림/심각한 오기재가 있는 경우
-- "WARN": 경미한 표현 다듬기나 연관 문서 추가 검토 권장 사항이 있는 경우
-- "PASS": 개정 사유가 정확히 반영되고 문서 간 모순이 없는 경우
+- "FAIL": ① 문서 간 검사주기/한계기준/강사자격이 서로 충돌하거나, ② 법령·고시 개정 반영인데 법적 근거(고시·조항), 예외 발동 전제 사유(질병·출장 등 부득이한 사유), 정량 시간·수치 및 AND(동시 충족)/OR 조건을 빼먹고 '유자격자' 등으로만 허술하게 축약하여 외부 심사원 지적이나 타 부서 반론 공격을 받을 허점이 있거나, ③ 표 열 밀림/허위 설비 오기재가 있는 경우
+- "WARN": 본문 법적 요건은 명확히 반영되었으나 연관 이력표(예: 팀의 구성 내 팀원이력 교육 이수현황 빈칸 '-' 등) 현장 수료 내역 추가 기재 확인이 권장되는 경우
+- "PASS": 법적 근거·전제조건·정량 AND/OR 기준이 빠져나갈 틈 없이 상세히 명시되고 문서 간 모순이 없는 경우
 
 응답 JSON 형식:
-{{"verdict": "PASS 또는 WARN 또는 FAIL", "comment": "핵심 심사 총평 2~3문장"}}"""
+{{"verdict": "PASS 또는 WARN 또는 FAIL", "comment": "외부 심사원 방어력 및 사내 타 부서 명확성 관점 핵심 심사 총평 2~3문장"}}"""
         raw_ai = gemini_generate_json_or_text([{"text": ai_p}], json_mode=True, temperature=0.05, timeout_sec=30)
         m_aj = re.search(r"\{.*\}", (raw_ai or "").strip(), re.DOTALL)
         if m_aj:
@@ -9839,11 +10596,13 @@ def api_revision_list_scope_docs(scope: str = "선행요건", _user: Dict[str, A
     for f in latest_stds:
         rc = f.get("root_cat", "")
         fp = str(f.get("folder_path", ""))
-        if norm_sc == "선행요건" and rc == "선행요건":
+        if norm_sc == "전사_3대체계_통합":
+            filtered.append(f)
+        elif norm_sc == "선행요건" and rc == "선행요건":
             filtered.append(f)
         elif norm_sc == "FSSC22000" and rc == "FSSC22000":
             filtered.append(f)
-        elif rc == "기준서" and f"> {norm_sc}" in fp:
+        elif rc == "기준서" and (f"> {norm_sc}" in fp or (norm_sc == "집유장" and "집유장" in f.get("name", ""))):
             filtered.append(f)
 
     filtered.sort(key=lambda x: (extract_leading_num(x["name"]), x["name"]))
@@ -9957,7 +10716,6 @@ def api_revision_manual_init(body: RevManualInitPayload, _user: Dict[str, Any] =
     }
 
 
-@app.post("/api/revision/load-orig-page")
 def _build_section_from_orig_pdf_page(
     orig_reader,
     orig_pages_txt: List[str],
@@ -10061,9 +10819,31 @@ def _build_section_from_orig_pdf_page(
         })
         return sec_obj
 
-    # 벡터 격자선이 없는 서술형/특수 페이지인 경우에만 단일 페이지 PDF 멀티모달 + 원문 그대로 Pass 1 AI 추출 (개정 사유 비공개!)
-    sec_obj["body_text"] = raw_p_txt
-    sec_obj["orig_body_text"] = raw_p_txt
+    # 벡터 표 격자선이 없는 서술형 조항 페이지(예: 팀의 구성 3.3·4.1항, 위생관리기준서, FSSC 교육훈련규정 p.3~6):
+    # 먼저 PDF 좌표 기반 서술형 구조 복원기로 상단 머리글·하단 꼬리말을 제거하고 원본 줄바꿈·조항 들여쓰기를 100% 복원!
+    is_fssc_m = bool(orig_meta.get("is_fssc"))
+    struct_title, struct_body = ("", "")
+    if orig_reader is not None and 1 <= page_no <= len(orig_reader.pages):
+        struct_title, struct_body = extract_structured_narrative_from_orig_page(orig_reader.pages[page_no - 1], is_fssc=is_fssc_m)
+
+    clean_narrative = struct_body if struct_body else raw_p_txt
+    if is_fssc_m:
+        sec_obj["section_title"] = struct_title or ""
+        sec_obj["orig_section_title"] = sec_obj["section_title"]
+    elif struct_title:
+        sec_obj["section_title"] = struct_title
+        sec_obj["orig_section_title"] = struct_title
+
+    sec_obj["body_text"] = clean_narrative
+    sec_obj["orig_body_text"] = clean_narrative
+    if struct_body and "\n" in struct_body:
+        sec_obj["pass_audit_log"] = {
+            "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
+            "orig_row_count": len(struct_body.splitlines()),
+            "col_count": 1,
+        }
+        return sec_obj
+
     if parse_table_with_ai_fallback and raw_p_txt.strip():
         try:
             parts_p1: List[Dict[str, Any]] = []
@@ -10110,6 +10890,7 @@ def _build_section_from_orig_pdf_page(
     return sec_obj
 
 
+@app.post("/api/revision/load-orig-page")
 def api_revision_load_orig_page(body: RevLoadOrigPagePayload, _user: Dict[str, Any] = Depends(require_user)):
     """원본 PDF의 특정 페이지(p.X)를 파이썬 벡터 2D 파서 최우선으로 읽어와 100% 무결성 베이스라인(셀 좌표·원본 세로폭 포함)으로 반환"""
     all_files, _, _ = load_entire_drive_workspace(force=False)
@@ -10189,10 +10970,16 @@ def api_revision_parse_cert(body: RevParseCertPayload, _user: Dict[str, Any] = D
 @app.post("/api/revision/generate-plan")
 def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, Any] = Depends(require_user)):
     """
-    핀포인트 기준서 개정 설계 엔진 v2:
-    - 품목명 자동 정규화(환자용식품 -> 환자식 등) 및 참조 품목 오매칭(가공두유 오염) 원천 차단
-    - 2. 제품설명서 포함 대상 폴더 전 문서·전 페이지(1~끝페이지) 스캔으로 수정 대상 페이지 원문을 AI에 통째로 제공
-    - 본문 변경 없는 과잉 연쇄 문서(팀의구성, 법규관리규정 등) 생성 금지 & 기존 한계기준 수치 임의 창작 금지
+    [3대 문서 체계 독립 전수 대조 & 대내외 방어형 기준서 개정 설계 엔진 v3]
+    1. 조기 종료 없는 3단계 독립 전수 스캔:
+       - 1순위(메인): 품목별 HACCP 관리기준서 (8개 품목 전체 — 분리형 7품목 + 단일 합본 집유장 포함)
+       - 2순위: 공통 선행요건 관리기준서 (1~13번 전체)
+       - 3순위: FSSC 22000 전사 규정 · QC공정도 전체
+       ➔ 1순위에서 개정 문서가 발견되어도 2·3순위를 절대 패스하지 않고 끝까지 대조하며, STEP 2 상단에 3대 체계별 판정 성적표를 고정 제시!
+    2. 대내외 공격 방어형 법령 5대 요건 분해(law_5_factors) 강제:
+       - '유자격자' 같은 모호한 1줄 축약어를 금지하고 법적 근거(고시번호·조항), 원칙 주체 및 예외 전제 사유(질병·출장 등 부득이한 사유),
+         정량 시간 및 AND(동시 충족)/OR 논리 조건(예: 팀장 신규교육 16시간 + 당해 정기교육 각 4시간/통합 6시간 모두 이수), 갈음 범위, 현장 증빙을 본문에 상세 반영!
+    3. 병렬(ThreadPoolExecutor) Pass 2 패치로 다품목 동시 개정도 고속 처리 및 FSSC 3분할 / HACCP 4분할 고유 양식 완벽 분리 보존
     """
     if not body.reason_text.strip():
         raise HTTPException(status_code=400, detail="개정 사유 또는 추가된 공정·인증 내용을 입력해 주세요.")
@@ -10213,53 +11000,61 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
         for f in latest_stds
         if f.get("root_cat") == "기준서" and ">" in f.get("folder_path", "")
     })
+    if any(f.get("root_cat") == "기준서" and "집유장" in f.get("name", "") for f in latest_stds) and "집유장" not in avail_prods:
+        avail_prods.append("집유장")
 
-    # 사유 텍스트에 명시된 품목과 드롭다운 선택 품목이 어긋난 경우(예: 환자용식품 고시인데 두유 선택 상태) 자동 보정
     scope = normalize_revision_scope_name(body.target_scope, avail_prods)
     reason_c = _clean_match_str(body.reason_text)
-    if ("환자용식품" in reason_c or "특수의료용도" in reason_c or "영양조제식품" in reason_c) and "두유" not in reason_c:
+    if ("환자용식품" in reason_c or "특수의료용도" in reason_c or "영양조제식품" in reason_c) and "두유" not in reason_c and scope not in ("환자식", "전사_3대체계_통합"):
         scope = normalize_revision_scope_name("환자식", avail_prods)
 
-    donor = normalize_revision_scope_name(body.donor_scope, avail_prods) if body.donor_scope.strip() else ""
-    if donor == scope:
-        donor = ""
-    default_code = PRODUCT_DOC_CODE_MAP.get(scope, f"YS-HACCP({scope[:4]})")
+    is_reg_rev = ("법령" in body.revision_type or "고시" in body.revision_type) or bool(re.search(r"고시\s*제?\s*20\d{2}", body.reason_text))
+    scan_all_haccp_products = (scope == "전사_3대체계_통합") or (is_reg_rev and scope in ("선행요건", "FSSC22000"))
 
-    target_candidates: List[Dict[str, Any]] = []
+    donor = normalize_revision_scope_name(body.donor_scope, avail_prods) if body.donor_scope.strip() else ""
+    if donor in (scope, "전사_3대체계_통합"):
+        donor = ""
+    default_code = PRODUCT_DOC_CODE_MAP.get(scope, "YS-HACCP(우)" if scope == "전사_3대체계_통합" else f"YS-HACCP({scope[:4]})")
+
+    tier1_haccp_docs: List[Dict[str, Any]] = []
+    tier2_prp_docs: List[Dict[str, Any]] = []
+    tier3_fssc_docs: List[Dict[str, Any]] = []
     donor_excerpts: List[str] = []
-    prp_fssc_candidates: List[Dict[str, Any]] = []
 
     for f in latest_stds:
         fp = str(f.get("folder_path", ""))
         rc = str(f.get("root_cat", ""))
         nm = str(f.get("name", ""))
-        if scope == "선행요건" and rc == "선행요건":
-            target_candidates.append(f)
-        elif scope == "FSSC22000" and rc == "FSSC22000":
-            target_candidates.append(f)
-        elif rc == "기준서" and f"> {scope}" in fp:
-            target_candidates.append(f)
-        elif rc in ("선행요건", "FSSC22000"):
-            prp_fssc_candidates.append(f)
+        if rc == "기준서":
+            if scan_all_haccp_products:
+                tier1_haccp_docs.append(f)
+            elif f"> {scope}" in fp or (scope == "집유장" and "집유장" in nm):
+                tier1_haccp_docs.append(f)
+        elif rc == "선행요건":
+            tier2_prp_docs.append(f)
+        elif rc == "FSSC22000":
+            tier3_fssc_docs.append(f)
 
         if donor and rc == "기준서" and f"> {donor}" in fp:
             d_pages = _ensure_pages_for_doc(f, idx_store)
             if d_pages:
-                donor_excerpts.append(f"[참조 품목({donor}) — {nm}]\n" + " ".join(d_pages[:12])[:2600])
+                donor_excerpts.append(f"[참조 품목({donor}) — {nm}]\n" + " ".join(d_pages[:12])[:2400])
 
-    # 사유에서 핵심 검색 토큰 추출 -> 각 대상 문서의 1~끝페이지 전체에서 실제 관련 본문 페이지를 정밀 추출
+    if not tier1_haccp_docs and scope in ("선행요건", "FSSC22000"):
+        tier1_haccp_docs = [f for f in latest_stds if f.get("root_cat") == "기준서"]
+
     reason_tokens = [
         t for t in _extract_korean_stems([w.strip("()[].,") for w in re.split(r"[\s,/()·\-]+", body.reason_text) if len(w.strip("()[].,")) >= 2])
-        if t not in ("개정", "기준", "기준서", "반영", "최신화", "식약처", "고시", "일부개정고시", "따른", "관한")
-    ][:14]
-    extra_domain_kws = ["규격", "성분", "한계기준", "모니터링", "검증", "주기", "교육", "팀장", "보관기간", "공정"]
+        if t not in ("개정", "기준", "기준서", "반영", "최신화", "식약처", "고시", "일부개정고시", "따른", "관한", "사내", "추가")
+    ][:16]
+    extra_domain_kws = ["규격", "성분", "한계기준", "모니터링", "검증", "주기", "교육", "강사", "팀장", "보관기간", "공정", "보수교육"]
 
     orig_meta_by_id: Dict[str, Dict[str, Any]] = {}
-    target_context_blocks: List[str] = []
 
-    for tf in sorted(target_candidates, key=lambda x: extract_leading_num(x["name"]))[:12]:
+    def _score_and_dump_doc(tf: Dict[str, Any], max_pages_each: int = 3, max_chars_page: int = 3200) -> Tuple[int, str]:
         pages = _ensure_pages_for_doc(tf, idx_store)
-        om = extract_metadata_from_orig_pages(pages, tf["name"], default_code)
+        doc_def_cd = _infer_doc_product_code_from_path(tf.get("folder_path", ""), tf["name"], default_code)
+        om = extract_metadata_from_orig_pages(pages, tf["name"], doc_def_cd)
         orig_meta_by_id[tf["id"]] = {**om, "pages": pages}
         p_cnt = len(pages)
         folder_id = (tf.get("parents") or [""])[0]
@@ -10274,45 +11069,73 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             if sc > 0:
                 scored_p.append((sc, p_i + 1, pt))
         scored_p.sort(key=lambda x: (-x[0], x[1]))
-        chosen_pages = sorted(scored_p[:5], key=lambda x: x[1])
-        if not chosen_pages and pages:
-            for p_i, pt in enumerate(pages[:6]):
+        top_sc = scored_p[0][0] if scored_p else 0
+        fn_c = _clean_match_str(tf["name"])
+        top_sc += sum(15 for tk in reason_tokens if _clean_match_str(tk) in fn_c)
+
+        chosen_pages = sorted(scored_p[:max_pages_each], key=lambda x: x[1])
+        if not chosen_pages and pages and not scan_all_haccp_products:
+            for p_i, pt in enumerate(pages[:5]):
                 if pt and not _is_divider_or_toc_or_rev_page(pt, p_i, p_cnt):
                     chosen_pages.append((1, p_i + 1, pt))
-                if len(chosen_pages) >= 3:
+                if len(chosen_pages) >= 2:
                     break
 
-        p_dump = "\n".join([f"  [원본 p.{pno} 전체 원문 (글자수:{len(pt)}자) | 좌측머리글: {om['per_page_section'].get(pno, om['default_doc_section'])}]\n  {pt[:6500]}" for _, pno, pt in chosen_pages])
-        target_context_blocks.append(
+        if not chosen_pages:
+            hdr_line = (
+                f"- 후보문서 파일ID: {tf['id']} | 폴더ID: {folder_id} | 경로: {tf['folder_path']} | 총페이지: {p_cnt}p | "
+                f"코드: {om['doc_code']} | 파일명: {tf['name']} (직접 키워드 검출 본문 페이지 없음)"
+            )
+            return (top_sc, hdr_line)
+
+        p_dump = "\n".join([
+            f"  [원본 p.{pno} 본문 (글자수:{len(pt)}자) | 좌측머리글: {om['per_page_section'].get(pno, om['default_doc_section'])}]\n  {pt[:max_chars_page]}"
+            for _, pno, pt in chosen_pages
+        ])
+        block = (
             f"=== 후보문서 파일ID: {tf['id']} | 폴더ID: {folder_id} | 경로: {tf['folder_path']} | 총페이지: {p_cnt}p | "
             f"제정일: {om['est_date']} | 법인명: {om['corp_name']} | 코드: {om['doc_code']} | 파일명: {tf['name']} ===\n{p_dump}"
         )
+        return (top_sc, block)
 
-    # 공통 선행요건 중 사유와 직접 매칭되는 문서만 후보에 추가 (억지 연쇄 개정 방지)
-    related_context_blocks: List[str] = []
-    for rf in prp_fssc_candidates:
-        rf_c = _clean_match_str(rf["name"])
-        if any(_clean_match_str(tk) in rf_c for tk in reason_tokens if len(tk) >= 2):
-            r_pages = _ensure_pages_for_doc(rf, idx_store)
-            om_r = extract_metadata_from_orig_pages(r_pages, rf["name"], default_code)
-            orig_meta_by_id[rf["id"]] = {**om_r, "pages": r_pages}
-            folder_id = (rf.get("parents") or [""])[0]
-            best_rp = []
-            for p_i, pt in enumerate(r_pages):
-                if pt and not _is_divider_or_toc_or_rev_page(pt, p_i, len(r_pages)):
-                    if any(_clean_match_str(tk) in _clean_match_str(pt) for tk in reason_tokens):
-                        best_rp.append(f"  [원본 p.{p_i+1} 원문] {pt[:1200]}")
-                if len(best_rp) >= 3:
-                    break
-            related_context_blocks.append(
-                f"- 연관 선행요건/규정 파일ID: {rf['id']} | 폴더ID: {folder_id} | 경로: {rf['folder_path']} | 총페이지: {len(r_pages)}p | 파일명: {rf['name']}\n"
-                + ("\n".join(best_rp) if best_rp else "")
-            )
+    tier1_blocks: List[str] = []
+    tier1_sorted = sorted(tier1_haccp_docs, key=lambda x: (0 if "우유" in x.get("folder_path", "") else (1 if "집유장" in x.get("name", "") else 2), extract_leading_num(x["name"]), x["name"]))
+    for idx_t1, tf in enumerate(tier1_sorted):
+        is_rep = (not scan_all_haccp_products) or ("우유" in tf.get("folder_path", "") and "멸균" not in tf.get("folder_path", "")) or ("집유장" in tf.get("name", ""))
+        sc_v, blk_s = _score_and_dump_doc(tf, max_pages_each=(3 if is_rep else 2), max_chars_page=(2600 if is_rep else 750))
+        if is_rep or sc_v >= 18:
+            tier1_blocks.append(blk_s)
+        else:
+            om_s = orig_meta_by_id.get(tf["id"]) or {}
+            tier1_blocks.append(f"- [1순위 품목문서] 파일ID: {tf['id']} | 경로: {tf['folder_path']} | 총페이지: {om_s.get('total_pages', 0)}p | 코드: {om_s.get('doc_code', '')} | 파일명: {tf['name']}")
+
+    tier2_blocks: List[str] = []
+    for rf in sorted(tier2_prp_docs, key=lambda x: extract_leading_num(x["name"])):
+        sc_v, blk_s = _score_and_dump_doc(rf, max_pages_each=2, max_chars_page=1500)
+        if sc_v >= 18 or scope == "선행요건":
+            tier2_blocks.append(blk_s)
+        else:
+            om_s = orig_meta_by_id.get(rf["id"]) or {}
+            tier2_blocks.append(f"- [2순위 선행요건] 파일ID: {rf['id']} | 경로: {rf['folder_path']} | 총페이지: {om_s.get('total_pages', 0)}p | 파일명: {rf['name']} (해당 키워드 본문 조항 없음)")
+
+    tier3_blocks: List[str] = []
+    tier3_scored: List[Tuple[int, str]] = []
+    for ff in tier3_fssc_docs:
+        fn_c = _clean_match_str(ff["name"])
+        quick_sc = sum(16 for tk in reason_tokens if _clean_match_str(tk) in fn_c)
+        if quick_sc > 0 or scope == "FSSC22000" or len(tier3_scored) < 18:
+            sc_v, blk_s = _score_and_dump_doc(ff, max_pages_each=3, max_chars_page=1800)
+            tier3_scored.append((sc_v, blk_s))
+        else:
+            tier3_scored.append((0, f"- [3순위 FSSC규정] 파일ID: {ff['id']} | 경로: {ff['folder_path']} | 파일명: {ff['name']}"))
+    tier3_scored.sort(key=lambda x: x[0], reverse=True)
+    for sc_v, blk_s in tier3_scored[:18]:
+        tier3_blocks.append(blk_s)
 
     fallback_folder_id = ""
-    fallback_folder_path = f"기준서 > {scope}"
+    fallback_folder_path = f"기준서 > {scope}" if scope not in ("전사_3대체계_통합", "선행요건", "FSSC22000") else "기준서 > 우유"
     for sf in subfolders_map.get("기준서", []):
-        if sf.get("name") == scope:
+        if sf.get("name") == (scope if scope not in ("전사_3대체계_통합", "선행요건", "FSSC22000") else "우유"):
             fallback_folder_id = sf["id"]
             fallback_folder_path = sf["path"]
             break
@@ -10323,19 +11146,17 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
         k: v for k, v in KNOWLEDGE_BASE.items()
         if k == "공장현재인증현황" or any(w in k for w in (scope, "두유" if "두유" in scope else scope, "환자" if scope == "환자식" else scope, "수질", "회수", "검교정"))
     }
-
     donor_block_str = ("[참조 품목(" + donor + ") 원문]\n" + "\n".join(donor_excerpts[:3])) if donor_excerpts else ""
-    related_block_str = ("[사유 직접 연관 공통 선행요건/규정]\n" + "\n".join(related_context_blocks[:6])) if related_context_blocks else ""
 
-    router_prompt = f"""당신은 연세유업 아산공장 식품안전팀(담당자: {body.author})의 정밀 기준서 개정 타겟 라우터(Pass 0)입니다.
-아래 개정 사유에 대해 **실제 본문 표·수치·공정이 바뀌어야 하는 문서와 정확한 원본 페이지 번호(`target_orig_page`)만 특정**하십시오.
-(※ 주의: 기존 원본 페이지의 전체 표 데이터를 여기서 다시 타이핑하지 마십시오! 페이지 번호만 특정하면 이어서 파이썬 벡터 파서[Pass 1]가 원본 표를 100% 무손실 추출한 뒤 셀 단위 패치[Pass 2~3]를 수행합니다.)
+    router_prompt = f"""당신은 연세유업 아산공장 식품안전팀(담당자: {body.author})의 **3대 문서 체계 독립 전수 대조 & 대내외 공격 방어형 기준서 개정 타겟 라우터(Pass 0)**입니다.
+아래 개정 사유에 대해 **1순위(품목별 HACCP 기준서) ➔ 2순위(공통 선행요건 1~13번) ➔ 3순위(FSSC 22000 규정·QC공정도)** 3개 체계를 단 하나도 건너뛰지 말고 모두 대조하여:
+① 3대 체계별 판정 성적표(`tier_assessments`), ② 무축약 법령·기준 5대 방어 요건(`law_5_factors`), ③ 실제 수정할 문서 및 정확한 원본 본문 페이지 번호(`target_orig_page`)를 도출하십시오.
 
 [개정 요청 정보]
-- 적용 대상 품목/체계: {scope} (표준 머리글 코드: {default_code})
-- 설비 참조 품목: {donor or '참조 없음 (타 품목 기준 혼합 절대 금지)'}
+- 선택 검토 범위: {scope} ({'전사 8개 품목 HACCP + 선행요건 13종 + FSSC 규정 전체 독립 대조' if scan_all_haccp_products else f'{scope} 중심 + 선행요건·FSSC 동시 연쇄 대조'})
+- 설비 참조 품목: {donor or '참조 없음 (타 품목 공정·한계기준 혼합 절대 금지)'}
 - 개정 구분: {body.revision_type}
-- 개정 시행일자: {body.effective_date}
+- 개정 시행일자: {body.effective_date} (선택된 개정 문서의 첫 페이지부터 마지막 페이지까지 전 페이지 머리글 개정일자 일괄 통일)
 - 작성자 / 검토자 / 승인자: {body.dept} {body.author} / {body.reviewer} / {body.approver}
 - 개정 사유 원문: {body.reason_text}
 
@@ -10345,33 +11166,58 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
 [아산공장 실제 전자결재 일보 공식 명칭 목록]
 {", ".join(GW_DOC_LIST[:45])}
 
-[대상 품목({scope}) 현행 문서 및 관련 원본 페이지 원문]
-{chr(10).join(target_context_blocks) if target_context_blocks else "(현행 폴더 문서 없음)"}
+================ [1순위 (메인): 품목별 HACCP 관리기준서 후보 및 본문] ================
+{chr(10).join(tier1_blocks[:42]) if tier1_blocks else "(1순위 문서 없음)"}
+
+================ [2순위: 공통 선행요건 관리기준서 (1~13번) 후보 및 본문] ================
+{chr(10).join(tier2_blocks[:16]) if tier2_blocks else "(2순위 문서 없음)"}
+
+================ [3순위: FSSC 22000 전사 규정 · QC공정도 후보 및 본문] ================
+{chr(10).join(tier3_blocks[:18]) if tier3_blocks else "(3순위 문서 없음)"}
 
 {donor_block_str}
 
-{related_block_str}
-
-[타겟 라우팅 절대 규칙]
-1. **[최우선 - 사내 미보유 세부유형·설비 거부 규칙 (`NO_MATCHING_SCOPE`)]**:
-   - 만약 개정 사유가 법령·고시 개정 대조인데, 고시가 겨냥하는 **세부 식품유형이나 특정 설비/원료**(예: 사내 본문에 없는 특정 질환자 전용 영양조제식품, 미생산 치즈/버터/액란 등)가 위 `[대상 품목 현행 문서 원문]`의 생산·인증 품목 범위에 존재하지 않는다면, **절대 억지로 문서를 선택하지 말고** `"plan_status": "NO_MATCHING_SCOPE"`, `"abort_reason": "사내 현행 생산·인증 범위에 해당 세부유형/공정이 존재하지 않아 개정 대상이 아닙니다."`, `"doc_plans": []` 로 응답하십시오! (단, 사용자가 사내 신규 인증 취득·신제품/신규공정 추가 도입을 명시한 경우는 제외)
-2. **[기반영 기준 거부 규칙 (`ALREADY_COMPLIANT`)]**: 위 원문 수치가 이미 개정 기준을 충족하고 있어 바꿀 숫자가 없다면 `"plan_status": "ALREADY_COMPLIANT"`, `"abort_reason": "사내 현행 기준서 수치가 이미 해당 기준을 충족하고 있습니다."`, `"doc_plans": []` 로 응답하십시오.
-3. **과잉 연쇄 개정 절대 금지**: 본문이 바뀌지 않는 `1. 팀의구성.pdf`나 무관한 문서를 절대 포함하지 마십시오. 실제 조항·규격·공정이 바뀌는 문서(1~3건)만 선택하십시오.
-4. **정확한 `target_orig_page` 지정**: 위 `[원본 p.X 전체 원문]`에서 수정할 항목이 실제로 수록된 원본 페이지 번호(`X`, 표지 `p.1` 제외)를 정확히 숫자로 지정하십시오.
-5. **6열 제조공정도(`has_flowchart`)**: 제조공정 박스/흐름이 실제로 추가·변경될 때만 `has_flowchart: true`로 두고, 규격·수치·문구 개정일 때는 반드시 `false`로 두십시오.
+[타겟 라우팅 및 대내외 방어 문안 설계 절대 규칙]
+1. **조기 종료 없는 3대 체계(`1순위 ➔ 2순위 ➔ 3순위`) 전수 판정 의무**:
+   - 1순위(품목별 HACCP 기준서)를 보지도 않고 대번에 3순위 FSSC 규정(`YS-지원-P-200` 등)만 뽑거나, 반대로 1순위에서 개정 문서를 찾았다고 2순위·3순위 검토를 패스하는 행위를 절대 금지합니다!
+   - `tier_assessments` 배열에 1순위(`tier_rank: 1`), 2순위(`tier_rank: 2`), 3순위(`tier_rank: 3`) 3개 항목을 모두 작성하고, 각 체계별로 실제 대조한 문서명·페이지·조항을 근거로 `"ACTION_NEEDED"`(필수 개정), `"OPTIONAL_SUPPLEMENT"`(법령 포괄 위임으로 상충은 없으나 선택적 단서 보완 가능), `"ALREADY_APPLIED"`(정량 조건까지 이미 충족), `"NOT_APPLICABLE"`(해당 조항·문서 없음)을 명시하십시오.
+   - 하단 `follow_up_notes`에 *"추후 품목별 관리기준서도 업데이트 필요"* 같은 떠넘기기 문구를 절대 넣지 말고, 품목별 기준서가 개정 대상이면 지금 `doc_plans`에 직접 포함하십시오! (전 품목 공통 기준일 경우 분리형 품목들의 해당 문서와 단일 합본 `집유장 haccp 기준서`까지 함께 포함하되, 대표 품목 외 동일 구조 품목들은 `propagate_all_haccp_products: true` 플래그를 켜면 파이썬 엔진이 나머지 전 품목 동일 문서까지 자동 확장 패치합니다.)
+2. **사내 미보유 세부유형·설비 거부 규칙 (`NO_MATCHING_SCOPE`)**:
+   - 법령·고시 개정 대조인데 고시가 겨냥하는 세부 식품유형·설비가 아산공장 생산·인증 범위에 존재하지 않으면 억지로 문서를 고르지 말고 `"plan_status": "NO_MATCHING_SCOPE"`, `"doc_plans": []` 로 응답하십시오.
+3. **외부 심사원 공격 & 타 부서 반론 차단용 [5대 요건 무축약 상세 기준] 작성 강제**:
+   - `"유자격 팀원"`, `"관련 교육 이수자"`처럼 짧게 축약하면 심사에서 공격받습니다.
+   - 반드시 ① 법적 근거(고시번호·조·항), ② 원칙 주체 및 예외 발동 전제 사유(예: 질병·출장 등 부득이한 사유로 직접 실시가 어려운 경우), ③ 정량 시간·수치 및 `AND(동시 충족)` / `OR` 조건(예: ① HACCP 팀장 신규교육훈련[16시간]과 ② 당해연도 법정 정기교육훈련[식품·축산물 각 4시간 또는 통합 정기교육 6시간]을 **모두 이수**한 HACCP 팀원), ④ 갈음 특례(팀장 교체 신규교육 16시간 이수 시 당해 정기교육 갈음), ⑤ 필요 증빙을 `law_5_factors`와 각 페이지의 `change_reason` / `new_text`에 빠짐없이 풀어서 기재하십시오.
+4. **정확한 본문 `target_orig_page` 지정 (표지 `p.1`·개정이력 `p.2` 오매칭 절대 금지)**:
+   - 위 `[원본 p.X 본문]`에 제공된 실제 본문 조항 페이지 번호를 정확히 지정하십시오. (예: `YS-지원-P-200`의 법정 자격 보수교육 조항은 p.3 책임과 권한이 아니라 **`p.4` 일반사항 `5.4항`**임 / `HACCP PLAN` 내 교육 강사 표는 **`12. HACCP 교육 — 2.2 교육방법`** 표가 수록된 실제 페이지임).
+   - 3순위 FSSC 규정이 `"OPTIONAL_SUPPLEMENT"`(선택 보완)인 경우에도 `doc_plans`에 정확한 페이지(`p.4` 등)로 포함하되 `"include": false, "optional_supplement": true` 로 설정하여 담당자가 STEP 2에서 체크박스 하나로 동시 개정 여부를 선택할 수 있게 하십시오.
 
 반드시 아래 JSON 스키마로만 응답하십시오:
 {{
   "plan_status": "REVISION_NEEDED 또는 NO_MATCHING_SCOPE 또는 ALREADY_COMPLIANT",
-  "abort_reason": "NO_MATCHING_SCOPE 또는 ALREADY_COMPLIANT 일 때 구체적 사유 (개정 필요 시 빈 문자열)",
-  "impact_summary": "이번 개정의 핵심 변경 대상 및 반영 방향 요약 (1~2문장)",
-  "what_changes_detail": [
-    "변경 항목 1: [대상 문서명 p.X - 표/조항명] 기존 '...' 기준을 '...' 으로 개정"
+  "abort_reason": "개정 불필요 시 구체적 사유 (개정 필요 시 빈 문자열)",
+  "propagate_all_haccp_products": { 'true' if scan_all_haccp_products else 'false' },
+  "law_5_factors": {{
+    "legal_basis": "법령·고시 정식 명칭, 고시번호 및 조·항 번호",
+    "principle_and_exception": "원칙 수행 주체 및 위임·예외 발동 전제 조건",
+    "quant_and_logic": "정량 시간·수치 및 AND(동시 충족) / OR(선택 충족) 자격 요건",
+    "exemption_scope": "갈음·면제 특례 및 식품·축산물 적용 범위",
+    "required_evidence": "현장 구비 증빙 및 동일 기준서 내 연관 표(팀원이력 등) 확인 사항"
+  }},
+  "tier_assessments": [
+    {{"tier_rank": 1, "tier_name": "1순위 (메인) · 품목별 HACCP 기준서", "status_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "8개 품목 HACCP 기준서 본문 대조 판정 및 구체적 조항 근거"}},
+    {{"tier_rank": 2, "tier_name": "2순위 · 선행요건 관리기준서 (1~13번)", "status_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "선행요건 13종 본문 대조 판정 및 근거"}},
+    {{"tier_rank": 3, "tier_name": "3순위 · FSSC 22000 전사 규정 · QC공정도", "status_code": "ACTION_NEEDED 또는 OPTIONAL_SUPPLEMENT 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "FSSC 규정·QC공정도 본문 대조 판정 및 구체적 조항(예: YS-지원-P-200 p.4 5.4항 포괄위임 등) 근거"}}
   ],
-  "follow_up_notes": [],
+  "impact_summary": "3대 문서 체계 대조 결과 및 이번 개정 핵심 반영 방향 요약 (1~2문장)",
+  "what_changes_detail": [
+    "[1순위 · 품목별 HACCP 기준서] 대상 문서명 p.X (조항명): 기존 '...' ➔ 개정 '...' (법적 근거 및 정량 AND 조건 명시)"
+  ],
+  "follow_up_notes": ["현장 증빙(예: 팀원이력 표 내 수료 내역 기재 확인 등) 실무 팁 (타 기준서로 개정을 떠넘기는 문구 절대 금지)"],
   "doc_plans": [
     {{
       "plan_id": "DOC-1",
+      "tier_rank": 1,
+      "optional_supplement": false,
       "include": true,
       "track": "DIRECT",
       "output_format": "pdf",
@@ -10379,24 +11225,25 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
       "orig_file_name": "기존 실제 파일명",
       "folder_id": "실제 폴더ID",
       "folder_path": "실제 폴더 경로",
-      "doc_code": "{default_code}",
-      "doc_section": "원본 해당 문서 머리글 좌측 표기명",
+      "doc_code": "원본 문서 고유 코드",
+      "doc_section": "원본 해당 문서 머리글 표기명",
       "rev_date": "{body.effective_date}",
       "next_rev": "개정",
-      "change_highlight": "이 문서의 몇 페이지 어떤 항목이 어떻게 바뀌는지 구체적 1줄 요약",
+      "change_highlight": "이 문서의 몇 페이지 어떤 조항에 어떤 법적 근거·정량 요건이 반영되는지 구체적 요약",
       "old_excerpt": "[원본 p.X] 변경 전 실제 원문 문구·수치",
-      "new_excerpt": "[개정 p.X] 변경 후 실제 반영 문구·수치",
+      "new_excerpt": "[개정 p.X] 변경 후 실제 반영 상세 문구·수치 (축약 금지)",
       "rev_history_rows": [
-        ["{body.effective_date}", "개정", "p.X 조항명 구체적 개정 사유 및 내용", "{body.author}", "이양규"]
+        ["{body.effective_date}", "개정", "구체적 고시번호·조항 및 핵심 자격/수치 개정 내역", "{body.author}", "이양규"]
       ],
       "has_flowchart": false,
       "flowchart_spec": {{"section_title": "3-1. 제조공정도", "product_caption": "", "target_orig_page": 0, "nodes": [], "edges": [], "ccp_summary_box": []}},
       "target_pages": [
         {{
-          "target_orig_page": 3,
-          "change_reason": "이 페이지에서 수정/추가할 구체적 항목 및 수치 지시",
+          "target_orig_page": 4,
+          "section_clause_anchor": "수정할 조항 번호·키워드 (예: 4.1 또는 2.2 나. HACCP교육 또는 5.4)",
+          "change_reason": "법적 근거·예외 전제·정량 AND/OR 조건을 모두 포함한 무축약 상세 반영 지시문",
           "old_text": "변경 전 해당 항목 원문",
-          "new_text": "변경 후 해당 항목 개정안",
+          "new_text": "외부 심사원 및 타 부서 공격을 방어하는 무축약 개정 목표 문안",
           "appended_section_title": "",
           "appended_body_text": "",
           "appended_table_headers": [],
@@ -10408,25 +11255,15 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
   "advisory_requests": []
 }}"""
 
-    res_txt = gemini_generate_json_or_text([{"text": router_prompt}], json_mode=True, temperature=0.0, timeout_sec=36)
+    res_txt = gemini_generate_json_or_text([{"text": router_prompt}], json_mode=True, temperature=0.0, timeout_sec=44)
     m = re.search(r"\{.*\}", res_txt.strip(), re.DOTALL)
     plan_data = json.loads(m.group(0)) if m else {}
 
     file_by_id = {f["id"]: f for f in all_files}
-    orig_pdf_cache: Dict[str, Tuple[Optional[bytes], Any]] = {}
-
-    def _get_orig_reader_cached(fid_k: str):
-        if not fid_k:
-            return None, None
-        if fid_k not in orig_pdf_cache:
-            ob, _ = download_drive_file_bytes(fid_k)
-            ord_obj = PdfReader(io.BytesIO(ob)) if (PYPDF_INSTALLED and ob and ob[:4] == b"%PDF") else None
-            orig_pdf_cache[fid_k] = (ob, ord_obj)
-        return orig_pdf_cache[fid_k]
+    all_std_candidates = tier1_haccp_docs + tier2_prp_docs + tier3_fssc_docs
 
     allow_new_insert = _is_explicit_new_addition_intent(body.revision_type, body.reason_text)
-    # Gate 1 사전 방어: 법령 개정 모드인데 입력된 사유에 사내 해당 품목 본문 코퍼스와 교집합이 없는 미보유 세부유형만 명시된 경우 즉시 NO_MATCHING_SCOPE 반환
-    if not allow_new_insert:
+    if not allow_new_insert and scope != "전사_3대체계_통합":
         scope_lex_plan = _extract_dynamic_plant_scope_lexicon(latest_stds, idx_store, all_files)
         temp_al_chk = _post_verify_regulatory_alert_deterministically(
             {
@@ -10443,30 +11280,139 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             plan_data["abort_reason"] = temp_al_chk.get("applicability_reason") or "사내 미생산·미인증 세부유형에 관한 고시이므로 기준서 개정 대상이 아닙니다."
             plan_data["doc_plans"] = []
 
-    norm_list: List[Dict[str, Any]] = []
-    for idx, raw_dp in enumerate(plan_data.get("doc_plans") or [], 1):
-        orig_id = str(raw_dp.get("orig_file_id") or "").strip()
-        if orig_id not in file_by_id and raw_dp.get("orig_file_name"):
-            cand_c = _clean_match_str(re.sub(r"\.(?:pdf|xlsx)$", "", str(raw_dp["orig_file_name"]), flags=re.IGNORECASE))
-            hit_f = next((tf for tf in target_candidates if cand_c and (cand_c in _clean_match_str(tf["name"]) or _clean_match_str(re.sub(r"\.(?:pdf|xlsx)$", "", tf["name"], flags=re.IGNORECASE)) in cand_c)), None)
-            if hit_f:
-                orig_id = hit_f["id"]
-                raw_dp["orig_file_id"] = orig_id
+    raw_doc_plans = list(plan_data.get("doc_plans") or [])
 
-        om_info = orig_meta_by_id.get(orig_id) or {}
+    for rdp in raw_doc_plans:
+        oid = str(rdp.get("orig_file_id") or "").strip()
+        if oid not in file_by_id and rdp.get("orig_file_name"):
+            cand_c = _clean_match_str(re.sub(r"\.(?:pdf|xlsx)$", "", str(rdp["orig_file_name"]), flags=re.IGNORECASE))
+            hit_f = next(
+                (tf for tf in all_std_candidates if cand_c and (cand_c in _clean_match_str(tf["name"]) or _clean_match_str(re.sub(r"\.(?:pdf|xlsx)$", "", tf["name"], flags=re.IGNORECASE)) in cand_c)),
+                None,
+            )
+            if hit_f:
+                rdp["orig_file_id"] = hit_f["id"]
+
+    if scan_all_haccp_products and bool(plan_data.get("propagate_all_haccp_products", True)):
+        existing_oids = {str(x.get("orig_file_id") or "") for x in raw_doc_plans}
+        haccp_templates = [
+            x for x in raw_doc_plans
+            if str(x.get("orig_file_id") or "") in file_by_id
+            and file_by_id[str(x["orig_file_id"])].get("root_cat") == "기준서"
+        ]
+        if haccp_templates:
+            need_team_doc = any("팀의구성" in _clean_match_str(file_by_id[str(x["orig_file_id"])]["name"]) or extract_leading_num(file_by_id[str(x["orig_file_id"])]["name"]) == 1 for x in haccp_templates)
+            need_plan_doc = any("plan" in _clean_match_str(file_by_id[str(x["orig_file_id"])]["name"]) or extract_leading_num(file_by_id[str(x["orig_file_id"])]["name"]) == 6 for x in haccp_templates)
+            team_tpl = next((x for x in haccp_templates if "팀의구성" in _clean_match_str(file_by_id[str(x["orig_file_id"])]["name"]) or extract_leading_num(file_by_id[str(x["orig_file_id"])]["name"]) == 1), haccp_templates[0])
+            plan_tpl = next((x for x in haccp_templates if "plan" in _clean_match_str(file_by_id[str(x["orig_file_id"])]["name"]) or extract_leading_num(file_by_id[str(x["orig_file_id"])]["name"]) == 6), haccp_templates[-1])
+
+            def _locate_matching_page_in_sibling(sib_pages: List[str], tpl_doc: Dict[str, Any], tpl_tspec: Dict[str, Any]) -> int:
+                tot_s = len(sib_pages)
+                anc_kw = str(tpl_tspec.get("section_clause_anchor") or "").strip()
+                old_kw = str(tpl_tspec.get("old_text") or "").strip()[:36]
+                probe_terms = [w for w in [anc_kw, old_kw] + reason_tokens[:6] if len(_clean_match_str(w)) >= 2]
+                best_pno, best_sc = 0, 0
+                for p_i, pt in enumerate(sib_pages):
+                    if not pt or _is_divider_or_toc_or_rev_page(pt, p_i, tot_s):
+                        continue
+                    pt_c = _clean_match_str(pt)
+                    sc = 0
+                    if anc_kw and _clean_match_str(anc_kw) in pt_c:
+                        sc += 45
+                    if old_kw and _clean_match_str(old_kw[:16]) in pt_c:
+                        sc += 40
+                    sc += sum(12 for tk in probe_terms if _clean_match_str(tk) in pt_c)
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_pno = p_i + 1
+                return best_pno
+
+            for cand_f in sorted(tier1_haccp_docs, key=lambda x: (x.get("folder_path", ""), extract_leading_num(x["name"]))):
+                if cand_f["id"] in existing_oids:
+                    continue
+                nm_c = _clean_match_str(cand_f["name"])
+                lead_n = extract_leading_num(cand_f["name"])
+                is_jip_combined = ("집유장" in nm_c and "기준서" in nm_c)
+                matched_tpls = []
+                if is_jip_combined:
+                    if need_team_doc:
+                        matched_tpls.append(team_tpl)
+                    if need_plan_doc and plan_tpl is not team_tpl:
+                        matched_tpls.append(plan_tpl)
+                elif need_team_doc and ("팀의구성" in nm_c or lead_n == 1):
+                    matched_tpls.append(team_tpl)
+                elif need_plan_doc and ("plan" in nm_c or lead_n == 6):
+                    matched_tpls.append(plan_tpl)
+
+                if not matched_tpls:
+                    continue
+                sib_pages = _ensure_pages_for_doc(cand_f, idx_store)
+                sib_tpages = []
+                used_pnos = set()
+                for mtpl in matched_tpls:
+                    for tsp in (mtpl.get("target_pages") or []):
+                        found_p = _locate_matching_page_in_sibling(sib_pages, mtpl, tsp)
+                        if found_p > 0 and found_p not in used_pnos:
+                            used_pnos.add(found_p)
+                            cp_tsp = dict(tsp)
+                            cp_tsp["target_orig_page"] = found_p
+                            sib_tpages.append(cp_tsp)
+                if sib_tpages:
+                    existing_oids.add(cand_f["id"])
+                    sib_code = _infer_doc_product_code_from_path(cand_f.get("folder_path", ""), cand_f["name"], default_code)
+                    clone_dp = json.loads(json.dumps(matched_tpls[0]))
+                    clone_dp.update({
+                        "plan_id": f"DOC-AUTO-{len(raw_doc_plans)+1}",
+                        "tier_rank": 1,
+                        "include": True,
+                        "optional_supplement": False,
+                        "orig_file_id": cand_f["id"],
+                        "orig_file_name": cand_f["name"],
+                        "folder_id": (cand_f.get("parents") or [fallback_folder_id])[0],
+                        "folder_path": cand_f.get("folder_path", ""),
+                        "doc_code": sib_code,
+                        "target_pages": sib_tpages,
+                    })
+                    raw_doc_plans.append(clone_dp)
+
+    def _plan_sort_key(rdp_item: Dict[str, Any]):
+        oid_k = str(rdp_item.get("orig_file_id") or "")
+        rf_obj = file_by_id.get(oid_k, {})
+        rc_k = rf_obj.get("root_cat", "")
+        tr = 1 if rc_k == "기준서" else (2 if rc_k == "선행요건" else (3 if rc_k == "FSSC22000" else int(rdp_item.get("tier_rank") or 1)))
+        rdp_item["tier_rank"] = tr
+        return (tr, rf_obj.get("folder_path", ""), extract_leading_num(rf_obj.get("name", "")))
+
+    raw_doc_plans.sort(key=_plan_sort_key)
+
+    law_5_obj = plan_data.get("law_5_factors") if isinstance(plan_data.get("law_5_factors"), dict) else {}
+    law_5_digest = "\n".join([f"- {k}: {v}" for k, v in law_5_obj.items() if str(v or "").strip()])
+
+    def _build_single_doc_plan_worker(idx_and_rdp: Tuple[int, Dict[str, Any]]) -> Dict[str, Any]:
+        idx, raw_dp = idx_and_rdp
+        orig_id = str(raw_dp.get("orig_file_id") or "").strip()
+        om_info = dict(orig_meta_by_id.get(orig_id) or {})
+        doc_spec_code = default_code
+
         if orig_id in file_by_id:
             real_f = file_by_id[orig_id]
+            doc_spec_code = _infer_doc_product_code_from_path(real_f.get("folder_path", ""), real_f["name"], default_code)
             if not om_info:
                 p_loaded = _ensure_pages_for_doc(real_f, idx_store)
-                om_info = {**extract_metadata_from_orig_pages(p_loaded, real_f["name"], default_code), "pages": p_loaded}
+                om_info = {**extract_metadata_from_orig_pages(p_loaded, real_f["name"], doc_spec_code), "pages": p_loaded}
             raw_dp["orig_file_name"] = real_f["name"]
             raw_dp["folder_path"] = real_f.get("folder_path", raw_dp.get("folder_path", fallback_folder_path))
             raw_dp["folder_id"] = (real_f.get("parents") or [fallback_folder_id])[0]
             raw_dp["orig_view_url"] = real_f.get("webViewLink", f"https://drive.google.com/file/d/{orig_id}/view")
-            raw_dp["corp_name"] = om_info.get("corp_name", "연세대학교 연세유업")
+            raw_dp["is_fssc"] = bool(om_info.get("is_fssc"))
+            raw_dp["has_fssc_p2_rev_table"] = bool(om_info.get("has_fssc_p2_rev_table"))
+            raw_dp["corp_name"] = om_info.get("corp_name", "연세유업" if raw_dp["is_fssc"] else "연세대학교 연세유업")
             raw_dp["est_date"] = om_info.get("est_date", "2015-05-01")
             raw_dp["main_title"] = om_info.get("main_title", "HACCP 관리기준서")
-            raw_dp["doc_code"] = om_info.get("doc_code") or raw_dp.get("doc_code") or default_code
+            raw_dp["doc_code"] = om_info.get("doc_code") if raw_dp["is_fssc"] else (doc_spec_code or om_info.get("doc_code") or default_code)
+            if raw_dp["is_fssc"]:
+                raw_dp["next_rev"] = str(om_info.get("next_rev_no") or raw_dp.get("next_rev") or "개정")
+                raw_dp["include_rev_cover"] = False
             raw_dp["has_existing_rev_cover"] = om_info.get("has_existing_rev_cover", False)
             raw_dp["default_font_family"] = om_info.get("default_font_family", "gothic")
         else:
@@ -10475,10 +11421,13 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             raw_dp["folder_path"] = raw_dp.get("folder_path") or fallback_folder_path
             raw_dp["orig_view_url"] = ""
 
-        pages_for_outline = om_info.get("pages") or []
-        _, ord_obj = _get_orig_reader_cached(orig_id) if orig_id else (None, None)
+        if bool(raw_dp.get("optional_supplement")):
+            raw_dp["include"] = False
 
-        # --- [Pass 1 ➔ Pass 2 ➔ Pass 3] 각 대상 페이지 정밀 추출 및 셀 단위 핀포인트 패치 실행 ---
+        pages_for_outline = om_info.get("pages") or []
+        ob_bytes, _ = download_drive_file_bytes(orig_id) if orig_id else (None, "")
+        ord_obj = PdfReader(io.BytesIO(ob_bytes)) if (PYPDF_INSTALLED and ob_bytes and ob_bytes[:4] == b"%PDF") else None
+
         target_specs = raw_dp.get("target_pages") or raw_dp.get("sections") or []
         built_sections: List[Dict[str, Any]] = []
         seen_tp: set = set()
@@ -10492,7 +11441,6 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                 tp_no = 0
 
             if tp_no == 0 or not orig_id or tp_no > len(pages_for_outline):
-                # 말미 신규 추가 페이지(target_orig_page == 0)
                 built_sections.append({
                     "change_id": f"CHG-{t_idx}",
                     "enabled": True,
@@ -10513,7 +11461,6 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                 continue
             seen_tp.add(tp_no)
 
-            # [Pass 1]: 파이썬 벡터 선분 2D 표 박제 (원본 행 순서·수치·열 너비·세로폭·셀 좌표 100% 보존)
             base_sec = _build_section_from_orig_pdf_page(
                 orig_reader=ord_obj,
                 orig_pages_txt=pages_for_outline,
@@ -10530,7 +11477,6 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             orig_rows_p1 = base_sec.get("orig_table_rows") or []
 
             if orig_hdrs_p1 and orig_rows_p1:
-                # [Pass 2]: 2D 병합 스팬을 반영해 실제 값이 들어있는 유효 셀 좌표만 명확히 번호 매겨 전달 (빈 서브컬럼 혼동 및 PDF 타임아웃 원천 차단)
                 orig_spans_p1 = base_sec.get("orig_data_spans") or []
                 hdr_roots_p1 = [re.sub(r"\(\d+\)$", "", str(h or "").strip()) for h in orig_hdrs_p1]
                 active_cols_by_row: Dict[int, List[Tuple[int, int, str]]] = {}
@@ -10562,32 +11508,35 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                     numbered_grid_lines.append(f"[Row {ri}] " + " | ".join(cell_tokens))
                 numbered_grid_dump = "\n".join(numbered_grid_lines)
 
-                pass2_prompt = f"""[PASS 2 - <pre_calc> 사전 연산 및 핀포인트 셀 패치(Delta Patch) 전용 명령]
-당신에게는 창의성이나 임의 요약 권한이 전혀 없습니다.
+                pass2_prompt = f"""[PASS 2 - <pre_calc> 사전 연산 및 대내외 방어형 핀포인트 셀 패치(Delta Patch) 전용 명령]
+당신에게는 임의 요약이나 축약 권한이 없습니다.
 아래는 파이썬 벡터 파서(Pass 1)가 원본 `{raw_dp.get('orig_file_name')}` p.{tp_no} (`{base_sec.get('section_title')}`) 에서 100% 그대로 추출한 2D 병합 원본 표입니다.
 
-[개정 요청 및 이 페이지 수정 지시]:
+[개정 요청 및 무축약 5대 법적 방어 요건]:
 - 사용자 개정 사유 원문: {body.reason_text}
 - 이 페이지 세부 개정 지시: {base_sec['change_reason']}
-- 변경 전(참조): {base_sec.get('old_text', '')} ➔ 변경 후(참조): {base_sec.get('new_text', '')}
+- 무축약 법령 5대 요건:
+{law_5_digest or '(사유 원문 참조)'}
+- 변경 전(참조): {base_sec.get('old_text', '')} ➔ 변경 후(목표 문안): {base_sec.get('new_text', '')}
 
 [Pass 1 원본 표 데이터 (총 {len(orig_rows_p1)}행)]:
 {numbered_grid_dump[:19000]}
 
 [절대 준수 규칙]
 1. **[미보유 세부유형·공정 공식 중단 (`NO_MATCHING_SCOPE`)]**:
-   - 위 원본 표의 좌측 분류(유형·구분·공정)를 확인하여, 개정 요청이 지시하는 세부 식품유형이나 공정 행이 표에 아예 존재하지 않고 법령 최신화 요청(`신규 인증 추가 모드 여부: {allow_new_insert}`)이라면, **절대 다른 유형의 행을 대신 수정하거나 미인증 유형 행을 임의 추가하지 말고** `"patch_status": "NO_MATCHING_SCOPE"`, `"operations": []` 로 응답하십시오!
-   - 현행 표의 수치가 이미 요구 기준을 충족하여 바꿀 값이 없다면 `"patch_status": "ALREADY_COMPLIANT"`, `"operations": []` 로 응답하십시오.
-2. 먼저 `pre_calc` 필드에 ① 개정 요청이 지시하는 정확한 대상 세부유형 및 항목명, ② 원본 표 내 해당 세부유형 존재 여부와 정확한 `[Row 번호]`·`C번호`(`C3(~C7병합)`일 때 시작 열 번호 `3`), ③ 변경 전 값 ➔ 변경 후 값을 단계별로 검증해 적으십시오.
-3. **개정 요청에서 지시하지 않은 다른 행이나 다른 컬럼(무관한 방사능 수치, 미생물 규격, '기준치:' 접두어 추가 등)은 단 1글자도 건드리지 마십시오!**
-4. 기존 셀의 수치·문구 수정은 `"MODIFY_CELL"`, 신규 인증/신규 항목 추가는 `"INSERT_ROW"`, 행 삭제는 `"DELETE_ROW"`로 출력하십시오.
+   - 위 원본 표의 좌측 분류(유형·구분·공정)를 확인하여, 개정 요청이 지시하는 세부 식품유형이나 공정 행이 표에 아예 존재하지 않고 법령 최신화 요청(`신규 인증 추가 모드 여부: {allow_new_insert}`)이라면 `"patch_status": "NO_MATCHING_SCOPE"`, `"operations": []` 로 응답하십시오!
+   - 현행 표의 수치·자격 조건이 이미 요구 기준을 빠짐없이 충족하여 바꿀 값이 없다면 `"patch_status": "ALREADY_COMPLIANT"`, `"operations": []` 로 응답하십시오.
+2. **외부 심사원 지적 & 타 부서 반론 차단용 상세 셀 문안 작성 (축약 금지)**:
+   - 수정 대상 셀(`new_val`)을 작성할 때 `"유자격자"`, `"관련 교육 이수자"` 등으로 줄여 쓰지 말고, 위 목표 문안과 5대 요건의 **법적 근거(고시번호·조항), 예외 전제 사유(질병·출장 등 부득이한 사유), 정량 시간 및 AND(동시 충족)/OR 조건**을 셀 안에 명확히 기재하십시오.
+3. 먼저 `pre_calc` 필드에 ① 개정 대상 항목명, ② 원본 표 매칭 `[Row 번호]`·`C번호`(`C3(~C7병합)`일 때 시작 열 번호 `3`), ③ 변경 전 값 ➔ 변경 후 상세 값을 적으십시오.
+4. **개정 요청에서 지시하지 않은 다른 행이나 다른 컬럼은 단 1글자도 건드리지 마십시오!**
 
 반드시 아래 JSON 스키마로만 응답하십시오:
 {{
   "patch_status": "PATCH_APPLIED 또는 NO_MATCHING_SCOPE 또는 ALREADY_COMPLIANT",
-  "pre_calc": "1) 개정 대상 세부유형·항목 특정: ... 2) 원본 표 매칭 좌표 검증: ... 3) 판정 및 미수정 행 간섭 여부: ...",
-  "old_summary": "변경 전 핵심 문구·수치 1줄",
-  "new_summary": "변경 후 핵심 문구·수치 1줄",
+  "pre_calc": "1) 개정 대상 항목 특정: ... 2) 원본 표 매칭 좌표 검증: ... 3) 대내외 방어 요건 누락 여부 및 미수정 행 비간섭 확인: ...",
+  "old_summary": "변경 전 핵심 문구·수치 요약",
+  "new_summary": "변경 후 핵심 상세 문구·수치 요약",
   "operations": [
     {{
       "op": "MODIFY_CELL",
@@ -10595,7 +11544,7 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
       "col_idx": 3,
       "item_name": "대상 항목명",
       "old_val": "원본 셀 값",
-      "new_val": "개정 후 셀 값 (원본 표기 스타일 유지)",
+      "new_val": "법적 근거·예외 전제·정량 AND/OR 요건이 모두 반영된 개정 셀 값",
       "reason_quote": "개정 사유 내 근거 구절"
     }}
   ]
@@ -10603,14 +11552,13 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                 p2_json: Dict[str, Any] = {}
                 p2_err_msg = ""
                 try:
-                    p2_res = gemini_generate_json_or_text([{"text": pass2_prompt}], json_mode=True, temperature=0.0, timeout_sec=32)
+                    p2_res = gemini_generate_json_or_text([{"text": pass2_prompt}], json_mode=True, temperature=0.0, timeout_sec=34)
                     m_p2 = re.search(r"\{.*\}", (p2_res or "").strip(), re.DOTALL)
                     p2_json = json.loads(m_p2.group(0)) if m_p2 else {}
                 except Exception as exc_p2:
                     p2_err_msg = str(exc_p2)[:160]
 
-                # [Pass 3]: 파이썬 병합셀 좌표 자동 스냅 + 화이트리스트 잠금 + 미수정 셀 100% 보존 역방향 감사
-                whitelist_ctx = f"{body.reason_text} {base_sec.get('change_reason', '')} {base_sec.get('old_text', '')} {base_sec.get('new_text', '')} {donor_block_str[:600]}"
+                whitelist_ctx = f"{body.reason_text} {law_5_digest} {base_sec.get('change_reason', '')} {base_sec.get('old_text', '')} {base_sec.get('new_text', '')} {donor_block_str[:600]}"
                 patched_rows, audit_info = _apply_verified_delta_ops_to_table(
                     orig_headers=orig_hdrs_p1,
                     orig_rows=orig_rows_p1,
@@ -10632,20 +11580,42 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                 base_sec.setdefault("layout_opts", {})["patch_mode"] = "auto"
 
             elif base_sec.get("body_text"):
-                # 표가 없는 순수 서술문 페이지 개정
-                p_txt_prompt = (
-                    f"다음은 `{raw_dp.get('orig_file_name')}` 원본 p.{tp_no} 서술 본문입니다. "
-                    f"오직 아래 [개정 사유]에 해당하는 문구만 최소한으로 수정하고 나머지 조항은 토시 하나 바꾸지 말고 그대로 유지하여 JSON으로 답하십시오.\n"
-                    f"[개정 사유]: {body.reason_text}\n[원본 본문]:\n{base_sec['body_text'][:5500]}\n"
-                    f'JSON: {{"old_summary": "변경 전 문구", "new_summary": "변경 후 문구", "revised_body_text": "수정 반영된 전체 본문"}}'
-                )
+                p_txt_prompt = f"""다음은 `{raw_dp.get('orig_file_name')}` 원본 p.{tp_no}의 줄바꿈·들여쓰기가 복원된 서술 본문입니다.
+아래 [개정 사유 및 5대 법적 방어 요건]을 해당 조항(`{tspec.get('section_clause_anchor') or base_sec['change_reason']}`)에 반영하되, 다음 규칙을 엄수하여 JSON으로 답하십시오.
+
+[절대 규칙]
+1. **원본 줄바꿈(`\\n`) 및 조항 번호 들여쓰기 계층 100% 보존**: 수정하지 않는 나머지 모든 조항의 줄바꿈(`\\n`), 앞 공백 들여쓰기, 조항 번호(`1.`, `3.3`, `4.1`, `5.4`, `(1)` 등)를 단 한 줄도 뭉치거나 생략하지 말고 원형 그대로 유지하십시오! (한 덩어리 문단으로 합치기 절대 금지, 상단 머리글·하단 꼬리말 텍스트 넣기 절대 금지)
+2. **외부 심사원 지적 & 사내 타 부서 반론 차단용 상세 조문 작성 (축약 금지)**:
+   - `"유자격 팀원"` 등으로 짧게 줄여 쓰지 말고, 반드시 **법령·고시 정식 근거(고시번호 및 조·항), 원칙 주체와 예외 발동 전제 사유(질병·출장 등 부득이한 사유), 정량 시간·수치 및 동시 충족(AND)/선택 충족(OR) 자격 조건, 당해연도 정기교육 갈음 범위**를 명확한 규정 문체(`~한다.`, `~할 수 있다.`)로 기술하십시오.
+
+[개정 사유]: {body.reason_text}
+[이 페이지 수정 지시]: {base_sec['change_reason']}
+[목표 개정 문안]: {base_sec.get('new_text', '')}
+[무축약 5대 법적 요건]:
+{law_5_digest or '(위 사유 참조)'}
+
+[원본 서술 본문 (줄바꿈 보존본)]:
+{base_sec['body_text'][:6500]}
+
+JSON 스키마:
+{{"old_summary": "변경 전 해당 조항 원문", "new_summary": "변경 후 반영된 상세 조항 전문", "revised_body_text": "줄바꿈(\\n)과 들여쓰기가 완벽히 보존된 전체 페이지 서술 본문"}}"""
                 try:
-                    rt_b = gemini_generate_json_or_text([{"text": p_txt_prompt}], json_mode=True, temperature=0.0, timeout_sec=28)
+                    rt_b = gemini_generate_json_or_text([{"text": p_txt_prompt}], json_mode=True, temperature=0.0, timeout_sec=34)
                     mb = re.search(r"\{.*\}", (rt_b or "").strip(), re.DOTALL)
                     if mb:
                         jb = json.loads(mb.group(0))
-                        if jb.get("revised_body_text"):
-                            base_sec["body_text"] = str(jb["revised_body_text"])
+                        rev_b_txt = str(jb.get("revised_body_text") or "").strip()
+                        if rev_b_txt:
+                            base_sec["body_text"] = rev_b_txt
+                            base_sec["pass_audit_log"] = {
+                                "engine": "3-PASS_NARRATIVE_DEFENSE_GATE",
+                                "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
+                                "orig_row_count": len(base_sec.get("orig_body_text", "").splitlines()),
+                                "final_row_count": len(rev_b_txt.splitlines()),
+                                "col_count": 1,
+                                "effective_change_count": 1 if _clean_match_str(rev_b_txt) != _clean_match_str(base_sec.get("orig_body_text", "")) else 0,
+                                "pass3_verified": _clean_match_str(rev_b_txt) != _clean_match_str(base_sec.get("orig_body_text", "")),
+                            }
                         base_sec["old_text"] = str(jb.get("old_summary") or base_sec["old_text"])
                         base_sec["new_text"] = str(jb.get("new_summary") or base_sec["new_text"])
                 except Exception:
@@ -10661,10 +11631,11 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             if first_s.get("new_text"):
                 raw_dp["new_excerpt"] = f"[개정 p.{first_s.get('target_orig_page') or 1}] {first_s['new_text']}"
 
-        dp = _normalize_doc_plan_structure(dict(raw_dp), idx, body.effective_date, raw_dp.get("doc_code") or default_code, body.author.strip() or "곽정혁")
+        dp = _normalize_doc_plan_structure(dict(raw_dp), idx, body.effective_date, raw_dp.get("doc_code") or doc_spec_code, body.author.strip() or "곽정혁")
         base_nm = dp.get("orig_file_name") or f"{idx}. {scope} 개정기준서.pdf"
         dp["new_file_name"] = _build_revised_filename(base_nm, body.effective_date, str(dp.get("next_rev") or ""))
         dp["rev_date"] = body.effective_date
+        dp["stamp_opts"]["enable_stamp"] = True
 
         dp["orig_total_pages"] = len(pages_for_outline)
         dp["page_outlines"] = [
@@ -10676,8 +11647,45 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             }
             for p_i, pt in enumerate(pages_for_outline)
         ]
-        norm_list.append(dp)
+        return dp
 
+    indexed_inputs = list(enumerate(raw_doc_plans, 1))
+    if len(indexed_inputs) > 1:
+        with ThreadPoolExecutor(max_workers=min(6, len(indexed_inputs))) as pool_ex:
+            norm_list = list(pool_ex.map(_build_single_doc_plan_worker, indexed_inputs))
+    elif len(indexed_inputs) == 1:
+        norm_list = [_build_single_doc_plan_worker(indexed_inputs[0])]
+    else:
+        norm_list = []
+
+    s_kws_plan = reason_tokens[:6]
+    enriched_plan_tiers = _enrich_tier_assessments_with_real_clause_hits(
+        raw_tiers=plan_data.get("tier_assessments"),
+        search_keywords=s_kws_plan,
+        latest_stds=latest_stds,
+        idx_store=idx_store,
+    )
+    for t_obj in enriched_plan_tiers:
+        rk = t_obj["tier_rank"]
+        tier_docs_in_plan = [d for d in norm_list if int(d.get("tier_rank") or 1) == rk]
+        req_docs = [d for d in tier_docs_in_plan if not d.get("optional_supplement")]
+        opt_docs = [d for d in tier_docs_in_plan if d.get("optional_supplement")]
+        t_obj["planned_required_count"] = len(req_docs)
+        t_obj["planned_optional_count"] = len(opt_docs)
+        if req_docs:
+            t_obj["status_code"] = "ACTION_NEEDED"
+        elif opt_docs and t_obj["status_code"] not in ("ACTION_NEEDED",):
+            t_obj["status_code"] = "OPTIONAL_SUPPLEMENT"
+
+    clean_notes = [
+        str(nt).strip()
+        for nt in (plan_data.get("follow_up_notes") or [])
+        if str(nt).strip() and not any(bad in str(nt) for bad in ("추후 각 품목별", "추후 품목별", "관리기준서에도 업데이트"))
+    ]
+
+    plan_data["tier_assessments"] = enriched_plan_tiers
+    plan_data["law_5_factors"] = law_5_obj
+    plan_data["follow_up_notes"] = clean_notes
     plan_data["doc_plans"] = norm_list
 
     common_meta = {
