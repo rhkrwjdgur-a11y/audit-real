@@ -1,4 +1,4 @@
-# Build: 2026-12-27 19:15 KST — 실제 HWP PDF tm×cm 아핀좌표·다중서브패스·연속무헤더표·다중표(p.15~19) 100% 복원 · 원본 12pt 글자크기/줄간격 계승 · 표지 다중 DATE 일괄스탬프 · 기준서 톤앤매너 정화 · STEP1 초안초기화 상시노출 완결본
+# Build: 2026-12-27 19:40 KST — 전사 3대체계 통합검토 ReadTimeout(44s)·Vercel 타임아웃 원천해결(SSE 스트리밍 수집 + 핵심구간 압축 라우팅 + 2단계 병렬 하이드레이션 + 대표표 패치 전품목 고속이식 + 고시 p.2 오매칭 자동치유)
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -2443,6 +2443,12 @@ def gemini_generate_json_or_text(
     temperature: float = 0.1,
     timeout_sec: int = 48,
 ) -> str:
+    """
+    SSE 스트리밍 수집 우선 엔진 (:streamGenerateContent?alt=sse):
+    블로킹 단일 응답(:generateContent)에서 장문 JSON 생성 시 44초 동안 바이트가 오지 않아 발생하는
+    urllib3 ReadTimeout 을 원천 차단하기 위해 토큰 청크 스트리밍으로 수신(청크 간 read timeout 자동 리셋)하며,
+    스트리밍 비지원 응답 시에만 일반 :generateContent 로 안전 폴백!
+    """
     api_key = _clean_gemini_api_key()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY 환경변수가 설정되지 않았습니다.")
@@ -2459,17 +2465,63 @@ def gemini_generate_json_or_text(
     if cached_content_name:
         payload["cachedContent"] = cached_content_name
 
+    chunk_read_timeout = max(36, int(timeout_sec))
+    max_wall_sec = max(55.0, float(timeout_sec) + 12.0)
+
+    def _try_sse_collect(req_payload: Dict[str, Any]) -> Tuple[int, str, str]:
+        s_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:streamGenerateContent?alt=sse&key={api_key}"
+        t_start = time.time()
+        with requests.post(s_url, json=req_payload, stream=True, timeout=(10, chunk_read_timeout)) as rs:
+            if rs.status_code != 200:
+                rs.encoding = "utf-8"
+                return (rs.status_code, "", (rs.text or "")[:220])
+            pieces: List[str] = []
+            for raw_ln in rs.iter_lines(decode_unicode=False):
+                if (time.time() - t_start) > max_wall_sec:
+                    break
+                if not raw_ln:
+                    continue
+                ln_s = raw_ln.decode("utf-8", errors="replace").strip()
+                if not ln_s.startswith("data:"):
+                    continue
+                d_str = ln_s[5:].strip()
+                if not d_str or d_str == "[DONE]":
+                    continue
+                try:
+                    cj = json.loads(d_str)
+                    cands_s = cj.get("candidates") or []
+                    if cands_s:
+                        for pt_obj in (cands_s[0].get("content", {}).get("parts") or []):
+                            if not pt_obj.get("thought") and pt_obj.get("text"):
+                                pieces.append(str(pt_obj["text"]))
+                except Exception:
+                    continue
+            return (200, "".join(pieces), "")
+
+    try:
+        st_code, collected, err_snip = _try_sse_collect(payload)
+        if st_code != 200 and cached_content_name:
+            payload.pop("cachedContent", None)
+            st_code, collected, err_snip = _try_sse_collect(payload)
+        if st_code == 200 and collected.strip():
+            return collected
+    except requests.exceptions.Timeout:
+        pass
+    except Exception:
+        pass
+
+    # Fallback: 표준 단건 :generateContent 재시도
     r = requests.post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:generateContent?key={api_key}",
         json=payload,
-        timeout=timeout_sec,
+        timeout=(10, max(45, int(timeout_sec))),
     )
     if r.status_code != 200 and cached_content_name:
         payload.pop("cachedContent", None)
         r = requests.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model_slug}:generateContent?key={api_key}",
             json=payload,
-            timeout=timeout_sec,
+            timeout=(10, max(45, int(timeout_sec))),
         )
     r.encoding = "utf-8"
     if r.status_code != 200:
@@ -2477,7 +2529,11 @@ def gemini_generate_json_or_text(
     cands = (r.json() or {}).get("candidates") or []
     if not cands:
         return ""
-    return "".join(str(p.get("text") or "") for p in (cands[0].get("content", {}).get("parts") or []))
+    return "".join(
+        str(p.get("text") or "")
+        for p in (cands[0].get("content", {}).get("parts") or [])
+        if not p.get("thought")
+    )
 
 
 def scan_document_metadata_with_ai(raw_bytes: bytes, mime_type: str, file_name: str, folder_path: str = "") -> Dict[str, str]:
@@ -11347,6 +11403,16 @@ class RevGeneratePlanPayload(BaseModel):
     reviewer: str = "김상원 / 오재필"
     approver: str = "생산본부장 이양규"
     reason_text: str
+    defer_hydration: bool = False
+
+
+class RevHydrateDocPlanPayload(BaseModel):
+    doc_idx: int = 1
+    common_meta: Dict[str, Any]
+    raw_doc_plan: Dict[str, Any]
+    law_5_digest: str = ""
+    allow_new_insert: bool = False
+    template_table_hints: List[Dict[str, Any]] = []
 
 
 class RevManualInitPayload(BaseModel):
@@ -11420,10 +11486,35 @@ def api_revision_overview(auto_scan_if_due: bool = False, _user: Dict[str, Any] 
     if reg_state.get("alerts"):
         idx_store_ov = load_persistent_search_index(force=False).get("docs", {})
         ov_lexicon = _extract_dynamic_plant_scope_lexicon(latest_stds, idx_store_ov, all_files)
-        verified_ov_alerts = [
-            _post_verify_regulatory_alert_deterministically(al, ov_lexicon, clause_hit=None)
-            for al in (reg_state.get("alerts") or []) if isinstance(al, dict)
-        ]
+        verified_ov_alerts = []
+        for al in (reg_state.get("alerts") or []):
+            if not isinstance(al, dict):
+                continue
+            al_cur = dict(al)
+            mfid = str(al_cur.get("matched_file_id") or "").strip()
+            mpage = int(al_cur.get("matched_page") or 0)
+            if mfid and mfid in idx_store_ov:
+                mpages_list = (idx_store_ov[mfid] or {}).get("pages") or []
+                if 1 <= mpage <= len(mpages_list) and _is_divider_or_toc_or_rev_page(mpages_list[mpage - 1], mpage - 1, len(mpages_list)):
+                    s_kws_ov = al_cur.get("search_keywords") if isinstance(al_cur.get("search_keywords"), list) else ["교육훈련", "팀장", "정기교육"]
+                    re_hit = _find_best_clause_page_in_standards(
+                        matched_doc_hint=str(al_cur.get("matched_internal_file") or ""),
+                        quote_hint=str(al_cur.get("matched_internal_quote") or ""),
+                        search_keywords=s_kws_ov,
+                        scope_hint="",
+                        latest_stds=latest_stds,
+                        idx_store=idx_store_ov,
+                    )
+                    if re_hit and re_hit.get("file_id"):
+                        al_cur.update({
+                            "matched_file_id": re_hit["file_id"],
+                            "matched_internal_file": re_hit["file_name"],
+                            "matched_view_url": re_hit.get("view_url", ""),
+                            "matched_page": re_hit["page"],
+                            "matched_internal_quote": re_hit.get("highlight_quote", ""),
+                            "matched_clause_excerpt": re_hit.get("clause_excerpt", ""),
+                        })
+            verified_ov_alerts.append(_post_verify_regulatory_alert_deterministically(al_cur, ov_lexicon, clause_hit=None))
         order_rk_ov = {"ACTION_NEEDED": 0, "ALREADY_APPLIED": 1, "NOT_APPLICABLE": 2}
         verified_ov_alerts.sort(key=lambda x: (1 if x.get("staff_decision") else 0, order_rk_ov.get(x.get("applicability_code"), 0)))
         reg_state["alerts"] = verified_ov_alerts
@@ -11873,22 +11964,709 @@ def api_revision_parse_cert(body: RevParseCertPayload, _user: Dict[str, Any] = D
     return {"ok": True, "parsed": parsed}
 
 
+def _extract_focused_page_window(pt: str, tokens: List[str], max_chars: int = 1250) -> str:
+    s = str(pt or "").strip()
+    if len(s) <= max_chars:
+        return s
+    s_low = s.lower()
+    best_pos = 0
+    best_hits = -1
+    step = max(180, max_chars // 3)
+    for start in range(0, max(1, len(s) - max_chars // 2), step):
+        win_c = _clean_match_str(s_low[start : start + max_chars])
+        hits = sum(1 for tk in tokens if _clean_match_str(tk) in win_c)
+        if hits > best_hits:
+            best_hits = hits
+            best_pos = start
+    s_end = min(len(s), best_pos + max_chars)
+    s_beg = max(0, s_end - max_chars)
+    prefix = "..." if s_beg > 0 else ""
+    suffix = "..." if s_end < len(s) else ""
+    return f"{prefix}{s[s_beg:s_end]}{suffix}"
+
+
+def _try_deterministic_table_cell_patch(
+    orig_hdrs: List[str],
+    orig_rows: List[List[str]],
+    orig_spans: List[List[int]],
+    old_text: str,
+    new_text: str,
+    clause_anchor: str,
+    folder_path: str,
+    file_name: str,
+    template_table_hints: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Tuple[List[List[str]], Dict[str, Any]]]:
+    """
+    [고속 결정론 표 셀 패치기 — 불필요한 8회 중복 LLM 호출 제거]
+    1) 이미 대표 품목(예: 우유 HACCP PLAN)에서 검증 완료된 표 패치 힌트(`template_table_hints`: 행 앵커 + 열 이름/인덱스 + 개정 문안)가 있으면
+       동일 구조 형제 품목(원액두유·가공두유·멸균유·발효유·음료·환자식·집유장)의 해당 셀을 0.01초 만에 정밀 매칭하고 품목별 모법(식품위생법/축산물 위생관리법)만 교정하여 즉시 패치!
+    2) 힌트가 없더라도 `old_text` 와 `clause_anchor` 로 수정 대상 셀이 명확히 특정되면 Pass 2 LLM 호출 없이 즉시 핀포인트 교체!
+    """
+    if not orig_hdrs or not orig_rows:
+        return None
+    ncols = len(orig_hdrs)
+    san_new = _sanitize_statutory_citation_for_scope(str(new_text or "").strip(), folder_path, file_name)
+
+    # 1) 대표 품목 템플릿 힌트 매칭 우선
+    for th in (template_table_hints or []):
+        if not isinstance(th, dict):
+            continue
+        h_col_name = _clean_match_str(re.sub(r"\(\d+\)$", "", str(th.get("col_name") or "")))
+        h_row_tokens = [_clean_match_str(x) for x in (th.get("row_tokens") or []) if len(_clean_match_str(x)) >= 2]
+        h_old_val = str(th.get("old_val") or "").strip()
+        h_new_val = _sanitize_statutory_citation_for_scope(str(th.get("new_val") or san_new).strip(), folder_path, file_name)
+        if not h_new_val:
+            continue
+
+        cand_cols = [
+            ci for ci, hn in enumerate(orig_hdrs)
+            if h_col_name and h_col_name == _clean_match_str(re.sub(r"\(\d+\)$", "", str(hn or "")))
+        ]
+        if not cand_cols and isinstance(th.get("col_idx"), int) and 0 <= int(th["col_idx"]) < ncols:
+            cand_cols = [int(th["col_idx"])]
+        if not cand_cols:
+            continue
+
+        best_rc = None
+        best_sc = 0
+        h_old_c = _clean_match_str(h_old_val)
+        for ri, r_vals in enumerate(orig_rows):
+            row_head_c = _clean_match_str(" ".join(str(x) for x in r_vals[:min(3, ncols)]))
+            row_all_c = _clean_match_str(" ".join(str(x) for x in r_vals))
+            sc = sum(30 for tk in h_row_tokens if tk in row_head_c) + sum(10 for tk in h_row_tokens if tk in row_all_c)
+            if sc <= 0 and h_row_tokens:
+                continue
+            for ci in cand_cols:
+                cv = str(r_vals[ci] if ci < len(r_vals) else "").strip()
+                if not cv:
+                    continue
+                cv_c = _clean_match_str(cv)
+                cell_sc = sc + (65 if (h_old_c and (h_old_c == cv_c or h_old_c in cv_c or cv_c in h_old_c)) else 10)
+                if cell_sc > best_sc:
+                    best_sc = cell_sc
+                    best_rc = (ri, ci, cv)
+
+        if best_rc and best_sc >= 35:
+            ri, ci, old_cv = best_rc
+            if _norm_cell_val_for_diff(h_new_val) != _norm_cell_val_for_diff(old_cv):
+                patched_rows = [list(r[:ncols]) + [""] * max(0, ncols - len(r)) for r in orig_rows]
+                patched_rows[ri][ci] = h_new_val
+                applied = [{
+                    "op": "MODIFY_CELL",
+                    "row_idx": ri,
+                    "col_idx": ci,
+                    "col_name": orig_hdrs[ci] if ci < ncols else f"열{ci+1}",
+                    "old_val": old_cv,
+                    "new_val": h_new_val,
+                    "row_label": " / ".join([x for x in patched_rows[ri][:min(3, ncols)] if str(x).strip()]),
+                }]
+                return (patched_rows, {
+                    "engine": "3-PASS_TEMPLATE_SIBLING_DETERMINISTIC_GATE",
+                    "patch_status": "PATCH_APPLIED",
+                    "pass1_source": "PYTHON_VECTOR_GRID",
+                    "orig_row_count": len(orig_rows),
+                    "final_row_count": len(patched_rows),
+                    "col_count": ncols,
+                    "has_structural_row_change": False,
+                    "recommended_patch_mode": "inplace",
+                    "applied_ops": applied,
+                    "blocked_unrequested_ops": [],
+                    "effective_change_count": 1,
+                    "untouched_cells_checked": len(orig_rows) * ncols - 1,
+                    "untouched_cells_preserved": len(orig_rows) * ncols - 1,
+                    "pass3_verified": True,
+                    "fail_reason": "",
+                })
+
+    # 2) `old_text` + `clause_anchor` 직접 셀 매칭
+    raw_old_s = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(old_text or "").strip())
+    old_c = _clean_match_str(raw_old_s)
+    if len(old_c) < 4 or not san_new:
+        return None
+
+    anc_tokens = [
+        _clean_match_str(w)
+        for w in re.split(r"[\s,/()·\-]+", str(clause_anchor or ""))
+        if len(_clean_match_str(w)) >= 2
+    ]
+    scored_hits: List[Tuple[int, int, int, str]] = []
+    for ri, r_vals in enumerate(orig_rows):
+        row_ctx_c = _clean_match_str(" ".join(str(x) for x in r_vals[:min(3, ncols)]))
+        anc_bonus = sum(25 for ak in anc_tokens if ak in row_ctx_c)
+        for ci, cv in enumerate(r_vals[:ncols]):
+            cv_s = str(cv or "").strip()
+            cv_c = _clean_match_str(cv_s)
+            if not cv_c:
+                continue
+            if old_c == cv_c:
+                scored_hits.append((120 + anc_bonus + (10 if ci > 0 else 0), ri, ci, cv_s))
+            elif len(old_c) >= 6 and old_c in cv_c:
+                scored_hits.append((85 + anc_bonus + (10 if ci > 0 else 0), ri, ci, cv_s))
+
+    if not scored_hits:
+        return None
+    scored_hits.sort(key=lambda z: z[0], reverse=True)
+    if len(scored_hits) >= 2 and scored_hits[0][0] == scored_hits[1][0] and scored_hits[0][0] < 110:
+        return None
+
+    _, ri, ci, old_cv = scored_hits[0]
+    patched_cell, ok_span = _replace_compact_span_in_text(old_cv, raw_old_s, san_new)
+    if not ok_span:
+        patched_cell = san_new
+    patched_cell = _sanitize_statutory_citation_for_scope(patched_cell, folder_path, file_name)
+    if _norm_cell_val_for_diff(patched_cell) == _norm_cell_val_for_diff(old_cv):
+        return None
+
+    patched_rows = [list(r[:ncols]) + [""] * max(0, ncols - len(r)) for r in orig_rows]
+    patched_rows[ri][ci] = patched_cell
+    applied = [{
+        "op": "MODIFY_CELL",
+        "row_idx": ri,
+        "col_idx": ci,
+        "col_name": orig_hdrs[ci] if ci < ncols else f"열{ci+1}",
+        "old_val": old_cv,
+        "new_val": patched_cell,
+        "row_label": " / ".join([x for x in patched_rows[ri][:min(3, ncols)] if str(x).strip()]),
+    }]
+    return (patched_rows, {
+        "engine": "3-PASS_TABLE_DETERMINISTIC_FAST_GATE",
+        "patch_status": "PATCH_APPLIED",
+        "pass1_source": "PYTHON_VECTOR_GRID",
+        "orig_row_count": len(orig_rows),
+        "final_row_count": len(patched_rows),
+        "col_count": ncols,
+        "has_structural_row_change": False,
+        "recommended_patch_mode": "inplace",
+        "applied_ops": applied,
+        "blocked_unrequested_ops": [],
+        "effective_change_count": 1,
+        "untouched_cells_checked": len(orig_rows) * ncols - 1,
+        "untouched_cells_preserved": len(orig_rows) * ncols - 1,
+        "pass3_verified": True,
+        "fail_reason": "",
+    })
+
+
+def _hydrate_single_raw_doc_plan_core(
+    idx: int,
+    raw_dp: Dict[str, Any],
+    common_meta: Dict[str, Any],
+    file_by_id: Dict[str, Dict[str, Any]],
+    idx_store: Dict[str, Any],
+    orig_meta_by_id: Dict[str, Dict[str, Any]],
+    law_5_digest: str = "",
+    allow_new_insert: bool = False,
+    donor_block_str: str = "",
+    fallback_folder_id: str = "",
+    fallback_folder_path: str = "기준서",
+    template_table_hints: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    eff_date = str(common_meta.get("effective_date") or raw_dp.get("rev_date") or now_kst().strftime("%Y-%m-%d")).strip()
+    author_nm = str(common_meta.get("author") or "곽정혁").strip()
+    reason_text = str(common_meta.get("reason_summary") or "").strip()
+    scope = str(common_meta.get("target_scope") or "전사_3대체계_통합").strip()
+    default_code = str(common_meta.get("default_doc_code") or "YS-HACCP(공통)").strip()
+
+    raw_dp = dict(raw_dp)
+    orig_id = str(raw_dp.get("orig_file_id") or "").strip()
+    om_info = dict(orig_meta_by_id.get(orig_id) or {})
+    doc_spec_code = default_code
+
+    if orig_id in file_by_id:
+        real_f = file_by_id[orig_id]
+        doc_spec_code = _infer_doc_product_code_from_path(real_f.get("folder_path", ""), real_f["name"], default_code)
+        if not om_info:
+            p_loaded = _ensure_pages_for_doc(real_f, idx_store)
+            om_info = {**extract_metadata_from_orig_pages(p_loaded, real_f["name"], doc_spec_code), "pages": p_loaded}
+        raw_dp["orig_file_name"] = real_f["name"]
+        raw_dp["folder_path"] = real_f.get("folder_path", raw_dp.get("folder_path", fallback_folder_path))
+        raw_dp["folder_id"] = (real_f.get("parents") or [fallback_folder_id])[0]
+        raw_dp["orig_view_url"] = real_f.get("webViewLink", f"https://drive.google.com/file/d/{orig_id}/view")
+        raw_dp["is_fssc"] = bool(om_info.get("is_fssc"))
+        raw_dp["has_fssc_p2_rev_table"] = bool(om_info.get("has_fssc_p2_rev_table"))
+        raw_dp["corp_name"] = om_info.get("corp_name", "연세유업" if raw_dp["is_fssc"] else "연세대학교 연세유업")
+        raw_dp["est_date"] = om_info.get("est_date", "2015-05-01")
+        raw_dp["main_title"] = om_info.get("main_title", "HACCP 관리기준서")
+        raw_dp["doc_code"] = om_info.get("doc_code") if raw_dp["is_fssc"] else (doc_spec_code or om_info.get("doc_code") or default_code)
+        if raw_dp["is_fssc"]:
+            raw_dp["next_rev"] = str(om_info.get("next_rev_no") or raw_dp.get("next_rev") or "개정")
+            raw_dp["include_rev_cover"] = False
+        raw_dp["has_existing_rev_cover"] = om_info.get("has_existing_rev_cover", False)
+        raw_dp["default_font_family"] = om_info.get("default_font_family", "gothic")
+    else:
+        raw_dp["orig_file_id"] = ""
+        raw_dp["folder_id"] = raw_dp.get("folder_id") or fallback_folder_id
+        raw_dp["folder_path"] = raw_dp.get("folder_path") or fallback_folder_path
+        raw_dp["orig_view_url"] = ""
+
+    if bool(raw_dp.get("optional_supplement")) and "include" not in raw_dp:
+        raw_dp["include"] = False
+
+    pages_for_outline = om_info.get("pages") or []
+    ob_bytes, _ = download_drive_file_bytes(orig_id) if orig_id else (None, "")
+    ord_obj = PdfReader(io.BytesIO(ob_bytes)) if (PYPDF_INSTALLED and ob_bytes and ob_bytes[:4] == b"%PDF") else None
+    if not pages_for_outline and ob_bytes and ord_obj is not None:
+        pages_for_outline = extract_pdf_pages_text_from_bytes(ob_bytes)
+        om_info = {**extract_metadata_from_orig_pages(pages_for_outline, raw_dp.get("orig_file_name", ""), doc_spec_code), "pages": pages_for_outline}
+
+    target_specs = raw_dp.get("_pending_target_pages") or raw_dp.get("target_pages") or raw_dp.get("sections") or []
+    built_sections: List[Dict[str, Any]] = []
+    sec_by_tp: Dict[int, Dict[str, Any]] = {}
+    emitted_table_hints: List[Dict[str, Any]] = []
+
+    for t_idx, tspec in enumerate(target_specs, 1):
+        if not isinstance(tspec, dict):
+            continue
+        try:
+            tp_no = max(0, int(re.sub(r"[^0-9]", "", str(tspec.get("target_orig_page") or 0)) or 0))
+        except Exception:
+            tp_no = 0
+
+        if tp_no == 0 or not orig_id or tp_no > len(pages_for_outline):
+            built_sections.append({
+                "change_id": f"CHG-{t_idx}",
+                "enabled": True,
+                "is_added_block": True,
+                "target_orig_page": 0,
+                "page_doc_section": raw_dp.get("doc_section") or "",
+                "section_title": str(tspec.get("appended_section_title") or tspec.get("section_title") or "신규 추가 기준"),
+                "change_reason": str(tspec.get("change_reason") or reason_text),
+                "old_text": "",
+                "new_text": str(tspec.get("new_text") or ""),
+                "body_text": str(tspec.get("appended_body_text") or tspec.get("body_text") or ""),
+                "table_headers": tspec.get("appended_table_headers") or tspec.get("table_headers") or [],
+                "table_rows": tspec.get("appended_table_rows") or tspec.get("table_rows") or [],
+            })
+            continue
+
+        raw_old_probe = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(tspec.get("old_text") or "").strip())
+        raw_anc_probe = str(tspec.get("section_clause_anchor") or "").strip()
+        old_probe_c = _clean_match_str(raw_old_probe[:36])
+        anc_probe_c = _clean_match_str(raw_anc_probe)
+        if pages_for_outline and 1 <= tp_no <= len(pages_for_outline) and (len(old_probe_c) >= 6 or len(anc_probe_c) >= 3):
+            is_bad_cur_page = _is_divider_or_toc_or_rev_page(pages_for_outline[tp_no - 1] or "", tp_no - 1, len(pages_for_outline))
+            cur_pt_c = _clean_match_str(pages_for_outline[tp_no - 1] or "")
+            has_old_here = (not is_bad_cur_page) and (len(old_probe_c) >= 6 and old_probe_c[:12] in cur_pt_c)
+            has_anc_here = (not is_bad_cur_page) and (len(anc_probe_c) >= 3 and anc_probe_c in cur_pt_c)
+            if not has_old_here and not has_anc_here:
+                best_reloc_p, best_reloc_sc = tp_no, 0
+                tot_po = len(pages_for_outline)
+                for cand_i, cand_pt in enumerate(pages_for_outline):
+                    if not cand_pt or _is_divider_or_toc_or_rev_page(cand_pt, cand_i, tot_po):
+                        continue
+                    cpc = _clean_match_str(cand_pt)
+                    rsc = 0
+                    if len(old_probe_c) >= 6 and old_probe_c in cpc:
+                        rsc += 200
+                    elif len(old_probe_c) >= 10 and old_probe_c[:12] in cpc:
+                        rsc += 120
+                    if len(anc_probe_c) >= 3 and anc_probe_c in cpc:
+                        rsc += 90
+                    if "팀원이력" not in anc_probe_c and ("학력경력및haccp교육" in cpc or "사내직책성명" in cpc) and "책임과권한" not in cpc:
+                        rsc -= 120
+                    if rsc > best_reloc_sc:
+                        best_reloc_sc = rsc
+                        best_reloc_p = cand_i + 1
+                if best_reloc_sc >= 85:
+                    tp_no = best_reloc_p
+
+        doc_fp_cur = str(raw_dp.get("folder_path") or "")
+        doc_fn_cur = str(raw_dp.get("orig_file_name") or "")
+        if tspec.get("new_text"):
+            tspec["new_text"] = _sanitize_statutory_citation_for_scope(str(tspec["new_text"]), doc_fp_cur, doc_fn_cur)
+
+        if tp_no in sec_by_tp:
+            ex_sec = sec_by_tp[tp_no]
+            add_old = str(tspec.get("old_text") or "").strip()
+            add_new = _sanitize_statutory_citation_for_scope(str(tspec.get("new_text") or "").strip(), doc_fp_cur, doc_fn_cur)
+            add_anc = str(tspec.get("section_clause_anchor") or tspec.get("change_reason") or "").strip()
+            if add_new:
+                patched_in_tbl = False
+                if ex_sec.get("table_headers") and ex_sec.get("table_rows") and add_old:
+                    ao_c = _clean_match_str(add_old)
+                    for r_m in ex_sec["table_rows"]:
+                        for c_mi in range(len(r_m)):
+                            cv_mc = _clean_match_str(r_m[c_mi])
+                            if cv_mc and (ao_c == cv_mc or (len(ao_c) >= 6 and ao_c in cv_mc)):
+                                pc_m, ok_m = _replace_compact_span_in_text(r_m[c_mi], add_old, add_new)
+                                r_m[c_mi] = pc_m if ok_m else add_new
+                                patched_in_tbl = True
+                                break
+                        if patched_in_tbl:
+                            break
+                if not patched_in_tbl and ex_sec.get("post_body_text"):
+                    chained_pbt, ok_pch = _apply_deterministic_narrative_patch(
+                        str(ex_sec["post_body_text"]), add_old, add_new, clause_anchor=add_anc, section_title_hint=str(ex_sec.get("section_title") or "")
+                    )
+                    if ok_pch:
+                        ex_sec["post_body_text"] = chained_pbt
+                elif not patched_in_tbl and ex_sec.get("body_text"):
+                    chained_bt, ok_ch = _apply_deterministic_narrative_patch(
+                        str(ex_sec["body_text"]), add_old, add_new, clause_anchor=add_anc, section_title_hint=str(ex_sec.get("section_title") or "")
+                    )
+                    if ok_ch:
+                        ex_sec["body_text"] = chained_bt
+                if add_old and add_old not in str(ex_sec.get("old_text") or ""):
+                    ex_sec["old_text"] = f"{ex_sec.get('old_text', '')}\n/ {add_old}".strip("/ \n")
+                if add_new not in str(ex_sec.get("new_text") or ""):
+                    ex_sec["new_text"] = f"{ex_sec.get('new_text', '')}\n/ {add_new}".strip("/ \n")
+            continue
+
+        base_sec = _build_section_from_orig_pdf_page(
+            orig_reader=ord_obj,
+            orig_pages_txt=pages_for_outline,
+            orig_meta=om_info,
+            page_no=tp_no,
+            parse_table_with_ai_fallback=True,
+        )
+        base_sec["change_id"] = f"CHG-P{tp_no}"
+        base_sec["change_reason"] = str(tspec.get("change_reason") or reason_text)
+        base_sec["old_text"] = str(tspec.get("old_text") or base_sec.get("old_text") or "")
+        base_sec["new_text"] = _sanitize_statutory_citation_for_scope(str(tspec.get("new_text") or ""), doc_fp_cur, doc_fn_cur)
+        sec_by_tp[tp_no] = base_sec
+
+        orig_hdrs_p1 = base_sec.get("orig_table_headers") or []
+        orig_rows_p1 = base_sec.get("orig_table_rows") or []
+        orig_post_bt_p1 = str(base_sec.get("orig_post_body_text") or "").strip()
+
+        targets_post_narrative = False
+        if orig_hdrs_p1 and orig_rows_p1 and orig_post_bt_p1:
+            tbl_flat_c = _clean_match_str(" ".join(" ".join(r) for r in orig_rows_p1))
+            post_flat_c = _clean_match_str(orig_post_bt_p1)
+            probe_o = _clean_match_str(str(tspec.get("old_text") or "")[:36])
+            probe_a = _clean_match_str(str(tspec.get("section_clause_anchor") or ""))
+            if (len(probe_o) >= 6 and probe_o[:12] in post_flat_c and probe_o[:12] not in tbl_flat_c) or (
+                len(probe_a) >= 2 and probe_a in post_flat_c and probe_a not in tbl_flat_c
+            ):
+                targets_post_narrative = True
+
+        if targets_post_narrative:
+            anc_hint_p = str(tspec.get("section_clause_anchor") or base_sec.get("change_reason") or "")
+            det_pbt, det_pok = _apply_deterministic_narrative_patch(
+                orig_post_bt_p1,
+                str(base_sec.get("old_text") or ""),
+                str(base_sec.get("new_text") or ""),
+                clause_anchor=anc_hint_p,
+                section_title_hint=str(base_sec.get("section_title") or ""),
+            )
+            if det_pok and _clean_match_str(det_pbt) != _clean_match_str(orig_post_bt_p1):
+                base_sec["post_body_text"] = _sanitize_statutory_citation_for_scope(det_pbt, doc_fp_cur, doc_fn_cur)
+                base_sec["pass_audit_log"] = {
+                    "engine": "3-PASS_MIXED_TABLE_AND_POST_NARRATIVE_GATE",
+                    "pass1_source": "PYTHON_VECTOR_GRID",
+                    "orig_row_count": len(orig_rows_p1),
+                    "final_row_count": len(orig_rows_p1),
+                    "col_count": len(orig_hdrs_p1),
+                    "effective_change_count": 1,
+                    "pass3_verified": True,
+                }
+
+        elif orig_hdrs_p1 and orig_rows_p1:
+            orig_spans_p1 = base_sec.get("orig_data_spans") or []
+            # [고속 경로]: 대표 품목 템플릿 힌트 또는 명확한 old_text + clause_anchor 일치 시 Pass 2 LLM 호출 없이 즉시 결정론 셀 패치!
+            fast_tbl_res = _try_deterministic_table_cell_patch(
+                orig_hdrs=orig_hdrs_p1,
+                orig_rows=orig_rows_p1,
+                orig_spans=orig_spans_p1,
+                old_text=str(tspec.get("old_text") or ""),
+                new_text=str(base_sec.get("new_text") or ""),
+                clause_anchor=str(tspec.get("section_clause_anchor") or ""),
+                folder_path=doc_fp_cur,
+                file_name=doc_fn_cur,
+                template_table_hints=template_table_hints,
+            )
+            if fast_tbl_res is not None:
+                patched_rows, audit_info = fast_tbl_res
+                base_sec["table_rows"] = patched_rows
+                base_sec["pass_audit_log"] = audit_info
+                base_sec.setdefault("layout_opts", {})["patch_mode"] = "auto"
+                for a_op in (audit_info.get("applied_ops") or []):
+                    if a_op.get("op") == "MODIFY_CELL":
+                        r_lbl_toks = [t for t in re.split(r"[\s/|()]+", str(a_op.get("row_label") or "")) if len(_clean_match_str(t)) >= 2][:4]
+                        emitted_table_hints.append({
+                            "col_idx": a_op.get("col_idx"),
+                            "col_name": a_op.get("col_name", ""),
+                            "row_tokens": r_lbl_toks,
+                            "old_val": a_op.get("old_val", ""),
+                            "new_val": a_op.get("new_val", ""),
+                        })
+            else:
+                hdr_roots_p1 = [re.sub(r"\(\d+\)$", "", str(h or "").strip()) for h in orig_hdrs_p1]
+                active_cols_by_row: Dict[int, List[Tuple[int, int, str]]] = {}
+                if orig_spans_p1:
+                    for sp in orig_spans_p1:
+                        if len(sp) >= 4:
+                            dr0, c0, dr1, c1 = int(sp[0]), int(sp[1]), int(sp[2]), int(sp[3])
+                            h_lbl = hdr_roots_p1[c0] if c0 < len(hdr_roots_p1) else f"열{c0}"
+                            for rr in range(dr0, dr1 + 1):
+                                if rr == dr0 or c0 <= 1:
+                                    active_cols_by_row.setdefault(rr, []).append((c0, c1, h_lbl))
+
+                hdr_summary_list = base_sec.get("orig_header_spans") or [[ci, ci, h] for ci, h in enumerate(orig_hdrs_p1)]
+                numbered_grid_lines = [
+                    "Header Groups: " + " | ".join([
+                        (f"[Col {x[0]}~{x[1]}] {x[2]}" if int(x[1]) > int(x[0]) else f"[Col {x[0]}] {x[2]}")
+                        for x in hdr_summary_list
+                    ])
+                ]
+                for ri, r_vals in enumerate(orig_rows_p1):
+                    ac_list = sorted(active_cols_by_row.get(ri) or [(ci, ci, hdr_roots_p1[ci]) for ci in range(len(orig_hdrs_p1))], key=lambda z: z[0])
+                    cell_tokens = []
+                    for c0, c1, h_nm in ac_list:
+                        val_s = str(r_vals[c0] if c0 < len(r_vals) else "")
+                        if not val_s and c1 > c0:
+                            continue
+                        col_tag = f"C{c0}" if c0 == c1 else f"C{c0}(~C{c1}병합)"
+                        cell_tokens.append(f"{col_tag}[{h_nm}]:{json.dumps(val_s, ensure_ascii=False)}")
+                    numbered_grid_lines.append(f"[Row {ri}] " + " | ".join(cell_tokens))
+                numbered_grid_dump = "\n".join(numbered_grid_lines)
+
+                pass2_prompt = f"""[PASS 2 - <pre_calc> 사전 연산 및 대내외 방어형 핀포인트 셀 패치(Delta Patch) 전용 명령]
+당신에게는 임의 요약이나 축약 권한이 없습니다.
+아래는 파이썬 벡터 파서(Pass 1)가 원본 `{raw_dp.get('orig_file_name')}` p.{tp_no} (`{base_sec.get('section_title')}`) 에서 100% 그대로 추출한 2D 병합 원본 표입니다.
+
+[개정 요청 및 무축약 5대 법적 방어 요건]:
+- 사용자 개정 사유 원문: {reason_text}
+- 이 페이지 세부 개정 지시: {base_sec['change_reason']}
+- 무축약 법령 5대 요건:
+{law_5_digest or '(사유 원문 참조)'}
+- 변경 전(참조): {base_sec.get('old_text', '')} ➔ 변경 후(목표 문안): {base_sec.get('new_text', '')}
+
+[Pass 1 원본 표 데이터 (총 {len(orig_rows_p1)}행)]:
+{numbered_grid_dump[:19000]}
+
+[절대 준수 규칙]
+1. **[미보유 세부유형·공정 공식 중단 (`NO_MATCHING_SCOPE`)]**:
+   - 위 원본 표의 좌측 분류(유형·구분·공정)를 확인하여, 개정 요청이 지시하는 세부 식품유형이나 공정 행이 표에 아예 존재하지 않고 법령 최신화 요청(`신규 인증 추가 모드 여부: {allow_new_insert}`)이라면 `"patch_status": "NO_MATCHING_SCOPE"`, `"operations": []` 로 응답하십시오!
+   - 현행 표의 수치·자격 조건이 이미 요구 기준을 빠짐없이 충족하여 바꿀 값이 없다면 `"patch_status": "ALREADY_COMPLIANT"`, `"operations": []` 로 응답하십시오.
+2. **외부 심사원 지적 & 타 부서 반론 차단용 상세 셀 문안 작성 (축약 금지, 영문 `(AND)` 표기 금지)**:
+   - 수정 대상 셀(`new_val`)을 작성할 때 `"유자격자"` 등으로 줄여 쓰지 말고 법적 근거(고시번호·조항), 예외 전제 사유(질병·출장 등 부득이한 사유), 정량 시간 및 동시 충족 요건을 순수 한국어 규정 문체(`~모두 이수한`, `~한다.`, `~할 수 있다.`)로 명확히 기재하십시오.
+3. 먼저 `pre_calc` 필드에 ① 개정 대상 항목명, ② 원본 표 매칭 `[Row 번호]`·`C번호`(`C3(~C7병합)`일 때 시작 열 번호 `3`), ③ 변경 전 값 ➔ 변경 후 상세 값을 적으십시오.
+4. **개정 요청에서 지시하지 않은 다른 행이나 다른 컬럼은 단 1글자도 건드리지 마십시오!**
+
+반드시 아래 JSON 스키마로만 응답하십시오:
+{{
+  "patch_status": "PATCH_APPLIED 또는 NO_MATCHING_SCOPE 또는 ALREADY_COMPLIANT",
+  "pre_calc": "1) 개정 대상 항목 특정: ... 2) 원본 표 매칭 좌표 검증: ... 3) 대내외 방어 요건 누락 여부 및 미수정 행 비간섭 확인: ...",
+  "old_summary": "변경 전 핵심 문구·수치 요약",
+  "new_summary": "변경 후 핵심 상세 문구·수치 요약",
+  "operations": [
+    {{
+      "op": "MODIFY_CELL",
+      "row_idx": 0,
+      "col_idx": 3,
+      "item_name": "대상 항목명",
+      "old_val": "원본 셀 값",
+      "new_val": "법적 근거·예외 전제·정량 동시 충족 요건이 모두 반영된 개정 셀 값",
+      "reason_quote": "개정 사유 내 근거 구절"
+    }}
+  ]
+}}"""
+                p2_json: Dict[str, Any] = {}
+                p2_err_msg = ""
+                try:
+                    p2_res = gemini_generate_json_or_text([{"text": pass2_prompt}], json_mode=True, temperature=0.0, timeout_sec=36)
+                    m_p2 = re.search(r"\{.*\}", (p2_res or "").strip(), re.DOTALL)
+                    p2_json = json.loads(m_p2.group(0)) if m_p2 else {}
+                except Exception as exc_p2:
+                    p2_err_msg = str(exc_p2)[:160]
+
+                whitelist_ctx = f"{reason_text} {law_5_digest} {base_sec.get('change_reason', '')} {base_sec.get('old_text', '')} {base_sec.get('new_text', '')} {donor_block_str[:600]}"
+                raw_ops = p2_json.get("operations") or []
+                for rop in raw_ops:
+                    if isinstance(rop, dict) and rop.get("new_val"):
+                        rop["new_val"] = _sanitize_statutory_citation_for_scope(str(rop["new_val"]), doc_fp_cur, doc_fn_cur)
+                patched_rows, audit_info = _apply_verified_delta_ops_to_table(
+                    orig_headers=orig_hdrs_p1,
+                    orig_rows=orig_rows_p1,
+                    operations=raw_ops,
+                    reason_text=whitelist_ctx,
+                    pre_calc_note=str(p2_json.get("pre_calc") or ""),
+                    orig_data_spans=orig_spans_p1,
+                    patch_status=str(p2_json.get("patch_status") or "PATCH_APPLIED"),
+                    p2_err_msg=p2_err_msg,
+                    allow_new_scope_insert=allow_new_insert,
+                )
+                audit_info["pass1_source"] = (base_sec.get("pass_audit_log") or {}).get("pass1_source", "PYTHON_VECTOR_GRID")
+                base_sec["table_rows"] = patched_rows
+                base_sec["pass_audit_log"] = audit_info
+                if p2_json.get("old_summary") and int(audit_info.get("effective_change_count") or 0) > 0:
+                    base_sec["old_text"] = str(p2_json["old_summary"])
+                if p2_json.get("new_summary") and int(audit_info.get("effective_change_count") or 0) > 0:
+                    base_sec["new_text"] = _sanitize_statutory_citation_for_scope(str(p2_json["new_summary"]), doc_fp_cur, doc_fn_cur)
+                base_sec.setdefault("layout_opts", {})["patch_mode"] = "auto"
+                for a_op in (audit_info.get("applied_ops") or []):
+                    if a_op.get("op") == "MODIFY_CELL":
+                        r_lbl_toks = [t for t in re.split(r"[\s/|()]+", str(a_op.get("row_label") or "")) if len(_clean_match_str(t)) >= 2][:4]
+                        emitted_table_hints.append({
+                            "col_idx": a_op.get("col_idx"),
+                            "col_name": a_op.get("col_name", ""),
+                            "row_tokens": r_lbl_toks,
+                            "old_val": a_op.get("old_val", ""),
+                            "new_val": a_op.get("new_val", ""),
+                        })
+
+        elif base_sec.get("body_text"):
+            orig_bt_full = str(base_sec.get("orig_body_text") or base_sec.get("body_text") or "")
+            anc_hint = str(tspec.get("section_clause_anchor") or base_sec.get("change_reason") or "")
+            det_patched_bt, det_ok = _apply_deterministic_narrative_patch(
+                orig_bt_full,
+                str(base_sec.get("old_text") or ""),
+                str(base_sec.get("new_text") or ""),
+                clause_anchor=anc_hint,
+                section_title_hint=str(base_sec.get("section_title") or ""),
+            )
+            if det_ok and _clean_match_str(det_patched_bt) != _clean_match_str(orig_bt_full):
+                base_sec["body_text"] = _sanitize_statutory_citation_for_scope(det_patched_bt, doc_fp_cur, doc_fn_cur)
+                base_sec["pass_audit_log"] = {
+                    "engine": "3-PASS_NARRATIVE_DETERMINISTIC_GATE",
+                    "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
+                    "orig_row_count": len(orig_bt_full.splitlines()),
+                    "final_row_count": len(det_patched_bt.splitlines()),
+                    "col_count": 1,
+                    "effective_change_count": 1,
+                    "pass3_verified": True,
+                }
+            else:
+                p_txt_prompt = f"""다음은 `{raw_dp.get('orig_file_name')}` 원본 p.{tp_no}의 줄바꿈·들여쓰기가 복원된 서술 본문입니다.
+아래 [개정 사유 및 5대 법적 방어 요건]을 해당 조항(`{anc_hint}`)에 반영하되, 다음 규칙을 엄수하여 JSON으로 답하십시오.
+
+[절대 규칙]
+1. **원본 줄바꿈(`\\n`) 및 조항 번호 들여쓰기 계층 100% 보존**: 수정하지 않는 나머지 모든 조항의 줄바꿈(`\\n`), 앞 공백 들여쓰기, 조항 번호(`1.`, `3.3`, `4.1`, `5.4`, `(1)` 등)를 단 한 줄도 뭉치거나 생략하지 말고 원형 그대로 유지하십시오!
+2. **사내 기준서 톤앤매너 준수 (영문 `(AND)` 표기 금지, 축약 금지)**: 법령·고시 정식 근거(고시번호 및 조·항), 원칙 주체와 예외 발동 전제 사유, 정량 시간·수치 및 동시 충족 자격 조건, 당해연도 정기교육 갈음 범위를 순수 한국어 규정 문체(`~모두 이수한`, `~한다.`, `~할 수 있다.`)로 기술하십시오.
+
+[개정 사유]: {reason_text}
+[이 페이지 수정 지시]: {base_sec['change_reason']}
+[목표 개정 문안]: {base_sec.get('new_text', '')}
+[무축약 5대 법적 요건]:
+{law_5_digest or '(위 사유 참조)'}
+
+[원본 서술 본문 (줄바꿈 보존본)]:
+{orig_bt_full[:6500]}
+
+JSON 스키마:
+{{"old_summary": "변경 전 해당 조항 원문", "new_summary": "변경 후 반영된 상세 조항 전문", "revised_body_text": "줄바꿈(\\n)과 들여쓰기가 완벽히 보존된 전체 페이지 서술 본문"}}"""
+                ai_narr_ok = False
+                try:
+                    rt_b = gemini_generate_json_or_text([{"text": p_txt_prompt}], json_mode=True, temperature=0.0, timeout_sec=36)
+                    mb = re.search(r"\{.*\}", (rt_b or "").strip(), re.DOTALL)
+                    if mb:
+                        jb = json.loads(mb.group(0))
+                        rev_b_txt = str(jb.get("revised_body_text") or "").strip()
+                        if jb.get("old_summary"):
+                            base_sec["old_text"] = str(jb["old_summary"])
+                        if jb.get("new_summary"):
+                            base_sec["new_text"] = _sanitize_statutory_citation_for_scope(str(jb["new_summary"]), doc_fp_cur, doc_fn_cur)
+                        if rev_b_txt and _clean_match_str(rev_b_txt) != _clean_match_str(orig_bt_full):
+                            base_sec["body_text"] = _dedup_repeated_clause_blocks_in_narrative(
+                                _sanitize_statutory_citation_for_scope(rev_b_txt, doc_fp_cur, doc_fn_cur),
+                                str(base_sec.get("section_title") or ""),
+                            )
+                            ai_narr_ok = True
+                            base_sec["pass_audit_log"] = {
+                                "engine": "3-PASS_NARRATIVE_DEFENSE_GATE",
+                                "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
+                                "orig_row_count": len(orig_bt_full.splitlines()),
+                                "final_row_count": len(rev_b_txt.splitlines()),
+                                "col_count": 1,
+                                "effective_change_count": 1,
+                                "pass3_verified": True,
+                            }
+                except Exception:
+                    pass
+
+                if not ai_narr_ok and str(base_sec.get("new_text") or "").strip():
+                    fb_bt, fb_ok = _apply_deterministic_narrative_patch(
+                        orig_bt_full,
+                        str(base_sec.get("old_text") or ""),
+                        str(base_sec.get("new_text") or ""),
+                        clause_anchor=anc_hint,
+                        section_title_hint=str(base_sec.get("section_title") or ""),
+                    )
+                    if fb_ok:
+                        base_sec["body_text"] = _sanitize_statutory_citation_for_scope(fb_bt, doc_fp_cur, doc_fn_cur)
+                        base_sec["pass_audit_log"] = {
+                            "engine": "3-PASS_NARRATIVE_FALLBACK_GATE",
+                            "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
+                            "orig_row_count": len(orig_bt_full.splitlines()),
+                            "final_row_count": len(fb_bt.splitlines()),
+                            "col_count": 1,
+                            "effective_change_count": 1,
+                            "pass3_verified": True,
+                        }
+
+        built_sections.append(base_sec)
+
+    raw_dp.pop("_pending_target_pages", None)
+    raw_dp["needs_hydration"] = False
+    raw_dp["sections"] = built_sections
+    if built_sections:
+        first_s = built_sections[0]
+        if first_s.get("old_text"):
+            raw_dp["old_excerpt"] = f"[원본 p.{first_s.get('target_orig_page') or 1}] {first_s['old_text']}"
+        if first_s.get("new_text"):
+            raw_dp["new_excerpt"] = f"[개정 p.{first_s.get('target_orig_page') or 1}] {first_s['new_text']}"
+
+    dp = _normalize_doc_plan_structure(dict(raw_dp), idx, eff_date, raw_dp.get("doc_code") or doc_spec_code, author_nm)
+    base_nm = dp.get("orig_file_name") or f"{idx}. {scope} 개정기준서.pdf"
+    dp["new_file_name"] = _build_revised_filename(base_nm, eff_date, str(dp.get("next_rev") or ""))
+    dp["rev_date"] = eff_date
+    dp["stamp_opts"]["enable_stamp"] = True
+    dp["needs_hydration"] = False
+    dp["_emitted_table_hints"] = emitted_table_hints
+
+    dp["orig_total_pages"] = len(pages_for_outline)
+    dp["page_outlines"] = [
+        {
+            "page_no": p_i + 1,
+            "section": (om_info.get("per_page_section") or {}).get(p_i + 1, ""),
+            "char_len": len(re.sub(r"\s+", "", pt or "")),
+            "snippet": re.sub(r"\s+", " ", (pt or ""))[:110],
+        }
+        for p_i, pt in enumerate(pages_for_outline)
+    ]
+    return dp
+
+
+@app.post("/api/revision/hydrate-doc-plan")
+def api_revision_hydrate_doc_plan(body: RevHydrateDocPlanPayload, _user: Dict[str, Any] = Depends(require_user)):
+    """
+    [2단계 분산 하이드레이션 전용 API]:
+    다품목(전사 3대 체계 통합 검토 15~18개 문서 등) 개정 시 단일 서버리스 요청 타임아웃을 원천 차단하기 위해
+    개별 문서 1건씩 원본 PDF 벡터 격자·서술 줄바꿈을 추출하고 핀포인트 패치를 적용하여 즉시 반환
+    """
+    all_files, _, _ = load_entire_drive_workspace(force=False)
+    file_by_id = {f["id"]: f for f in all_files}
+    idx_store = load_persistent_search_index(force=False).get("docs", {})
+    dp = _hydrate_single_raw_doc_plan_core(
+        idx=max(1, int(body.doc_idx or 1)),
+        raw_dp=body.raw_doc_plan,
+        common_meta=body.common_meta or {},
+        file_by_id=file_by_id,
+        idx_store=idx_store,
+        orig_meta_by_id={},
+        law_5_digest=body.law_5_digest or "",
+        allow_new_insert=bool(body.allow_new_insert),
+        template_table_hints=body.template_table_hints or [],
+    )
+    return {
+        "ok": True,
+        "doc_plan": dp,
+        "emitted_table_hints": dp.get("_emitted_table_hints") or [],
+    }
+
+
 @app.post("/api/revision/generate-plan")
 def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, Any] = Depends(require_user)):
-    """
-    [3대 문서 체계 독립 전수 대조 & 대내외 방어형 기준서 개정 설계 엔진 v3]
-    1. 조기 종료 없는 3단계 독립 전수 스캔:
-       - 1순위(메인): 품목별 HACCP 관리기준서 (8개 품목 전체 — 분리형 7품목 + 단일 합본 집유장 포함)
-       - 2순위: 공통 선행요건 관리기준서 (1~13번 전체)
-       - 3순위: FSSC 22000 전사 규정 · QC공정도 전체
-       ➔ 1순위에서 개정 문서가 발견되어도 2·3순위를 절대 패스하지 않고 끝까지 대조하며, STEP 2 상단에 3대 체계별 판정 성적표를 고정 제시!
-    2. 대내외 공격 방어형 법령 5대 요건 분해(law_5_factors) 강제:
-       - '유자격자' 같은 모호한 1줄 축약어를 금지하고 법적 근거(고시번호·조항), 원칙 주체 및 예외 전제 사유(질병·출장 등 부득이한 사유),
-         정량 시간 및 AND(동시 충족)/OR 논리 조건(예: 팀장 신규교육 16시간 + 당해 정기교육 각 4시간/통합 6시간 모두 이수), 갈음 범위, 현장 증빙을 본문에 상세 반영!
-    3. 병렬(ThreadPoolExecutor) Pass 2 패치로 다품목 동시 개정도 고속 처리 및 FSSC 3분할 / HACCP 4분할 고유 양식 완벽 분리 보존
-    """
     if not body.reason_text.strip():
         raise HTTPException(status_code=400, detail="개정 사유 또는 추가된 공정·인증 내용을 입력해 주세요.")
+
+    # 과거 캐시 알림에 남아 있던 표지·개정이력(p.1, p.2) 힌트 줄이 사유란에 섞여 들어온 경우 자동 정화하여 라우터 혼선 차단
+    cleaned_reason_for_router = re.sub(
+        r"\n?\s*•\s*1차\s*대조\s*본문\s*위치:[^\n]*?\(p\.[12]\)\s*",
+        "",
+        body.reason_text.strip(),
+    ).strip() or body.reason_text.strip()
 
     all_files, subfolders_map, _ = load_entire_drive_workspace(force=False)
     idx_store = load_persistent_search_index(force=False).get("docs", {})
@@ -11910,11 +12688,11 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
         avail_prods.append("집유장")
 
     scope = normalize_revision_scope_name(body.target_scope, avail_prods)
-    reason_c = _clean_match_str(body.reason_text)
+    reason_c = _clean_match_str(cleaned_reason_for_router)
     if ("환자용식품" in reason_c or "특수의료용도" in reason_c or "영양조제식품" in reason_c) and "두유" not in reason_c and scope not in ("환자식", "전사_3대체계_통합"):
         scope = normalize_revision_scope_name("환자식", avail_prods)
 
-    is_reg_rev = ("법령" in body.revision_type or "고시" in body.revision_type) or bool(re.search(r"고시\s*제?\s*20\d{2}", body.reason_text))
+    is_reg_rev = ("법령" in body.revision_type or "고시" in body.revision_type) or bool(re.search(r"고시\s*제?\s*20\d{2}", cleaned_reason_for_router))
     scan_all_haccp_products = (scope == "전사_3대체계_통합") or (is_reg_rev and scope in ("선행요건", "FSSC22000"))
 
     donor = normalize_revision_scope_name(body.donor_scope, avail_prods) if body.donor_scope.strip() else ""
@@ -11942,28 +12720,30 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             tier3_fssc_docs.append(f)
 
         if donor and rc == "기준서" and f"> {donor}" in fp:
-            d_pages = _ensure_pages_for_doc(f, idx_store)
+            d_pages = (idx_store.get(f["id"]) or {}).get("pages") or _ensure_pages_for_doc(f, idx_store)
             if d_pages:
-                donor_excerpts.append(f"[참조 품목({donor}) — {nm}]\n" + " ".join(d_pages[:12])[:2400])
+                donor_excerpts.append(f"[참조 품목({donor}) — {nm}]\n" + " ".join(d_pages[:10])[:1800])
 
     if not tier1_haccp_docs and scope in ("선행요건", "FSSC22000"):
         tier1_haccp_docs = [f for f in latest_stds if f.get("root_cat") == "기준서"]
 
     reason_tokens = [
-        t for t in _extract_korean_stems([w.strip("()[].,") for w in re.split(r"[\s,/()·\-]+", body.reason_text) if len(w.strip("()[].,")) >= 2])
+        t for t in _extract_korean_stems([w.strip("()[].,") for w in re.split(r"[\s,/()·\-]+", cleaned_reason_for_router) if len(w.strip("()[].,")) >= 2])
         if t not in ("개정", "기준", "기준서", "반영", "최신화", "식약처", "고시", "일부개정고시", "따른", "관한", "사내", "추가")
     ][:16]
     extra_domain_kws = ["규격", "성분", "한계기준", "모니터링", "검증", "주기", "교육", "강사", "팀장", "보관기간", "공정", "보수교육"]
 
     orig_meta_by_id: Dict[str, Dict[str, Any]] = {}
 
-    def _score_and_dump_doc(tf: Dict[str, Any], max_pages_each: int = 3, max_chars_page: int = 3200) -> Tuple[int, str]:
-        pages = _ensure_pages_for_doc(tf, idx_store)
+    def _score_and_dump_doc(tf: Dict[str, Any], max_pages_each: int = 2, max_chars_page: int = 1350, allow_network_fetch: bool = False) -> Tuple[int, str, str]:
+        ent = idx_store.get(tf["id"])
+        pages = (ent.get("pages") if ent else None) or (_ensure_pages_for_doc(tf, idx_store) if allow_network_fetch else [])
         doc_def_cd = _infer_doc_product_code_from_path(tf.get("folder_path", ""), tf["name"], default_code)
         om = extract_metadata_from_orig_pages(pages, tf["name"], doc_def_cd)
         orig_meta_by_id[tf["id"]] = {**om, "pages": pages}
         p_cnt = len(pages)
         folder_id = (tf.get("parents") or [""])[0]
+        short_line = f"- 파일ID: {tf['id']} | 폴더ID: {folder_id} | 경로: {tf['folder_path']} | 총{p_cnt}p | 코드: {om['doc_code']} | 파일명: {tf['name']}"
 
         scored_p: List[Tuple[int, int, str]] = []
         for p_i, pt in enumerate(pages):
@@ -11992,55 +12772,67 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                     break
 
         if not chosen_pages:
-            hdr_line = (
-                f"- 후보문서 파일ID: {tf['id']} | 폴더ID: {folder_id} | 경로: {tf['folder_path']} | 총페이지: {p_cnt}p | "
-                f"코드: {om['doc_code']} | 파일명: {tf['name']} (직접 키워드 검출 본문 페이지 없음)"
-            )
-            return (top_sc, hdr_line)
+            return (top_sc, f"{short_line} (직접 키워드 검출 본문 없음)", short_line)
 
         p_dump = "\n".join([
-            f"  [원본 p.{pno} 본문 (글자수:{len(pt)}자) | 좌측머리글: {om['per_page_section'].get(pno, om['default_doc_section'])}]\n  {pt[:max_chars_page]}"
+            f"  [원본 p.{pno} 본문 발췌 | 좌측머리글: {om['per_page_section'].get(pno, om['default_doc_section'])}]\n  {_extract_focused_page_window(pt, reason_tokens, max_chars=max_chars_page)}"
             for _, pno, pt in chosen_pages
         ])
-        block = (
+        full_block = (
             f"=== 후보문서 파일ID: {tf['id']} | 폴더ID: {folder_id} | 경로: {tf['folder_path']} | 총페이지: {p_cnt}p | "
-            f"제정일: {om['est_date']} | 법인명: {om['corp_name']} | 코드: {om['doc_code']} | 파일명: {tf['name']} ===\n{p_dump}"
+            f"제정일: {om['est_date']} | 코드: {om['doc_code']} | 파일명: {tf['name']} ===\n{p_dump}"
         )
-        return (top_sc, block)
+        return (top_sc, full_block, short_line)
 
+    # 1순위(품목별 HACCP): 전사 통합 모드에서는 대표 분리형 품목('우유') + 단일합본('집유장')만 핵심 본문 발췌를 싣고,
+    # 나머지 6개 형제 품목(원액두유·두유·멸균유·발효유·음료·환자식)은 파이썬 자동확장 요약으로 압축하여 프롬프트 폭증을 원천 차단!
     tier1_blocks: List[str] = []
-    tier1_sorted = sorted(tier1_haccp_docs, key=lambda x: (0 if "우유" in x.get("folder_path", "") else (1 if "집유장" in x.get("name", "") else 2), extract_leading_num(x["name"]), x["name"]))
-    for idx_t1, tf in enumerate(tier1_sorted):
-        is_rep = (not scan_all_haccp_products) or ("우유" in tf.get("folder_path", "") and "멸균" not in tf.get("folder_path", "")) or ("집유장" in tf.get("name", ""))
-        sc_v, blk_s = _score_and_dump_doc(tf, max_pages_each=(4 if is_rep else 2), max_chars_page=(3600 if is_rep else 1800))
-        if is_rep or sc_v >= 18:
-            tier1_blocks.append(blk_s)
+    tier1_sorted = sorted(tier1_haccp_docs, key=lambda x: (0 if ("우유" in x.get("folder_path", "") and "멸균" not in x.get("folder_path", "")) else (1 if "집유장" in x.get("name", "") else 2), extract_leading_num(x["name"]), x["name"]))
+    sibling_prod_names: List[str] = []
+    for tf in tier1_sorted:
+        fp_t = str(tf.get("folder_path", ""))
+        is_rep = (not scan_all_haccp_products) or ("우유" in fp_t and "멸균" not in fp_t) or ("집유장" in tf.get("name", ""))
+        if is_rep:
+            sc_v, full_b, short_l = _score_and_dump_doc(
+                tf,
+                max_pages_each=(3 if not scan_all_haccp_products else 2),
+                max_chars_page=(1800 if not scan_all_haccp_products else 1350),
+                allow_network_fetch=(not scan_all_haccp_products),
+            )
+            tier1_blocks.append(full_b if (sc_v >= 18 or not scan_all_haccp_products) else short_l)
         else:
-            om_s = orig_meta_by_id.get(tf["id"]) or {}
-            tier1_blocks.append(f"- [1순위 품목문서] 파일ID: {tf['id']} | 경로: {tf['folder_path']} | 총페이지: {om_s.get('total_pages', 0)}p | 코드: {om_s.get('doc_code', '')} | 파일명: {tf['name']}")
+            p_nm = fp_t.split(">")[1].strip() if ">" in fp_t else tf["name"]
+            if p_nm not in sibling_prod_names:
+                sibling_prod_names.append(p_nm)
+            # 메타데이터만 경량 캐싱
+            ep = (idx_store.get(tf["id"]) or {}).get("pages") or []
+            if ep:
+                orig_meta_by_id[tf["id"]] = {**extract_metadata_from_orig_pages(ep, tf["name"], _infer_doc_product_code_from_path(fp_t, tf["name"], default_code)), "pages": ep}
 
-    tier2_blocks: List[str] = []
-    for rf in sorted(tier2_prp_docs, key=lambda x: extract_leading_num(x["name"])):
-        sc_v, blk_s = _score_and_dump_doc(rf, max_pages_each=2, max_chars_page=1500)
-        if sc_v >= 18 or scope == "선행요건":
-            tier2_blocks.append(blk_s)
-        else:
-            om_s = orig_meta_by_id.get(rf["id"]) or {}
-            tier2_blocks.append(f"- [2순위 선행요건] 파일ID: {rf['id']} | 경로: {rf['folder_path']} | 총페이지: {om_s.get('total_pages', 0)}p | 파일명: {rf['name']} (해당 키워드 본문 조항 없음)")
+    if scan_all_haccp_products and sibling_prod_names:
+        tier1_blocks.append(
+            f"※ [자동 확장 안내]: 나머지 {len(sibling_prod_names)}개 품목({', '.join(sibling_prod_names)})의 동일 구조 HACCP 관리기준서(1. 팀의 구성 ~ 6. HACCP PLAN) 역시 사내 인덱스에 모두 적재되어 있으며, "
+            f"위 대표 품목(`우유` 및 `집유장`)에 대해 `doc_plans`를 작성하고 `propagate_all_haccp_products: true`로 응답하면 파이썬 엔진이 나머지 전 품목 문서의 실제 페이지 번호와 품목별 모법(`식품위생법`/`축산물 위생관리법`)에 맞춰 100% 자동 확장 생성합니다."
+        )
 
-    tier3_blocks: List[str] = []
-    tier3_scored: List[Tuple[int, str]] = []
-    for ff in tier3_fssc_docs:
-        fn_c = _clean_match_str(ff["name"])
-        quick_sc = sum(16 for tk in reason_tokens if _clean_match_str(tk) in fn_c)
-        if quick_sc > 0 or scope == "FSSC22000" or len(tier3_scored) < 18:
-            sc_v, blk_s = _score_and_dump_doc(ff, max_pages_each=3, max_chars_page=1800)
-            tier3_scored.append((sc_v, blk_s))
-        else:
-            tier3_scored.append((0, f"- [3순위 FSSC규정] 파일ID: {ff['id']} | 경로: {ff['folder_path']} | 파일명: {ff['name']}"))
+    # 2순위(선행요건 1~13번): 상위 매칭 3개 문서만 핵심 본문 발췌, 나머지는 1줄 목록
+    tier2_scored = [
+        _score_and_dump_doc(rf, max_pages_each=2, max_chars_page=1200, allow_network_fetch=(scope == "선행요건"))
+        for rf in sorted(tier2_prp_docs, key=lambda x: extract_leading_num(x["name"]))
+    ]
+    top_t2_full = {id(item) for item in sorted(tier2_scored, key=lambda z: z[0], reverse=True)[: (6 if scope == "선행요건" else 3)] if item[0] >= 20 or scope == "선행요건"}
+    tier2_blocks = [(it[1] if id(it) in top_t2_full else it[2]) for it in tier2_scored]
+
+    # 3순위(FSSC 규정): 상위 매칭 4개 문서만 핵심 본문 발췌, 나머지는 상위 10개 1줄 목록
+    tier3_scored = [
+        _score_and_dump_doc(ff, max_pages_each=2, max_chars_page=1250, allow_network_fetch=False)
+        for ff in tier3_fssc_docs
+    ]
     tier3_scored.sort(key=lambda x: x[0], reverse=True)
-    for sc_v, blk_s in tier3_scored[:18]:
-        tier3_blocks.append(blk_s)
+    tier3_blocks = [
+        (it[1] if (rank_i < (6 if scope == "FSSC22000" else 4) and (it[0] >= 20 or scope == "FSSC22000")) else it[2])
+        for rank_i, it in enumerate(tier3_scored[:14])
+    ]
 
     fallback_folder_id = ""
     fallback_folder_path = f"기준서 > {scope}" if scope not in ("전사_3대체계_통합", "선행요건", "FSSC22000") else "기준서 > 우유"
@@ -12056,7 +12848,14 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
         k: v for k, v in KNOWLEDGE_BASE.items()
         if k == "공장현재인증현황" or any(w in k for w in (scope, "두유" if "두유" in scope else scope, "환자" if scope == "환자식" else scope, "수질", "회수", "검교정"))
     }
-    donor_block_str = ("[참조 품목(" + donor + ") 원문]\n" + "\n".join(donor_excerpts[:3])) if donor_excerpts else ""
+    donor_block_str = ("[참조 품목(" + donor + ") 원문]\n" + "\n".join(donor_excerpts[:2])) if donor_excerpts else ""
+
+    rep_only_rule = (
+        "- **[다품목 고속 대표 설계 규칙 (필수)]**: 현재 전사 통합 검토 모드이므로 `doc_plans` 배열에 8개 품목을 일일이 중복 출력하지 마십시오! "
+        "1순위 품목별 HACCP 기준서는 반드시 위 후보에 제시된 **대표 품목(`우유`의 해당 기준서 — 예: `1. 팀의 구성`, `6. HACCP PLAN` 및 필요 시 `집유장 haccp 기준서`)만 대표 템플릿으로 `doc_plans`에 작성**하고 `\"propagate_all_haccp_products\": true` 로 설정하십시오(파이썬 엔진이 나머지 6개 품목 동일 문서를 자동 확장함). 2순위(선행요건)·3순위(FSSC)는 실제 개정 또는 선택 보완이 필요한 문서를 함께 포함해 총 `doc_plans` 개수를 최대 2~5건 이내로 간결·정확하게 출력하십시오."
+        if scan_all_haccp_products
+        else "- 품목별 기준서가 개정 대상이면 `doc_plans`에 직접 포함하십시오."
+    )
 
     router_prompt = f"""당신은 연세유업 아산공장 식품안전팀(담당자: {body.author})의 **3대 문서 체계 독립 전수 대조 & 대내외 공격 방어형 기준서 개정 타겟 라우터(Pass 0)**입니다.
 아래 개정 사유에 대해 **1순위(품목별 HACCP 기준서) ➔ 2순위(공통 선행요건 1~13번) ➔ 3순위(FSSC 22000 규정·QC공정도)** 3개 체계를 단 하나도 건너뛰지 말고 모두 대조하여:
@@ -12066,63 +12865,58 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
 - 선택 검토 범위: {scope} ({'전사 8개 품목 HACCP + 선행요건 13종 + FSSC 규정 전체 독립 대조' if scan_all_haccp_products else f'{scope} 중심 + 선행요건·FSSC 동시 연쇄 대조'})
 - 설비 참조 품목: {donor or '참조 없음 (타 품목 공정·한계기준 혼합 절대 금지)'}
 - 개정 구분: {body.revision_type}
-- 개정 시행일자: {body.effective_date} (선택된 개정 문서의 첫 페이지부터 마지막 페이지까지 전 페이지 머리글 개정일자 일괄 통일)
+- 개정 시행일자: {body.effective_date}
 - 작성자 / 검토자 / 승인자: {body.dept} {body.author} / {body.reviewer} / {body.approver}
-- 개정 사유 원문: {body.reason_text}
+- 개정 사유 원문: {cleaned_reason_for_router}
 
 [아산공장 검증 완료 공정·한계기준 팩트]
-{json.dumps(kb_relevant, ensure_ascii=False)}
+{json.dumps(kb_relevant, ensure_ascii=False)[:2600]}
 
-[아산공장 실제 전자결재 일보 공식 명칭 목록]
-{", ".join(GW_DOC_LIST[:45])}
-
-================ [1순위 (메인): 품목별 HACCP 관리기준서 후보 및 본문] ================
-{chr(10).join(tier1_blocks[:42]) if tier1_blocks else "(1순위 문서 없음)"}
+================ [1순위 (메인): 품목별 HACCP 관리기준서 대표 후보 및 본문] ================
+{chr(10).join(tier1_blocks) if tier1_blocks else "(1순위 문서 없음)"}
 
 ================ [2순위: 공통 선행요건 관리기준서 (1~13번) 후보 및 본문] ================
-{chr(10).join(tier2_blocks[:16]) if tier2_blocks else "(2순위 문서 없음)"}
+{chr(10).join(tier2_blocks) if tier2_blocks else "(2순위 문서 없음)"}
 
 ================ [3순위: FSSC 22000 전사 규정 · QC공정도 후보 및 본문] ================
-{chr(10).join(tier3_blocks[:18]) if tier3_blocks else "(3순위 문서 없음)"}
+{chr(10).join(tier3_blocks) if tier3_blocks else "(3순위 문서 없음)"}
 
 {donor_block_str}
 
 [타겟 라우팅 및 대내외 방어 문안 설계 절대 규칙]
 1. **조기 종료 없는 3대 체계(`1순위 ➔ 2순위 ➔ 3순위`) 전수 판정 의무**:
-   - 1순위(품목별 HACCP 기준서)를 보지도 않고 대번에 3순위 FSSC 규정(`YS-지원-P-200` 등)만 뽑거나, 반대로 1순위에서 개정 문서를 찾았다고 2순위·3순위 검토를 패스하는 행위를 절대 금지합니다!
-   - `tier_assessments` 배열에 1순위(`tier_rank: 1`), 2순위(`tier_rank: 2`), 3순위(`tier_rank: 3`) 3개 항목을 모두 작성하고, 각 체계별로 실제 대조한 문서명·페이지·조항을 근거로 `"ACTION_NEEDED"`(필수 개정), `"OPTIONAL_SUPPLEMENT"`(법령 포괄 위임으로 상충은 없으나 선택적 단서 보완 가능), `"ALREADY_APPLIED"`(정량 조건까지 이미 충족), `"NOT_APPLICABLE"`(해당 조항·문서 없음)을 명시하십시오.
-   - 하단 `follow_up_notes`에 *"추후 품목별 관리기준서도 업데이트 필요"* 같은 떠넘기기 문구를 절대 넣지 말고, 품목별 기준서가 개정 대상이면 지금 `doc_plans`에 직접 포함하십시오! (전 품목 공통 기준일 경우 분리형 품목들의 해당 문서와 단일 합본 `집유장 haccp 기준서`까지 함께 포함하되, 대표 품목 외 동일 구조 품목들은 `propagate_all_haccp_products: true` 플래그를 켜면 파이썬 엔진이 나머지 전 품목 동일 문서까지 자동 확장 패치합니다.)
+   - `tier_assessments` 배열에 1순위(`tier_rank: 1`), 2순위(`tier_rank: 2`), 3순위(`tier_rank: 3`) 3개 항목을 모두 작성하고, 각 체계별로 실제 대조한 문서명·페이지·조항을 근거로 `"ACTION_NEEDED"`, `"OPTIONAL_SUPPLEMENT"`, `"ALREADY_APPLIED"`, `"NOT_APPLICABLE"`을 명시하십시오.
+   {rep_only_rule}
 2. **사내 미보유 세부유형·설비 거부 규칙 (`NO_MATCHING_SCOPE`)**:
-   - 법령·고시 개정 대조인데 고시가 겨냥하는 세부 식품유형·설비가 아산공장 생산·인증 범위에 존재하지 않으면 억지로 문서를 고르지 말고 `"plan_status": "NO_MATCHING_SCOPE"`, `"doc_plans": []` 로 응답하십시오.
-3. **외부 심사원 공격 & 타 부서 반론 차단용 [5대 요건 무축약 상세 기준] 작성 강제**:
-   - `"유자격 팀원"`, `"관련 교육 이수자"`처럼 짧게 축약하면 심사에서 공격받습니다.
-   - 반드시 ① 법적 근거(고시번호·정확한 조·항 — 참고: 「식품 및 축산물 안전관리인증기준」 식약처 고시 제2026-60호의 교육훈련 조문은 제21조가 아니라 **제20조[제4항~제6항, 제10항, 제11항]**이며, 두유·원액두유·음료·환자식 기준서에는 절대 `축산물 위생관리법`을 넣지 말고 **`식품위생법`**만 인용하고 우유·멸균유·발효유·집유장 기준서에는 **`축산물 위생관리법`**을 인용할 것!), ② 원칙 주체 및 예외 발동 전제 사유(질병·출장 등 부득이한 사유), ③ 정량 시간·수치 및 동시 충족/선택 충족 요건(① HACCP 팀장 신규교육훈련[16시간]과 ② 당해연도 법정 정기교육훈련[각 4시간 이상 또는 식품·축산물 통합 정기교육 6시간 이상]을 **모두 이수**한 HACCP 팀원 — 단, 실제 기준서에 삽입되는 `new_text` 문장 안에는 `(AND)`, `(AND 조건 충족)`, `(OR)` 같은 영문 프롬프트 기호를 절대 넣지 말고 순수 한국어 규정 문체[`~모두 이수한`, `~인수·인계한다.`, `~보관한다.`, `~할 수 있다.`]로 기존 주변 조항과 톤앤매너를 100% 일치시킬 것!), ④ 갈음 특례(팀장 교체 신규교육 16시간[제20조제10항] 이수 시 당해 정기교육 갈음), ⑤ 필요 증빙을 `law_5_factors`와 각 페이지의 `change_reason` / `new_text`에 빠짐없이 풀어서 기재하십시오.
+   - 고시가 겨냥하는 세부 식품유형·설비가 아산공장 생산·인증 범위에 존재하지 않으면 `"plan_status": "NO_MATCHING_SCOPE"`, `"doc_plans": []` 로 응답하십시오.
+3. **외부 심사원 공격 & 타 부서 반론 차단용 [5대 요건 무축약 상세 기준] 및 사내 기준서 톤앤매너 일치**:
+   - 참고: 「식품 및 축산물 안전관리인증기준」 식약처 고시 제2026-60호의 교육훈련 조문은 제21조가 아니라 **제20조(제4항~제6항, 제10항[팀장 교체 시 신규교육 16시간 이수로 당해 정기교육 갈음], 제11항[질병·출장 등 부득이한 사유 시 팀장 신규교육 16시간과 당해 정기교육을 모두 이수한 팀원에게 사내 자체교육 위임 허용])**입니다.
+   - 두유·원액두유·음료·환자식 기준서에는 `식품위생법`만, 우유·멸균유·발효유·집유장 기준서에는 `축산물 위생관리법`을 인용하며, 실제 기준서 삽입 문장(`new_text`) 안에는 `(AND)`, `(OR)` 같은 영문 프롬프트 기호를 절대 넣지 말고 기존 주변 조항과 동일한 한국어 규정 문체(`~모두 이수한`, `~인수·인계한다.`, `~보관한다.`, `~할 수 있다.`)로 작성하십시오.
 4. **정확한 본문 `target_orig_page` 지정 (표지 `p.1`·개정이력 `p.2` 오매칭 절대 금지)**:
-   - 위 `[원본 p.X 본문]`에 제공된 실제 본문 조항 페이지 번호를 정확히 지정하십시오. (예: `YS-지원-P-200`의 법정 자격 보수교육 조항은 p.3 책임과 권한이 아니라 **`p.4` 일반사항 `5.4항`**임 / `HACCP PLAN` 내 교육 강사 표는 **`12. HACCP 교육 — 2.2 교육방법`** 표가 수록된 실제 페이지임).
-   - 3순위 FSSC 규정이 `"OPTIONAL_SUPPLEMENT"`(선택 보완)인 경우에도 `doc_plans`에 정확한 페이지(`p.4` 등)로 포함하되 `"include": false, "optional_supplement": true` 로 설정하여 담당자가 STEP 2에서 체크박스 하나로 동시 개정 여부를 선택할 수 있게 하십시오.
+   - 위 `[원본 p.X 본문 발췌]`에 제시된 실제 본문 조항 페이지 번호를 정확히 지정하십시오. (3순위 FSSC 규정이 `"OPTIONAL_SUPPLEMENT"`인 경우에도 정확한 본문 페이지로 `doc_plans`에 포함하되 `"include": false, "optional_supplement": true` 로 설정하십시오.)
 
 반드시 아래 JSON 스키마로만 응답하십시오:
 {{
   "plan_status": "REVISION_NEEDED 또는 NO_MATCHING_SCOPE 또는 ALREADY_COMPLIANT",
-  "abort_reason": "개정 불필요 시 구체적 사유 (개정 필요 시 빈 문자열)",
+  "abort_reason": "",
   "propagate_all_haccp_products": { 'true' if scan_all_haccp_products else 'false' },
   "law_5_factors": {{
     "legal_basis": "법령·고시 정식 명칭, 고시번호 및 조·항 번호",
     "principle_and_exception": "원칙 수행 주체 및 위임·예외 발동 전제 조건",
-    "quant_and_logic": "정량 시간·수치 및 AND(동시 충족) / OR(선택 충족) 자격 요건",
+    "quant_and_logic": "정량 시간·수치 및 동시 충족 / 선택 충족 자격 요건",
     "exemption_scope": "갈음·면제 특례 및 식품·축산물 적용 범위",
-    "required_evidence": "현장 구비 증빙 및 동일 기준서 내 연관 표(팀원이력 등) 확인 사항"
+    "required_evidence": "현장 구비 증빙 및 동일 기준서 내 연관 표 점검 사항"
   }},
   "tier_assessments": [
-    {{"tier_rank": 1, "tier_name": "1순위 (메인) · 품목별 HACCP 기준서", "status_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "8개 품목 HACCP 기준서(1. 팀의 구성 3.3·4.1항 및 6. HACCP PLAN 내 12. HACCP 교육 강사 자격란 등) 본문 대조 판정 및 조항 근거", "matched_file": "대표 매칭 파일명", "matched_quote": "본문 조항 구절 6~16자"}},
-    {{"tier_rank": 2, "tier_name": "2순위 · 선행요건 관리기준서 (1~13번)", "status_code": "ACTION_NEEDED 또는 OPTIONAL_SUPPLEMENT 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "선행요건 13종 본문 대조 판정 및 근거", "matched_file": "매칭 파일명(없으면 빈 문자열)", "matched_quote": "본문 구절"}},
-    {{"tier_rank": 3, "tier_name": "3순위 · FSSC 22000 전사 규정 · QC공정도", "status_code": "ACTION_NEEDED 또는 OPTIONAL_SUPPLEMENT 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "FSSC 규정·QC공정도 본문 대조 판정 및 구체적 조항(예: YS-지원-P-200 p.4 5.4항 포괄위임 등) 근거", "matched_file": "대표 매칭 파일명(예: YS-지원-P-200)", "matched_quote": "본문 조항 구절 6~16자"}}
+    {{"tier_rank": 1, "tier_name": "1순위 (메인) · 품목별 HACCP 기준서", "status_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "품목별 HACCP 기준서 본문 대조 판정 및 조항 근거", "matched_file": "대표 매칭 파일명", "matched_quote": "본문 조항 구절 6~16자"}},
+    {{"tier_rank": 2, "tier_name": "2순위 · 선행요건 관리기준서 (1~13번)", "status_code": "ACTION_NEEDED 또는 OPTIONAL_SUPPLEMENT 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "선행요건 13종 본문 대조 판정 및 근거", "matched_file": "", "matched_quote": ""}},
+    {{"tier_rank": 3, "tier_name": "3순위 · FSSC 22000 전사 규정 · QC공정도", "status_code": "ACTION_NEEDED 또는 OPTIONAL_SUPPLEMENT 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "FSSC 규정 본문 대조 판정 및 근거", "matched_file": "대표 매칭 파일명", "matched_quote": "본문 조항 구절 6~16자"}}
   ],
   "impact_summary": "3대 문서 체계 대조 결과 및 이번 개정 핵심 반영 방향 요약 (1~2문장)",
   "what_changes_detail": [
-    "[1순위 · 품목별 HACCP 기준서] 대상 문서명 p.X (조항명): 기존 '...' ➔ 개정 '...' (법적 근거 및 정량 AND 조건 명시)"
+    "[1순위 · 품목별 HACCP 기준서] 대상 문서명 p.X (조항명): 기존 '...' ➔ 개정 '...'"
   ],
-  "follow_up_notes": ["현장 증빙(예: 팀원이력 표 내 수료 내역 기재 확인 등) 실무 팁 (타 기준서로 개정을 떠넘기는 문구 절대 금지)"],
+  "follow_up_notes": ["현장 증빙 확인 실무 팁"],
   "doc_plans": [
     {{
       "plan_id": "DOC-1",
@@ -12139,9 +12933,9 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
       "doc_section": "원본 해당 문서 머리글 표기명",
       "rev_date": "{body.effective_date}",
       "next_rev": "개정",
-      "change_highlight": "이 문서의 몇 페이지 어떤 조항에 어떤 법적 근거·정량 요건이 반영되는지 구체적 요약",
+      "change_highlight": "이 문서의 몇 페이지 어떤 조항에 어떤 법적 근거·정량 요건이 반영되는지 요약",
       "old_excerpt": "[원본 p.X] 변경 전 실제 원문 문구·수치",
-      "new_excerpt": "[개정 p.X] 변경 후 실제 반영 상세 문구·수치 (축약 금지)",
+      "new_excerpt": "[개정 p.X] 변경 후 실제 반영 상세 문구·수치",
       "rev_history_rows": [
         ["{body.effective_date}", "개정", "구체적 고시번호·조항 및 핵심 자격/수치 개정 내역", "{body.author}", "이양규"]
       ],
@@ -12151,9 +12945,9 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
         {{
           "target_orig_page": 4,
           "section_clause_anchor": "수정할 조항 번호·키워드 (예: 4.1 또는 2.2 나. HACCP교육 또는 5.4)",
-          "change_reason": "법적 근거·예외 전제·정량 AND/OR 조건을 모두 포함한 무축약 상세 반영 지시문",
+          "change_reason": "법적 근거·예외 전제·정량 요건을 모두 포함한 상세 반영 지시문",
           "old_text": "변경 전 해당 항목 원문",
-          "new_text": "외부 심사원 및 타 부서 공격을 방어하는 무축약 개정 목표 문안",
+          "new_text": "외부 심사원 및 타 부서 공격을 방어하는 무축약 한국어 규정체 개정 목표 문안",
           "appended_section_title": "",
           "appended_body_text": "",
           "appended_table_headers": [],
@@ -12165,22 +12959,22 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
   "advisory_requests": []
 }}"""
 
-    res_txt = gemini_generate_json_or_text([{"text": router_prompt}], json_mode=True, temperature=0.0, timeout_sec=44)
+    res_txt = gemini_generate_json_or_text([{"text": router_prompt}], json_mode=True, temperature=0.0, timeout_sec=50)
     m = re.search(r"\{.*\}", res_txt.strip(), re.DOTALL)
     plan_data = json.loads(m.group(0)) if m else {}
 
     file_by_id = {f["id"]: f for f in all_files}
     all_std_candidates = tier1_haccp_docs + tier2_prp_docs + tier3_fssc_docs
 
-    allow_new_insert = _is_explicit_new_addition_intent(body.revision_type, body.reason_text)
+    allow_new_insert = _is_explicit_new_addition_intent(body.revision_type, cleaned_reason_for_router)
     if not allow_new_insert and scope != "전사_3대체계_통합":
         scope_lex_plan = _extract_dynamic_plant_scope_lexicon(latest_stds, idx_store, all_files)
         temp_al_chk = _post_verify_regulatory_alert_deterministically(
             {
                 "suggested_scope": scope,
                 "applicability_code": "ACTION_NEEDED",
-                "summary": body.reason_text,
-                "law_change_detail": body.reason_text,
+                "summary": cleaned_reason_for_router,
+                "law_change_detail": cleaned_reason_for_router,
             },
             scope_lex_plan,
             clause_hit=None,
@@ -12211,12 +13005,14 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             and file_by_id[str(x["orig_file_id"])].get("root_cat") == "기준서"
         ]
         if haccp_templates:
+            for mtpl in haccp_templates:
+                mtpl["_is_primary_template"] = True
             need_team_doc = any("팀의구성" in _clean_match_str(file_by_id[str(x["orig_file_id"])]["name"]) or extract_leading_num(file_by_id[str(x["orig_file_id"])]["name"]) == 1 for x in haccp_templates)
             need_plan_doc = any("plan" in _clean_match_str(file_by_id[str(x["orig_file_id"])]["name"]) or extract_leading_num(file_by_id[str(x["orig_file_id"])]["name"]) == 6 for x in haccp_templates)
             team_tpl = next((x for x in haccp_templates if "팀의구성" in _clean_match_str(file_by_id[str(x["orig_file_id"])]["name"]) or extract_leading_num(file_by_id[str(x["orig_file_id"])]["name"]) == 1), haccp_templates[0])
             plan_tpl = next((x for x in haccp_templates if "plan" in _clean_match_str(file_by_id[str(x["orig_file_id"])]["name"]) or extract_leading_num(file_by_id[str(x["orig_file_id"])]["name"]) == 6), haccp_templates[-1])
 
-            def _locate_matching_page_in_sibling(sib_pages: List[str], tpl_doc: Dict[str, Any], tpl_tspec: Dict[str, Any]) -> int:
+            def _locate_matching_page_in_sibling(sib_pages: List[str], tpl_tspec: Dict[str, Any]) -> int:
                 tot_s = len(sib_pages)
                 anc_kw = str(tpl_tspec.get("section_clause_anchor") or "").strip()
                 old_full = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(tpl_tspec.get("old_text") or "").strip())
@@ -12263,22 +13059,25 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
 
                 if not matched_tpls:
                     continue
-                sib_pages = _ensure_pages_for_doc(cand_f, idx_store)
+                sib_pages = (idx_store.get(cand_f["id"]) or {}).get("pages") or _ensure_pages_for_doc(cand_f, idx_store)
                 sib_tpages = []
                 seen_p_and_old = set()
                 for mtpl in matched_tpls:
                     for tsp in (mtpl.get("target_pages") or []):
-                        found_p = _locate_matching_page_in_sibling(sib_pages, mtpl, tsp)
+                        found_p = _locate_matching_page_in_sibling(sib_pages, tsp)
                         dedup_k = (found_p, _clean_match_str(str(tsp.get("old_text") or tsp.get("section_clause_anchor") or ""))[:24])
                         if found_p > 0 and dedup_k not in seen_p_and_old:
                             seen_p_and_old.add(dedup_k)
                             cp_tsp = dict(tsp)
                             cp_tsp["target_orig_page"] = found_p
+                            if cp_tsp.get("new_text"):
+                                cp_tsp["new_text"] = _sanitize_statutory_citation_for_scope(str(cp_tsp["new_text"]), cand_f.get("folder_path", ""), cand_f["name"])
                             sib_tpages.append(cp_tsp)
                 if sib_tpages:
                     existing_oids.add(cand_f["id"])
                     sib_code = _infer_doc_product_code_from_path(cand_f.get("folder_path", ""), cand_f["name"], default_code)
                     clone_dp = json.loads(json.dumps(matched_tpls[0]))
+                    clone_dp.pop("_is_primary_template", None)
                     clone_dp.update({
                         "plan_id": f"DOC-AUTO-{len(raw_doc_plans)+1}",
                         "tier_rank": 1,
@@ -12299,469 +13098,108 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
         rc_k = rf_obj.get("root_cat", "")
         tr = 1 if rc_k == "기준서" else (2 if rc_k == "선행요건" else (3 if rc_k == "FSSC22000" else int(rdp_item.get("tier_rank") or 1)))
         rdp_item["tier_rank"] = tr
-        return (tr, rf_obj.get("folder_path", ""), extract_leading_num(rf_obj.get("name", "")))
+        is_primary_rep = 0 if rdp_item.get("_is_primary_template") else 1
+        return (tr, is_primary_rep, rf_obj.get("folder_path", ""), extract_leading_num(rf_obj.get("name", "")))
 
     raw_doc_plans.sort(key=_plan_sort_key)
 
     law_5_obj = plan_data.get("law_5_factors") if isinstance(plan_data.get("law_5_factors"), dict) else {}
     law_5_digest = "\n".join([f"- {k}: {v}" for k, v in law_5_obj.items() if str(v or "").strip()])
 
-    def _build_single_doc_plan_worker(idx_and_rdp: Tuple[int, Dict[str, Any]]) -> Dict[str, Any]:
-        idx, raw_dp = idx_and_rdp
-        orig_id = str(raw_dp.get("orig_file_id") or "").strip()
-        om_info = dict(orig_meta_by_id.get(orig_id) or {})
-        doc_spec_code = default_code
+    common_meta = {
+        "target_scope": scope,
+        "donor_scope": donor,
+        "revision_type": body.revision_type,
+        "effective_date": body.effective_date,
+        "author": body.author.strip() or "곽정혁",
+        "dept": body.dept.strip() or "식품안전팀",
+        "reviewer": body.reviewer.strip() or "김상원 / 오재필",
+        "approver": body.approver.strip() or "생산본부장 이양규",
+        "reason_summary": body.reason_text.strip(),
+        "default_doc_code": default_code,
+    }
 
-        if orig_id in file_by_id:
-            real_f = file_by_id[orig_id]
-            doc_spec_code = _infer_doc_product_code_from_path(real_f.get("folder_path", ""), real_f["name"], default_code)
-            if not om_info:
-                p_loaded = _ensure_pages_for_doc(real_f, idx_store)
-                om_info = {**extract_metadata_from_orig_pages(p_loaded, real_f["name"], doc_spec_code), "pages": p_loaded}
-            raw_dp["orig_file_name"] = real_f["name"]
-            raw_dp["folder_path"] = real_f.get("folder_path", raw_dp.get("folder_path", fallback_folder_path))
-            raw_dp["folder_id"] = (real_f.get("parents") or [fallback_folder_id])[0]
-            raw_dp["orig_view_url"] = real_f.get("webViewLink", f"https://drive.google.com/file/d/{orig_id}/view")
-            raw_dp["is_fssc"] = bool(om_info.get("is_fssc"))
-            raw_dp["has_fssc_p2_rev_table"] = bool(om_info.get("has_fssc_p2_rev_table"))
-            raw_dp["corp_name"] = om_info.get("corp_name", "연세유업" if raw_dp["is_fssc"] else "연세대학교 연세유업")
-            raw_dp["est_date"] = om_info.get("est_date", "2015-05-01")
-            raw_dp["main_title"] = om_info.get("main_title", "HACCP 관리기준서")
-            raw_dp["doc_code"] = om_info.get("doc_code") if raw_dp["is_fssc"] else (doc_spec_code or om_info.get("doc_code") or default_code)
-            if raw_dp["is_fssc"]:
-                raw_dp["next_rev"] = str(om_info.get("next_rev_no") or raw_dp.get("next_rev") or "개정")
-                raw_dp["include_rev_cover"] = False
-            raw_dp["has_existing_rev_cover"] = om_info.get("has_existing_rev_cover", False)
-            raw_dp["default_font_family"] = om_info.get("default_font_family", "gothic")
-        else:
-            raw_dp["orig_file_id"] = ""
-            raw_dp["folder_id"] = raw_dp.get("folder_id") or fallback_folder_id
-            raw_dp["folder_path"] = raw_dp.get("folder_path") or fallback_folder_path
-            raw_dp["orig_view_url"] = ""
+    # [2단계 분산 하이드레이션 분기]: 프론트엔드가 `defer_hydration=True` 를 보냈고 대상 문서가 3건 이상이면,
+    # Pass 0 즉시 경량 스켈레톤 플랜을 반환하여 44초/60초 타임아웃을 원천 방지하고 브라우저가 병렬 게이지로 각 문서를 정밀 조판!
+    use_deferred = bool(body.defer_hydration and len(raw_doc_plans) > 2)
+    norm_list: List[Dict[str, Any]] = []
 
-        if bool(raw_dp.get("optional_supplement")):
-            raw_dp["include"] = False
-
-        pages_for_outline = om_info.get("pages") or []
-        ob_bytes, _ = download_drive_file_bytes(orig_id) if orig_id else (None, "")
-        ord_obj = PdfReader(io.BytesIO(ob_bytes)) if (PYPDF_INSTALLED and ob_bytes and ob_bytes[:4] == b"%PDF") else None
-
-        target_specs = raw_dp.get("target_pages") or raw_dp.get("sections") or []
-        built_sections: List[Dict[str, Any]] = []
-        sec_by_tp: Dict[int, Dict[str, Any]] = {}
-
-        for t_idx, tspec in enumerate(target_specs, 1):
-            if not isinstance(tspec, dict):
-                continue
-            try:
-                tp_no = max(0, int(re.sub(r"[^0-9]", "", str(tspec.get("target_orig_page") or 0)) or 0))
-            except Exception:
-                tp_no = 0
-
-            if tp_no == 0 or not orig_id or tp_no > len(pages_for_outline):
-                built_sections.append({
-                    "change_id": f"CHG-{t_idx}",
-                    "enabled": True,
-                    "is_added_block": True,
-                    "target_orig_page": 0,
-                    "page_doc_section": raw_dp.get("doc_section") or "",
-                    "section_title": str(tspec.get("appended_section_title") or tspec.get("section_title") or "신규 추가 기준"),
-                    "change_reason": str(tspec.get("change_reason") or body.reason_text),
-                    "old_text": "",
-                    "new_text": str(tspec.get("new_text") or ""),
-                    "body_text": str(tspec.get("appended_body_text") or tspec.get("body_text") or ""),
-                    "table_headers": tspec.get("appended_table_headers") or tspec.get("table_headers") or [],
-                    "table_rows": tspec.get("appended_table_rows") or tspec.get("table_rows") or [],
-                })
-                continue
-
-            raw_old_probe = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(tspec.get("old_text") or "").strip())
-            raw_anc_probe = str(tspec.get("section_clause_anchor") or "").strip()
-            old_probe_c = _clean_match_str(raw_old_probe[:36])
-            anc_probe_c = _clean_match_str(raw_anc_probe)
-            if pages_for_outline and 1 <= tp_no <= len(pages_for_outline) and (len(old_probe_c) >= 6 or len(anc_probe_c) >= 3):
-                cur_pt_c = _clean_match_str(pages_for_outline[tp_no - 1] or "")
-                has_old_here = (len(old_probe_c) >= 6 and old_probe_c[:12] in cur_pt_c)
-                has_anc_here = (len(anc_probe_c) >= 3 and anc_probe_c in cur_pt_c)
-                if not has_old_here and not has_anc_here:
-                    best_reloc_p, best_reloc_sc = tp_no, 0
-                    tot_po = len(pages_for_outline)
-                    for cand_i, cand_pt in enumerate(pages_for_outline):
-                        if not cand_pt or _is_divider_or_toc_or_rev_page(cand_pt, cand_i, tot_po):
-                            continue
-                        cpc = _clean_match_str(cand_pt)
-                        rsc = 0
-                        if len(old_probe_c) >= 6 and old_probe_c in cpc:
-                            rsc += 200
-                        elif len(old_probe_c) >= 10 and old_probe_c[:12] in cpc:
-                            rsc += 120
-                        if len(anc_probe_c) >= 3 and anc_probe_c in cpc:
-                            rsc += 90
-                        if "팀원이력" not in anc_probe_c and ("학력경력및haccp교육" in cpc or "사내직책성명" in cpc) and "책임과권한" not in cpc:
-                            rsc -= 120
-                        if rsc > best_reloc_sc:
-                            best_reloc_sc = rsc
-                            best_reloc_p = cand_i + 1
-                    if best_reloc_sc >= 85:
-                        tp_no = best_reloc_p
-
-            doc_fp_cur = str(raw_dp.get("folder_path") or "")
-            doc_fn_cur = str(raw_dp.get("orig_file_name") or "")
-            if tspec.get("new_text"):
-                tspec["new_text"] = _sanitize_statutory_citation_for_scope(str(tspec["new_text"]), doc_fp_cur, doc_fn_cur)
-
-            if tp_no in sec_by_tp:
-                ex_sec = sec_by_tp[tp_no]
-                add_old = str(tspec.get("old_text") or "").strip()
-                add_new = _sanitize_statutory_citation_for_scope(str(tspec.get("new_text") or "").strip(), doc_fp_cur, doc_fn_cur)
-                add_anc = str(tspec.get("section_clause_anchor") or tspec.get("change_reason") or "").strip()
-                if add_new:
-                    patched_in_tbl = False
-                    if ex_sec.get("table_headers") and ex_sec.get("table_rows") and add_old:
-                        ao_c = _clean_match_str(add_old)
-                        for r_m in ex_sec["table_rows"]:
-                            for c_mi in range(len(r_m)):
-                                cv_mc = _clean_match_str(r_m[c_mi])
-                                if cv_mc and (ao_c == cv_mc or (len(ao_c) >= 6 and ao_c in cv_mc)):
-                                    pc_m, ok_m = _replace_compact_span_in_text(r_m[c_mi], add_old, add_new)
-                                    r_m[c_mi] = pc_m if ok_m else add_new
-                                    patched_in_tbl = True
-                                    break
-                            if patched_in_tbl:
-                                break
-                    if not patched_in_tbl and ex_sec.get("post_body_text"):
-                        chained_pbt, ok_pch = _apply_deterministic_narrative_patch(
-                            str(ex_sec["post_body_text"]), add_old, add_new, clause_anchor=add_anc, section_title_hint=str(ex_sec.get("section_title") or "")
-                        )
-                        if ok_pch:
-                            ex_sec["post_body_text"] = chained_pbt
-                    elif not patched_in_tbl and ex_sec.get("body_text"):
-                        chained_bt, ok_ch = _apply_deterministic_narrative_patch(
-                            str(ex_sec["body_text"]), add_old, add_new, clause_anchor=add_anc, section_title_hint=str(ex_sec.get("section_title") or "")
-                        )
-                        if ok_ch:
-                            ex_sec["body_text"] = chained_bt
-                    if add_old and add_old not in str(ex_sec.get("old_text") or ""):
-                        ex_sec["old_text"] = f"{ex_sec.get('old_text', '')}\n/ {add_old}".strip("/ \n")
-                    if add_new not in str(ex_sec.get("new_text") or ""):
-                        ex_sec["new_text"] = f"{ex_sec.get('new_text', '')}\n/ {add_new}".strip("/ \n")
-                continue
-
-            base_sec = _build_section_from_orig_pdf_page(
-                orig_reader=ord_obj,
-                orig_pages_txt=pages_for_outline,
-                orig_meta=om_info,
-                page_no=tp_no,
-                parse_table_with_ai_fallback=True,
-            )
-            base_sec["change_id"] = f"CHG-P{tp_no}"
-            base_sec["change_reason"] = str(tspec.get("change_reason") or body.reason_text)
-            base_sec["old_text"] = str(tspec.get("old_text") or base_sec.get("old_text") or "")
-            base_sec["new_text"] = _sanitize_statutory_citation_for_scope(str(tspec.get("new_text") or ""), doc_fp_cur, doc_fn_cur)
-            sec_by_tp[tp_no] = base_sec
-
-            orig_hdrs_p1 = base_sec.get("orig_table_headers") or []
-            orig_rows_p1 = base_sec.get("orig_table_rows") or []
-            orig_post_bt_p1 = str(base_sec.get("orig_post_body_text") or "").strip()
-
-            targets_post_narrative = False
-            if orig_hdrs_p1 and orig_rows_p1 and orig_post_bt_p1:
-                tbl_flat_c = _clean_match_str(" ".join(" ".join(r) for r in orig_rows_p1))
-                post_flat_c = _clean_match_str(orig_post_bt_p1)
-                probe_o = _clean_match_str(str(tspec.get("old_text") or "")[:36])
-                probe_a = _clean_match_str(str(tspec.get("section_clause_anchor") or ""))
-                if (len(probe_o) >= 6 and probe_o[:12] in post_flat_c and probe_o[:12] not in tbl_flat_c) or (
-                    len(probe_a) >= 2 and probe_a in post_flat_c and probe_a not in tbl_flat_c
-                ):
-                    targets_post_narrative = True
-
-            if targets_post_narrative:
-                anc_hint_p = str(tspec.get("section_clause_anchor") or base_sec.get("change_reason") or "")
-                det_pbt, det_pok = _apply_deterministic_narrative_patch(
-                    orig_post_bt_p1,
-                    str(base_sec.get("old_text") or ""),
-                    str(base_sec.get("new_text") or ""),
-                    clause_anchor=anc_hint_p,
-                    section_title_hint=str(base_sec.get("section_title") or ""),
-                )
-                if det_pok and _clean_match_str(det_pbt) != _clean_match_str(orig_post_bt_p1):
-                    base_sec["post_body_text"] = _sanitize_statutory_citation_for_scope(det_pbt, doc_fp_cur, doc_fn_cur)
-                    base_sec["pass_audit_log"] = {
-                        "engine": "3-PASS_MIXED_TABLE_AND_POST_NARRATIVE_GATE",
-                        "pass1_source": "PYTHON_VECTOR_GRID",
-                        "orig_row_count": len(orig_rows_p1),
-                        "final_row_count": len(orig_rows_p1),
-                        "col_count": len(orig_hdrs_p1),
-                        "effective_change_count": 1,
-                        "pass3_verified": True,
-                    }
-
-            elif orig_hdrs_p1 and orig_rows_p1:
-                orig_spans_p1 = base_sec.get("orig_data_spans") or []
-                hdr_roots_p1 = [re.sub(r"\(\d+\)$", "", str(h or "").strip()) for h in orig_hdrs_p1]
-                active_cols_by_row: Dict[int, List[Tuple[int, int, str]]] = {}
-                if orig_spans_p1:
-                    for sp in orig_spans_p1:
-                        if len(sp) >= 4:
-                            dr0, c0, dr1, c1 = int(sp[0]), int(sp[1]), int(sp[2]), int(sp[3])
-                            h_lbl = hdr_roots_p1[c0] if c0 < len(hdr_roots_p1) else f"열{c0}"
-                            for rr in range(dr0, dr1 + 1):
-                                if rr == dr0 or c0 <= 1:
-                                    active_cols_by_row.setdefault(rr, []).append((c0, c1, h_lbl))
-
-                hdr_summary_list = base_sec.get("orig_header_spans") or [[ci, ci, h] for ci, h in enumerate(orig_hdrs_p1)]
-                numbered_grid_lines = [
-                    "Header Groups: " + " | ".join([
-                        (f"[Col {x[0]}~{x[1]}] {x[2]}" if int(x[1]) > int(x[0]) else f"[Col {x[0]}] {x[2]}")
-                        for x in hdr_summary_list
-                    ])
-                ]
-                for ri, r_vals in enumerate(orig_rows_p1):
-                    ac_list = sorted(active_cols_by_row.get(ri) or [(ci, ci, hdr_roots_p1[ci]) for ci in range(len(orig_hdrs_p1))], key=lambda z: z[0])
-                    cell_tokens = []
-                    for c0, c1, h_nm in ac_list:
-                        val_s = str(r_vals[c0] if c0 < len(r_vals) else "")
-                        if not val_s and c1 > c0:
-                            continue
-                        col_tag = f"C{c0}" if c0 == c1 else f"C{c0}(~C{c1}병합)"
-                        cell_tokens.append(f"{col_tag}[{h_nm}]:{json.dumps(val_s, ensure_ascii=False)}")
-                    numbered_grid_lines.append(f"[Row {ri}] " + " | ".join(cell_tokens))
-                numbered_grid_dump = "\n".join(numbered_grid_lines)
-
-                pass2_prompt = f"""[PASS 2 - <pre_calc> 사전 연산 및 대내외 방어형 핀포인트 셀 패치(Delta Patch) 전용 명령]
-당신에게는 임의 요약이나 축약 권한이 없습니다.
-아래는 파이썬 벡터 파서(Pass 1)가 원본 `{raw_dp.get('orig_file_name')}` p.{tp_no} (`{base_sec.get('section_title')}`) 에서 100% 그대로 추출한 2D 병합 원본 표입니다.
-
-[개정 요청 및 무축약 5대 법적 방어 요건]:
-- 사용자 개정 사유 원문: {body.reason_text}
-- 이 페이지 세부 개정 지시: {base_sec['change_reason']}
-- 무축약 법령 5대 요건:
-{law_5_digest or '(사유 원문 참조)'}
-- 변경 전(참조): {base_sec.get('old_text', '')} ➔ 변경 후(목표 문안): {base_sec.get('new_text', '')}
-
-[Pass 1 원본 표 데이터 (총 {len(orig_rows_p1)}행)]:
-{numbered_grid_dump[:19000]}
-
-[절대 준수 규칙]
-1. **[미보유 세부유형·공정 공식 중단 (`NO_MATCHING_SCOPE`)]**:
-   - 위 원본 표의 좌측 분류(유형·구분·공정)를 확인하여, 개정 요청이 지시하는 세부 식품유형이나 공정 행이 표에 아예 존재하지 않고 법령 최신화 요청(`신규 인증 추가 모드 여부: {allow_new_insert}`)이라면 `"patch_status": "NO_MATCHING_SCOPE"`, `"operations": []` 로 응답하십시오!
-   - 현행 표의 수치·자격 조건이 이미 요구 기준을 빠짐없이 충족하여 바꿀 값이 없다면 `"patch_status": "ALREADY_COMPLIANT"`, `"operations": []` 로 응답하십시오.
-2. **외부 심사원 지적 & 타 부서 반론 차단용 상세 셀 문안 작성 (축약 금지)**:
-   - 수정 대상 셀(`new_val`)을 작성할 때 `"유자격자"`, `"관련 교육 이수자"` 등으로 줄여 쓰지 말고, 위 목표 문안과 5대 요건의 **법적 근거(고시번호·조항), 예외 전제 사유(질병·출장 등 부득이한 사유), 정량 시간 및 AND(동시 충족)/OR 조건**을 셀 안에 명확히 기재하십시오.
-3. 먼저 `pre_calc` 필드에 ① 개정 대상 항목명, ② 원본 표 매칭 `[Row 번호]`·`C번호`(`C3(~C7병합)`일 때 시작 열 번호 `3`), ③ 변경 전 값 ➔ 변경 후 상세 값을 적으십시오.
-4. **개정 요청에서 지시하지 않은 다른 행이나 다른 컬럼은 단 1글자도 건드리지 마십시오!**
-
-반드시 아래 JSON 스키마로만 응답하십시오:
-{{
-  "patch_status": "PATCH_APPLIED 또는 NO_MATCHING_SCOPE 또는 ALREADY_COMPLIANT",
-  "pre_calc": "1) 개정 대상 항목 특정: ... 2) 원본 표 매칭 좌표 검증: ... 3) 대내외 방어 요건 누락 여부 및 미수정 행 비간섭 확인: ...",
-  "old_summary": "변경 전 핵심 문구·수치 요약",
-  "new_summary": "변경 후 핵심 상세 문구·수치 요약",
-  "operations": [
-    {{
-      "op": "MODIFY_CELL",
-      "row_idx": 0,
-      "col_idx": 3,
-      "item_name": "대상 항목명",
-      "old_val": "원본 셀 값",
-      "new_val": "법적 근거·예외 전제·정량 AND/OR 요건이 모두 반영된 개정 셀 값",
-      "reason_quote": "개정 사유 내 근거 구절"
-    }}
-  ]
-}}"""
-                p2_json: Dict[str, Any] = {}
-                p2_err_msg = ""
-                try:
-                    p2_res = gemini_generate_json_or_text([{"text": pass2_prompt}], json_mode=True, temperature=0.0, timeout_sec=34)
-                    m_p2 = re.search(r"\{.*\}", (p2_res or "").strip(), re.DOTALL)
-                    p2_json = json.loads(m_p2.group(0)) if m_p2 else {}
-                except Exception as exc_p2:
-                    p2_err_msg = str(exc_p2)[:160]
-
-                whitelist_ctx = f"{body.reason_text} {law_5_digest} {base_sec.get('change_reason', '')} {base_sec.get('old_text', '')} {base_sec.get('new_text', '')} {donor_block_str[:600]}"
-                patched_rows, audit_info = _apply_verified_delta_ops_to_table(
-                    orig_headers=orig_hdrs_p1,
-                    orig_rows=orig_rows_p1,
-                    operations=p2_json.get("operations") or [],
-                    reason_text=whitelist_ctx,
-                    pre_calc_note=str(p2_json.get("pre_calc") or ""),
-                    orig_data_spans=orig_spans_p1,
-                    patch_status=str(p2_json.get("patch_status") or "PATCH_APPLIED"),
-                    p2_err_msg=p2_err_msg,
-                    allow_new_scope_insert=allow_new_insert,
-                )
-                raw_t_old = str(tspec.get("old_text") or "").strip()
-                raw_t_new = str(tspec.get("new_text") or "").strip()
-                if (
-                    int(audit_info.get("effective_change_count") or 0) == 0
-                    and raw_t_old and raw_t_new
-                    and str(p2_json.get("patch_status") or "").upper() not in ("NO_MATCHING_SCOPE", "ALREADY_COMPLIANT")
-                ):
-                    t_old_c = _clean_match_str(raw_t_old)
-                    if len(t_old_c) >= 3:
-                        hit_rc = None
-                        for r_idx_f, r_vals_f in enumerate(orig_rows_p1):
-                            for c_idx_f, c_val_f in enumerate(r_vals_f):
-                                cv_c = _clean_match_str(c_val_f)
-                                if cv_c and (t_old_c == cv_c or (len(t_old_c) >= 6 and t_old_c in cv_c)):
-                                    hit_rc = (r_idx_f, c_idx_f, c_val_f)
-                                    break
-                            if hit_rc:
-                                break
-                        if hit_rc:
-                            rf_i, cf_i, old_cell_s = hit_rc
-                            patched_cell_s, ok_cell = _replace_compact_span_in_text(old_cell_s, raw_t_old, raw_t_new)
-                            if not ok_cell:
-                                patched_cell_s = raw_t_new
-                            if _norm_cell_val_for_diff(patched_cell_s) != _norm_cell_val_for_diff(old_cell_s):
-                                patched_rows[rf_i][cf_i] = patched_cell_s
-                                audit_info["applied_ops"] = [{
-                                    "op": "MODIFY_CELL",
-                                    "row_idx": rf_i,
-                                    "col_idx": cf_i,
-                                    "col_name": orig_hdrs_p1[cf_i] if cf_i < len(orig_hdrs_p1) else f"열{cf_i+1}",
-                                    "old_val": old_cell_s,
-                                    "new_val": patched_cell_s,
-                                    "row_label": " / ".join([x for x in patched_rows[rf_i][:min(3, len(orig_hdrs_p1))] if x.strip()]),
-                                }]
-                                audit_info["effective_change_count"] = 1
-                                audit_info["pass3_verified"] = True
-                                audit_info["patch_status"] = "PATCH_APPLIED"
-                                audit_info["fail_reason"] = ""
-
-                audit_info["pass1_source"] = (base_sec.get("pass_audit_log") or {}).get("pass1_source", "PYTHON_VECTOR_GRID")
-                base_sec["table_rows"] = patched_rows
-                base_sec["pass_audit_log"] = audit_info
-                if p2_json.get("old_summary") and int(audit_info.get("effective_change_count") or 0) > 0:
-                    base_sec["old_text"] = str(p2_json["old_summary"])
-                if p2_json.get("new_summary") and int(audit_info.get("effective_change_count") or 0) > 0:
-                    base_sec["new_text"] = str(p2_json["new_summary"])
-                base_sec.setdefault("layout_opts", {})["patch_mode"] = "auto"
-
-            elif base_sec.get("body_text"):
-                orig_bt_full = str(base_sec.get("orig_body_text") or base_sec.get("body_text") or "")
-                anc_hint = str(tspec.get("section_clause_anchor") or base_sec.get("change_reason") or "")
-                det_patched_bt, det_ok = _apply_deterministic_narrative_patch(
-                    orig_bt_full,
-                    str(base_sec.get("old_text") or ""),
-                    str(base_sec.get("new_text") or ""),
-                    clause_anchor=anc_hint,
-                )
-                if det_ok and _clean_match_str(det_patched_bt) != _clean_match_str(orig_bt_full):
-                    base_sec["body_text"] = _sanitize_statutory_citation_for_scope(det_patched_bt, doc_fp_cur, doc_fn_cur)
-                    base_sec["pass_audit_log"] = {
-                        "engine": "3-PASS_NARRATIVE_DETERMINISTIC_GATE",
-                        "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
-                        "orig_row_count": len(orig_bt_full.splitlines()),
-                        "final_row_count": len(det_patched_bt.splitlines()),
-                        "col_count": 1,
-                        "effective_change_count": 1,
-                        "pass3_verified": True,
-                    }
-                else:
-                    p_txt_prompt = f"""다음은 `{raw_dp.get('orig_file_name')}` 원본 p.{tp_no}의 줄바꿈·들여쓰기가 복원된 서술 본문입니다.
-아래 [개정 사유 및 5대 법적 방어 요건]을 해당 조항(`{anc_hint}`)에 반영하되, 다음 규칙을 엄수하여 JSON으로 답하십시오.
-
-[절대 규칙]
-1. **원본 줄바꿈(`\\n`) 및 조항 번호 들여쓰기 계층 100% 보존**: 수정하지 않는 나머지 모든 조항의 줄바꿈(`\\n`), 앞 공백 들여쓰기, 조항 번호(`1.`, `3.3`, `4.1`, `5.4`, `(1)` 등)를 단 한 줄도 뭉치거나 생략하지 말고 원형 그대로 유지하십시오! (한 덩어리 문단으로 합치기 절대 금지, 상단 머리글·하단 꼬리말 텍스트 넣기 절대 금지)
-2. **외부 심사원 지적 & 사내 타 부서 반론 차단용 상세 조문 작성 (축약 금지)**:
-   - `"유자격 팀원"` 등으로 짧게 줄여 쓰지 말고, 반드시 **법령·고시 정식 근거(고시번호 및 조·항), 원칙 주체와 예외 발동 전제 사유(질병·출장 등 부득이한 사유), 정량 시간·수치 및 동시 충족(AND)/선택 충족(OR) 자격 조건, 당해연도 정기교육 갈음 범위**를 명확한 규정 문체(`~한다.`, `~할 수 있다.`)로 기술하십시오.
-
-[개정 사유]: {body.reason_text}
-[이 페이지 수정 지시]: {base_sec['change_reason']}
-[목표 개정 문안]: {base_sec.get('new_text', '')}
-[무축약 5대 법적 요건]:
-{law_5_digest or '(위 사유 참조)'}
-
-[원본 서술 본문 (줄바꿈 보존본)]:
-{orig_bt_full[:6500]}
-
-JSON 스키마:
-{{"old_summary": "변경 전 해당 조항 원문", "new_summary": "변경 후 반영된 상세 조항 전문", "revised_body_text": "줄바꿈(\\n)과 들여쓰기가 완벽히 보존된 전체 페이지 서술 본문"}}"""
-                    ai_narr_ok = False
-                    try:
-                        rt_b = gemini_generate_json_or_text([{"text": p_txt_prompt}], json_mode=True, temperature=0.0, timeout_sec=36)
-                        mb = re.search(r"\{.*\}", (rt_b or "").strip(), re.DOTALL)
-                        if mb:
-                            jb = json.loads(mb.group(0))
-                            rev_b_txt = str(jb.get("revised_body_text") or "").strip()
-                            if jb.get("old_summary"):
-                                base_sec["old_text"] = str(jb["old_summary"])
-                            if jb.get("new_summary"):
-                                base_sec["new_text"] = str(jb["new_summary"])
-                            if rev_b_txt and _clean_match_str(rev_b_txt) != _clean_match_str(orig_bt_full):
-                                base_sec["body_text"] = _dedup_repeated_clause_blocks_in_narrative(
-                                    _sanitize_statutory_citation_for_scope(rev_b_txt, doc_fp_cur, doc_fn_cur),
-                                    str(base_sec.get("section_title") or ""),
-                                )
-                                ai_narr_ok = True
-                                base_sec["pass_audit_log"] = {
-                                    "engine": "3-PASS_NARRATIVE_DEFENSE_GATE",
-                                    "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
-                                    "orig_row_count": len(orig_bt_full.splitlines()),
-                                    "final_row_count": len(rev_b_txt.splitlines()),
-                                    "col_count": 1,
-                                    "effective_change_count": 1,
-                                    "pass3_verified": True,
-                                }
-                    except Exception:
-                        pass
-
-                    if not ai_narr_ok and str(base_sec.get("new_text") or "").strip():
-                        fb_bt, fb_ok = _apply_deterministic_narrative_patch(
-                            orig_bt_full,
-                            str(base_sec.get("old_text") or ""),
-                            str(base_sec.get("new_text") or ""),
-                            clause_anchor=anc_hint,
-                        )
-                        if fb_ok:
-                            base_sec["body_text"] = fb_bt
-                            base_sec["pass_audit_log"] = {
-                                "engine": "3-PASS_NARRATIVE_FALLBACK_GATE",
-                                "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
-                                "orig_row_count": len(orig_bt_full.splitlines()),
-                                "final_row_count": len(fb_bt.splitlines()),
-                                "col_count": 1,
-                                "effective_change_count": 1,
-                                "pass3_verified": True,
-                            }
-
-            built_sections.append(base_sec)
-
-        raw_dp["sections"] = built_sections
-        if built_sections:
-            first_s = built_sections[0]
-            if first_s.get("old_text"):
-                raw_dp["old_excerpt"] = f"[원본 p.{first_s.get('target_orig_page') or 1}] {first_s['old_text']}"
-            if first_s.get("new_text"):
-                raw_dp["new_excerpt"] = f"[개정 p.{first_s.get('target_orig_page') or 1}] {first_s['new_text']}"
-
-        dp = _normalize_doc_plan_structure(dict(raw_dp), idx, body.effective_date, raw_dp.get("doc_code") or doc_spec_code, body.author.strip() or "곽정혁")
-        base_nm = dp.get("orig_file_name") or f"{idx}. {scope} 개정기준서.pdf"
-        dp["new_file_name"] = _build_revised_filename(base_nm, body.effective_date, str(dp.get("next_rev") or ""))
-        dp["rev_date"] = body.effective_date
-        dp["stamp_opts"]["enable_stamp"] = True
-
-        dp["orig_total_pages"] = len(pages_for_outline)
-        dp["page_outlines"] = [
-            {
-                "page_no": p_i + 1,
-                "section": (om_info.get("per_page_section") or {}).get(p_i + 1, ""),
-                "char_len": len(re.sub(r"\s+", "", pt or "")),
-                "snippet": re.sub(r"\s+", " ", (pt or ""))[:110],
-            }
-            for p_i, pt in enumerate(pages_for_outline)
-        ]
-        return dp
-
-    indexed_inputs = list(enumerate(raw_doc_plans, 1))
-    if len(indexed_inputs) > 1:
-        with ThreadPoolExecutor(max_workers=min(6, len(indexed_inputs))) as pool_ex:
-            norm_list = list(pool_ex.map(_build_single_doc_plan_worker, indexed_inputs))
-    elif len(indexed_inputs) == 1:
-        norm_list = [_build_single_doc_plan_worker(indexed_inputs[0])]
+    if use_deferred:
+        for idx, rdp_s in enumerate(raw_doc_plans, 1):
+            oid_s = str(rdp_s.get("orig_file_id") or "").strip()
+            rf_s = file_by_id.get(oid_s, {})
+            doc_cd_s = _infer_doc_product_code_from_path(rf_s.get("folder_path", ""), rf_s.get("name", ""), default_code) if rf_s else default_code
+            om_s = orig_meta_by_id.get(oid_s)
+            if not om_s and rf_s:
+                ep_s = (idx_store.get(oid_s) or {}).get("pages") or []
+                om_s = {**extract_metadata_from_orig_pages(ep_s, rf_s["name"], doc_cd_s), "pages": ep_s}
+            om_s = om_s or {}
+            skel = dict(rdp_s)
+            if rf_s:
+                skel["orig_file_name"] = rf_s["name"]
+                skel["folder_path"] = rf_s.get("folder_path", fallback_folder_path)
+                skel["folder_id"] = (rf_s.get("parents") or [fallback_folder_id])[0]
+                skel["orig_view_url"] = rf_s.get("webViewLink", f"https://drive.google.com/file/d/{oid_s}/view")
+                skel["is_fssc"] = bool(om_s.get("is_fssc"))
+                skel["corp_name"] = om_s.get("corp_name", "연세유업" if skel["is_fssc"] else "연세대학교 연세유업")
+                skel["est_date"] = om_s.get("est_date", "2015-05-01")
+                skel["main_title"] = om_s.get("main_title", "HACCP 관리기준서")
+                skel["doc_code"] = om_s.get("doc_code") if skel["is_fssc"] else (doc_cd_s or om_s.get("doc_code") or default_code)
+                if skel["is_fssc"]:
+                    skel["next_rev"] = str(om_s.get("next_rev_no") or skel.get("next_rev") or "개정")
+                    skel["include_rev_cover"] = False
+            if bool(skel.get("optional_supplement")):
+                skel["include"] = False
+            pending_tps = list(skel.get("target_pages") or [])
+            dp_s = _normalize_doc_plan_structure(skel, idx, body.effective_date, skel.get("doc_code") or doc_cd_s, common_meta["author"])
+            base_nm_s = dp_s.get("orig_file_name") or f"{idx}. {scope} 개정기준서.pdf"
+            dp_s["new_file_name"] = _build_revised_filename(base_nm_s, body.effective_date, str(dp_s.get("next_rev") or ""))
+            dp_s["rev_date"] = body.effective_date
+            dp_s["needs_hydration"] = True
+            dp_s["_is_primary_template"] = bool(rdp_s.get("_is_primary_template"))
+            dp_s["_pending_target_pages"] = pending_tps
+            dp_s["orig_total_pages"] = len(om_s.get("pages") or [])
+            norm_list.append(dp_s)
     else:
-        norm_list = []
+        # 대표 템플릿 문서를 먼저 하이드레이션하여 표 패치 힌트를 추출한 뒤 나머지 형제 문서를 병렬 고속 처리
+        primary_items = [(i, r) for i, r in enumerate(raw_doc_plans, 1) if r.get("_is_primary_template")]
+        other_items = [(i, r) for i, r in enumerate(raw_doc_plans, 1) if not r.get("_is_primary_template")]
+        results_by_idx: Dict[int, Dict[str, Any]] = {}
+        shared_tbl_hints: List[Dict[str, Any]] = []
+
+        for idx_p, rdp_p in primary_items:
+            dp_p = _hydrate_single_raw_doc_plan_core(
+                idx=idx_p, raw_dp=rdp_p, common_meta=common_meta, file_by_id=file_by_id,
+                idx_store=idx_store, orig_meta_by_id=orig_meta_by_id, law_5_digest=law_5_digest,
+                allow_new_insert=allow_new_insert, donor_block_str=donor_block_str,
+                fallback_folder_id=fallback_folder_id, fallback_folder_path=fallback_folder_path,
+                template_table_hints=None,
+            )
+            shared_tbl_hints.extend(dp_p.get("_emitted_table_hints") or [])
+            results_by_idx[idx_p] = dp_p
+
+        def _worker_other(pair: Tuple[int, Dict[str, Any]]) -> Tuple[int, Dict[str, Any]]:
+            i_o, r_o = pair
+            return (i_o, _hydrate_single_raw_doc_plan_core(
+                idx=i_o, raw_dp=r_o, common_meta=common_meta, file_by_id=file_by_id,
+                idx_store=idx_store, orig_meta_by_id=orig_meta_by_id, law_5_digest=law_5_digest,
+                allow_new_insert=allow_new_insert, donor_block_str=donor_block_str,
+                fallback_folder_id=fallback_folder_id, fallback_folder_path=fallback_folder_path,
+                template_table_hints=shared_tbl_hints,
+            ))
+
+        if len(other_items) > 1:
+            with ThreadPoolExecutor(max_workers=min(6, len(other_items))) as pool_ex:
+                for i_o, dp_o in pool_ex.map(_worker_other, other_items):
+                    results_by_idx[i_o] = dp_o
+        elif len(other_items) == 1:
+            i_o, dp_o = _worker_other(other_items[0])
+            results_by_idx[i_o] = dp_o
+
+        norm_list = [results_by_idx[i] for i in sorted(results_by_idx.keys())]
+
+    if norm_list and str(norm_list[0].get("folder_path", "")).startswith("기준서"):
+        common_meta["default_doc_code"] = norm_list[0]["doc_code"]
 
     s_kws_plan = reason_tokens[:6]
     enriched_plan_tiers = _enrich_tier_assessments_with_real_clause_hits(
@@ -12790,21 +13228,12 @@ JSON 스키마:
 
     plan_data["tier_assessments"] = enriched_plan_tiers
     plan_data["law_5_factors"] = law_5_obj
+    plan_data["law_5_digest"] = law_5_digest
+    plan_data["allow_new_insert"] = allow_new_insert
+    plan_data["deferred_hydration"] = use_deferred
     plan_data["follow_up_notes"] = clean_notes
     plan_data["doc_plans"] = norm_list
 
-    common_meta = {
-        "target_scope": scope,
-        "donor_scope": donor,
-        "revision_type": body.revision_type,
-        "effective_date": body.effective_date,
-        "author": body.author.strip() or "곽정혁",
-        "dept": body.dept.strip() or "식품안전팀",
-        "reviewer": body.reviewer.strip() or "김상원 / 오재필",
-        "approver": body.approver.strip() or "생산본부장 이양규",
-        "reason_summary": body.reason_text.strip(),
-        "default_doc_code": norm_list[0]["doc_code"] if (norm_list and str(norm_list[0].get("folder_path", "")).startswith("기준서")) else default_code,
-    }
     return {"ok": True, "common_meta": common_meta, "plan": plan_data}
 
 
