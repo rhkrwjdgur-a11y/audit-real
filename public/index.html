@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-27 10:45 KST — 심사 대응 모드 + 3대 문서체계(1순위 HACCP ➔ 2순위 선행요건 ➔ 3순위 FSSC) 전수대조 성적표 · 법령 5대요건 무축약 분해 · FSSC 3분할 표준양식 · 전 페이지 개정일자 통일 반영본 -->
+<!-- Build: 2026-12-27 15:05 KST — 심사 대응 모드 + 3대 문서체계 전수대조 + HWP 서술/표 PDF 양방향 실반영 + 표지 DATE/전 페이지 개정일자 스탬프 시뮬레이션 완결본 -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -8150,14 +8150,14 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                 <div style="white-space:pre-line;">${esc(sec.old_text || curDoc.old_excerpt || '(신규 추가 블록)')}</div>
               </div>
               <div class="diff-new-box">
-                <strong style="color:#065F46; display:block; margin-bottom:3px;">[변경 후 반영 요약]</strong>
+                <strong style="color:#065F46; display:block; margin-bottom:3px;">[변경 후 반영 문안 · 요약 (수정 시 PDF 본문·표 자동 연동)]</strong>
                 <input class="form-input" style="font-size:12px;" value="${esc(sec.new_text || sec.change_reason || '')}"
-                  onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].new_text=this.value; markRevisionDraftDirty(); renderMainShell();" />
+                  onchange="(function(val){ const sObj=REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}]; const prevNew=String(sObj.new_text||'').trim(); const oldT=String(sObj.old_text||'').trim(); sObj.new_text=val; if(val.trim()){ if(sObj.table_headers&&sObj.table_headers.length&&Array.isArray(sObj.table_rows)){ for(let ri=0; ri<sObj.table_rows.length; ri++){ for(let ci=0; ci<sObj.table_rows[ri].length; ci++){ const cv=String(sObj.table_rows[ri][ci]||'').trim(); if((prevNew&&cv===prevNew)||(oldT&&oldT.length>=3&&cv.includes(oldT))){ sObj.table_rows[ri][ci]=val; break; } } } } else { const curB=String(sObj.body_text||''); if(prevNew&&curB.includes(prevNew)){ sObj.body_text=curB.replace(prevNew, val); } else if(oldT&&curB.includes(oldT)){ sObj.body_text=curB.replace(oldT, val); } } } markRevisionDraftDirty(); renderMainShell(); scheduleLiveTunePreview(${curIdx}); })(this.value)" />
               </div>
             </div>
 
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:7px; flex-wrap:wrap;">
-              <input class="form-input" style="flex:1; min-width:200px; font-weight:800; color:var(--navy);" value="${esc(sec.section_title || '')}" placeholder="페이지 내 장·절 제목 (표만 넣을 경우 비워두셔도 됩니다)"
+              <input class="form-input" style="flex:1; min-width:200px; font-weight:800; color:var(--navy);" value="${esc(sec.section_title || '')}" placeholder="페이지 내 장·절 제목 (서술형·표 단독이면 비워두셔도 됩니다)"
                 onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].section_title=this.value; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
               <div style="display:flex; gap:5px; flex-wrap:wrap;">
                 ${hasTable ? `
@@ -8168,7 +8168,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                 `}
               </div>
             </div>
-            <textarea class="form-textarea" rows="2" style="font-size:12.4px; margin-bottom:8px;" placeholder="조항 서술 본문 (표만 있는 페이지면 비워두세요)"
+            <textarea class="form-textarea" rows="${hasTable ? 2 : 9}" style="font-size:12.4px; margin-bottom:8px; line-height:1.55;" placeholder="조항 서술 본문 전체 (줄바꿈·들여쓰기 그대로 PDF에 조판됩니다)"
               onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].body_text=this.value; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});">${esc(sec.body_text || '')}</textarea>
 
             ${hasTable ? `
