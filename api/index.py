@@ -1,4 +1,4 @@
-# Build: 2026-12-27 15:05 KST — HWP 음절간격·면채움 머리글 완벽복원 · 무머리글 규격표 오인식 차단 · 동일페이지 다중조항 누적패치 · 결정론적 서술/표 양방향 실반영 · 1면 서술 자동피팅 · 전 페이지 개정일자 통일 시뮬레이션 완결본
+# Build: 2026-12-27 17:12 KST — 표+하단서술 혼합페이지(무헤더 3행표+post_body_text) 완벽보존 · 원본 글자크기/줄간격 1:1 실측승계(억지축소 해제) · 4.1 조항번호 중복원천차단 · 좌측머리글 원본유지 · 일반식품/축산물 법령분리 시뮬레이션 완결본
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -5638,11 +5638,17 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
             "change_reason": str(sec.get("change_reason") or ""),
             "old_text": str(sec.get("old_text") or ""),
             "new_text": str(sec.get("new_text") or ""),
+            "page_doc_section_custom": bool(sec.get("page_doc_section_custom", False)),
             "body_text": str(sec.get("body_text") or ""),
+            "post_body_text": str(sec.get("post_body_text") or ""),
+            "hide_table_header": bool(sec.get("hide_table_header", False)),
             "table_headers": hdrs,
             "table_rows": t_rows,
             "orig_section_title": str(sec.get("orig_section_title") or ""),
             "orig_body_text": str(sec.get("orig_body_text") or ""),
+            "orig_post_body_text": str(sec.get("orig_post_body_text") or ""),
+            "orig_body_fs": _safe_float(sec.get("orig_body_fs"), 0.0, 18.0, 0.0),
+            "orig_body_lh": _safe_float(sec.get("orig_body_lh"), 0.0, 32.0, 0.0),
             "orig_table_headers": orig_hdrs,
             "orig_table_rows": orig_rows_norm,
             "orig_col_weights": orig_cw,
@@ -5666,7 +5672,11 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
             "col_aligns": norm_ca,
             "layout_opts": layout_opts,
         }
-        _sync_section_pending_new_text_into_payload(built_sec_item)
+        _sync_section_pending_new_text_into_payload(
+            built_sec_item,
+            folder_path=str(dp.get("folder_path") or ""),
+            file_name=str(dp.get("orig_file_name") or dp.get("new_file_name") or ""),
+        )
         norm_secs.append(built_sec_item)
     dp["sections"] = norm_secs
     return dp
@@ -5986,6 +5996,28 @@ def _smart_join_x_frags(items: List[Tuple[float, str, float]]) -> str:
         prev_x, prev_s, prev_fs = cur_x, cur_s, cur_fs
     return re.sub(r"\s+", " ", "".join(out_parts)).strip()
 
+_STANDALONE_1CHAR_KR = {"시", "수", "등", "및", "후", "전", "중", "내", "외", "간", "별", "용", "점", "건"}
+_KR_PARTICLE_HEAD_RE = re.compile(r"^(?:은|는|이|가|을|를|의|에|에서|으로|로|과|와|며|고|여|서|도|만)(?:\s|[.,)]|$)")
+_KR_HA_SUFFIX_RE = re.compile(r"^(?:고|여|며|면|는|기|도록|여야|였|였다|한다)(?:\s|[.,)]|$)")
+
+
+def _join_soft_wrapped_korean_line(prev_ln: str, next_ln: str) -> str:
+    """HWP 글자 단위 자동줄바꿈으로 단어 중간('고'+'의로', '기록하'+'고', '확'+'인한')이 끊긴 줄을 어색한 공백 없이 자연스럽게 복원"""
+    p_r = prev_ln.rstrip()
+    n_l = next_ln.lstrip()
+    if not p_r or not n_l:
+        return (p_r + " " + n_l).strip()
+    last_tok = p_r.rsplit(" ", 1)[-1]
+    first_tok = n_l.split(" ", 1)[0]
+    glue = False
+    if len(last_tok) == 1 and ("가" <= last_tok <= "힣") and last_tok not in _STANDALONE_1CHAR_KR and ("가" <= first_tok[0] <= "힣"):
+        glue = True
+    elif last_tok.endswith("하") and _KR_HA_SUFFIX_RE.match(n_l):
+        glue = True
+    elif ("가" <= last_tok[-1] <= "힣") and _KR_PARTICLE_HEAD_RE.match(n_l):
+        glue = True
+    return (p_r + n_l) if glue else (p_r + " " + n_l)
+
 
 def _verify_box_contains_doc_header_keywords(orig_page, y_bot: float, y_top: float, require_fssc: bool = False) -> bool:
     """
@@ -6177,11 +6209,109 @@ def _replace_compact_span_in_text(full_text: str, old_sub: str, new_sub: str) ->
     return (patched, _clean_match_str(patched) != _clean_match_str(ft))
 
 
+def _sanitize_statutory_citation_for_scope(text_val: str, folder_path: str = "", file_name: str = "") -> str:
+    """
+    품목별 근거 모법(일반식품=식품위생법 vs 유제품·집유장=축산물 위생관리법) 및 고시 조문 번호(제2026-60호 제20조) 정합성 교정기
+    """
+    s = str(text_val or "")
+    if not s.strip():
+        return s
+    if "2026-60" in _norm_hyphens(s) and ("교육" in s or "팀장" in s):
+        s = re.sub(r"(제2026-60호\)?\s*)제\s*21\s*조", r"\g<1>제20조", _norm_hyphens(s))
+
+    probe = _clean_match_str(f"{folder_path} {file_name}")
+    is_general_food = any(k in probe for k in ("두유", "원액두유", "음료", "환자"))
+    is_livestock = any(k in probe for k in ("우유", "멸균유", "발효유", "집유")) and not is_general_food
+
+    if is_general_food and "축산물" in s and ("위생관리법" in s or "위생법" in s):
+        if "식품위생법" in s:
+            s = re.sub(r"축산물\s*위생관리법\s*(?:및|과|·|,)\s*식품위생법", "식품위생법", s)
+            s = re.sub(r"식품위생법\s*(?:및|과|·|,)\s*축산물\s*위생관리법", "식품위생법", s)
+        else:
+            s = re.sub(r"「?축산물\s*위생관리법」?", "「식품위생법」" if "「축산물" in s else "식품위생법", s)
+        s = re.sub(r"법정\s*정기\s*교육훈련\(\s*4\s*시간\s*\)", "법정 정기교육훈련(4시간 이상, 또는 식품·축산물 통합 정기교육 6시간 이상)", s)
+    elif is_livestock and "식품위생법" in s and "축산물" not in re.sub(r"식품\s*및\s*축산물\s*안전관리인증기준", "", s):
+        s = re.sub(r"「?식품위생법」?", "「축산물 위생관리법」" if "「식품위생법」" in s else "축산물 위생관리법", s)
+    return s
+
+
+def _dedup_repeated_clause_blocks_in_narrative(body_text: str, section_title_hint: str = "") -> str:
+    if not body_text:
+        return body_text
+    raw_lines = body_text.splitlines()
+    sec_title_c = _clean_match_str(section_title_hint)
+    if sec_title_c and len(sec_title_c) >= 6:
+        raw_lines = [
+            ln for ln in raw_lines
+            if not (re.match(r"^\s*\d+\.\s+\S", ln) and _clean_match_str(ln) == sec_title_c)
+        ]
+
+    if len(raw_lines) <= 1:
+        return "\n".join(raw_lines)
+
+    clause_pat = re.compile(r"^(\s*)(\d+\.\d+(?:\.\d+)*)\s+\S")
+    top_hdr_pat = re.compile(r"^(\s*)(\d+\.)\s+([가-힣A-Za-z].{4,})")
+    next_any_re = re.compile(r"^\s*(?:\d+(?:\.\d+)*\.?|\(\d+\)|[가-하]\.|[a-z]\))\s+")
+
+    blocks: List[Dict[str, Any]] = []
+    i = 0
+    n = len(raw_lines)
+    while i < n:
+        ln = raw_lines[i]
+        m_cl = clause_pat.match(ln)
+        m_th = top_hdr_pat.match(ln) if not m_cl else None
+        if m_cl:
+            c_num = m_cl.group(2)
+            j = i + 1
+            while j < n and raw_lines[j].strip() and not next_any_re.match(raw_lines[j]):
+                j += 1
+            blk_txt = "\n".join(raw_lines[i:j])
+            blocks.append({"kind": "CLAUSE", "key": c_num, "text": blk_txt, "len": len(_clean_match_str(blk_txt))})
+            i = j
+        elif m_th:
+            h_key = f"HDR_{m_th.group(2)}_{_clean_match_str(m_th.group(3))[:8]}"
+            blocks.append({"kind": "HDR", "key": h_key, "text": ln, "len": len(_clean_match_str(ln))})
+            i += 1
+        else:
+            blocks.append({"kind": "RAW", "key": "", "text": ln, "len": len(ln)})
+            i += 1
+
+    counts: Dict[str, int] = {}
+    best_text_by_key: Dict[str, str] = {}
+    for b in blocks:
+        k = b["key"]
+        if k:
+            counts[k] = counts.get(k, 0) + 1
+            if k not in best_text_by_key or b["len"] >= len(_clean_match_str(best_text_by_key[k])):
+                best_text_by_key[k] = b["text"]
+
+    seen_clause_majors: set = set()
+    seen_keys: set = set()
+    out_chunks: List[str] = []
+    for b in blocks:
+        k = b["key"]
+        if b["kind"] == "CLAUSE":
+            seen_clause_majors.add(k.split(".")[0] + ".")
+        if b["kind"] == "HDR":
+            m_maj = re.match(r"^\s*(\d+\.)", b["text"])
+            if m_maj and m_maj.group(1) in seen_clause_majors:
+                continue
+        if k and counts.get(k, 0) > 1:
+            if k in seen_keys:
+                continue
+            seen_keys.add(k)
+            out_chunks.append(best_text_by_key[k])
+        else:
+            out_chunks.append(b["text"])
+    return "\n".join(out_chunks)
+
+
 def _apply_deterministic_narrative_patch(
     orig_body: str,
     old_text: str,
     new_text: str,
     clause_anchor: str = "",
+    section_title_hint: str = "",
 ) -> Tuple[str, bool]:
     body_s = _norm_hyphens(str(orig_body or "")).strip()
     old_s = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", _norm_hyphens(str(old_text or "")).strip())
@@ -6194,53 +6324,89 @@ def _apply_deterministic_narrative_patch(
     if any(bm in new_s for bm in bad_markers):
         return (orig_body, False)
 
+    new_s_lines = [ln for ln in new_s.splitlines() if ln.strip()]
+    if len(new_s_lines) >= 2 and re.match(r"^\d+\.\s+\S", new_s_lines[0].strip()) and re.match(r"^\d+\.\d+\s+\S", new_s_lines[1].strip()):
+        hdr0_c = _clean_match_str(new_s_lines[0])
+        if hdr0_c and (hdr0_c in _clean_match_str(body_s) or hdr0_c == _clean_match_str(section_title_hint) or re.match(r"^(\d+)\.", new_s_lines[0].strip()).group(1) == re.match(r"^(\d+)\.", new_s_lines[1].strip()).group(1)):
+            new_s = "\n".join(new_s_lines[1:]).strip()
+
     new_c = _clean_match_str(new_s)
     body_c = _clean_match_str(body_s)
     if len(new_c) >= 10 and new_c in body_c:
-        return (body_s, True)
+        return (_dedup_repeated_clause_blocks_in_narrative(body_s, section_title_hint), True)
 
     if not body_s:
-        return (new_s, True)
+        return (_dedup_repeated_clause_blocks_in_narrative(new_s, section_title_hint), True)
 
     if old_s and not any(bm in old_s for bm in ("부재", "해당 없음", "미보유")):
         patched_1, ok_1 = _replace_compact_span_in_text(body_s, old_s, new_s)
         if ok_1:
-            return (patched_1, True)
+            return (_dedup_repeated_clause_blocks_in_narrative(patched_1, section_title_hint), True)
         first_old_sent = old_s.splitlines()[0].strip()
         if len(_clean_match_str(first_old_sent)) >= 8:
             patched_1b, ok_1b = _replace_compact_span_in_text(body_s, first_old_sent, new_s)
             if ok_1b:
-                return (patched_1b, True)
+                return (_dedup_repeated_clause_blocks_in_narrative(patched_1b, section_title_hint), True)
 
     lines = body_s.splitlines()
     m_new_prefix = re.match(r"^(\d+(?:\.\d+)+|[가-하]\.|\(\d+\))\s+(.{4,})", new_s)
     anc_num_m = re.search(r"(\d+(?:\.\d+)+)", anc_s)
     anc_num = anc_num_m.group(1) if anc_num_m else ""
+    next_clause_re = re.compile(r"^(?:\d+(?:\.\d+)*\.?|\(\d+\)|[가-하]\.|[a-z]\))\s*")
 
     if m_new_prefix:
         p_tok = m_new_prefix.group(1)
-        new_head_words = [w for w in re.split(r"\s+", m_new_prefix.group(2))[:3] if len(_clean_match_str(w)) >= 2]
-        in_anchor_zone = (not anc_num)
-        for i, ln in enumerate(lines):
-            ln_st = ln.strip()
-            if anc_num and ln_st.startswith(anc_num):
-                in_anchor_zone = True
-            elif anc_num and in_anchor_zone and re.match(r"^\d+\.\d+\b", ln_st) and not ln_st.startswith(anc_num):
-                in_anchor_zone = False
-            if not in_anchor_zone and p_tok != anc_num:
-                continue
-            if ln_st.startswith(p_tok + " ") or ln_st.startswith(p_tok):
-                if not new_head_words or any(_clean_match_str(w) in _clean_match_str(ln_st) for w in new_head_words) or p_tok == anc_num:
+        is_unique_dotted_num = bool(re.match(r"^\d+(?:\.\d+)+$", p_tok))
+        if is_unique_dotted_num:
+            for i, ln in enumerate(lines):
+                ln_st = ln.strip()
+                if re.match(rf"^{re.escape(p_tok)}(?:\s|$)", ln_st):
                     lead_sp = ln[:len(ln) - len(ln.lstrip(" "))]
                     end_i = i + 1
-                    next_clause_re = re.compile(r"^(?:\d+(?:\.\d+)*\.?|\(\d+\)|[가-하]\.|[a-z]\))\s*")
                     while end_i < len(lines) and lines[end_i].strip() and not next_clause_re.match(lines[end_i].strip()):
                         end_i += 1
                     ns_indented = [lead_sp + (nl.strip() if idx_n == 0 else nl) for idx_n, nl in enumerate(new_s.splitlines())]
-                    new_lines = lines[:i] + ns_indented + lines[end_i:]
-                    res_2 = "\n".join(new_lines)
-                    if _clean_match_str(res_2) != body_c:
-                        return (res_2, True)
+                    res_num = "\n".join(lines[:i] + ns_indented + lines[end_i:])
+                    return (_dedup_repeated_clause_blocks_in_narrative(res_num, section_title_hint), True)
+
+        new_head_words = [w for w in re.split(r"\s+", m_new_prefix.group(2))[:3] if len(_clean_match_str(w)) >= 2]
+        for respect_zone in ((True, False) if anc_num else (False,)):
+            in_anchor_zone = (not respect_zone)
+            for i, ln in enumerate(lines):
+                ln_st = ln.strip()
+                if respect_zone and anc_num:
+                    if ln_st.startswith(anc_num):
+                        in_anchor_zone = True
+                    elif in_anchor_zone and re.match(r"^\d+\.\d+\b", ln_st) and not ln_st.startswith(anc_num):
+                        in_anchor_zone = False
+                if not in_anchor_zone:
+                    continue
+                if ln_st.startswith(p_tok + " ") or ln_st.startswith(p_tok):
+                    if not new_head_words or any(_clean_match_str(w) in _clean_match_str(ln_st) for w in new_head_words):
+                        lead_sp = ln[:len(ln) - len(ln.lstrip(" "))]
+                        end_i = i + 1
+                        while end_i < len(lines) and lines[end_i].strip() and not next_clause_re.match(lines[end_i].strip()):
+                            end_i += 1
+                        ns_indented = [lead_sp + (nl.strip() if idx_n == 0 else nl) for idx_n, nl in enumerate(new_s.splitlines())]
+                        res_2 = "\n".join(lines[:i] + ns_indented + lines[end_i:])
+                        if _clean_match_str(res_2) != body_c:
+                            return (_dedup_repeated_clause_blocks_in_narrative(res_2, section_title_hint), True)
+
+    if anc_num:
+        for i, ln in enumerate(lines):
+            ln_st = ln.strip()
+            if re.match(rf"^{re.escape(anc_num)}\s+\S", ln_st):
+                nxt_st = lines[i + 1].strip() if (i + 1) < len(lines) else ""
+                has_sub_items = bool(re.match(r"^(?:[가-하]\.|\(\d+\)|[a-z]\))\s+", nxt_st))
+                if not has_sub_items and len(ln_st) >= 24:
+                    lead_sp = ln[:len(ln) - len(ln.lstrip(" "))]
+                    end_i = i + 1
+                    while end_i < len(lines) and lines[end_i].strip() and not next_clause_re.match(lines[end_i].strip()):
+                        end_i += 1
+                    prefixed_new = new_s if new_s.startswith(anc_num) else f"{anc_num} {new_s}"
+                    ns_indented = [lead_sp + (nl.strip() if idx_n == 0 else nl) for idx_n, nl in enumerate(prefixed_new.splitlines())]
+                    res_anc_rep = "\n".join(lines[:i] + ns_indented + lines[end_i:])
+                    return (_dedup_repeated_clause_blocks_in_narrative(res_anc_rep, section_title_hint), True)
 
     if anc_num or anc_s:
         key_probe = anc_num or anc_s.split()[0]
@@ -6251,19 +6417,33 @@ def _apply_deterministic_narrative_patch(
             major_next_re = re.compile(r"^\d+(?:\.\d+)?\s+[가-힣A-Za-z]")
             while ins_idx < len(lines):
                 st_l = lines[ins_idx].strip()
-                if ins_idx > hit_idx + 1 and major_next_re.match(st_l) and not (anc_num and st_l.startswith(anc_num + ".")):
+                if major_next_re.match(st_l) and not (anc_num and st_l.startswith(anc_num + ".")):
                     break
                 ins_idx += 1
             ns_indented = [base_sp + nl.strip() for nl in new_s.splitlines() if nl.strip()]
             new_lines = lines[:ins_idx] + ns_indented + lines[ins_idx:]
-            return ("\n".join(new_lines), True)
+            return (_dedup_repeated_clause_blocks_in_narrative("\n".join(new_lines), section_title_hint), True)
 
-    return (body_s + "\n" + new_s, True)
+    return (_dedup_repeated_clause_blocks_in_narrative(body_s + "\n" + new_s, section_title_hint), True)
 
 
-def _sync_section_pending_new_text_into_payload(sec: Dict[str, Any]) -> bool:
+def _sync_section_pending_new_text_into_payload(sec: Dict[str, Any], folder_path: str = "", file_name: str = "") -> bool:
     if not isinstance(sec, dict) or not sec.get("enabled", True):
         return False
+    st_hint = str(sec.get("section_title") or "")
+    if sec.get("new_text"):
+        sec["new_text"] = _sanitize_statutory_citation_for_scope(str(sec["new_text"]), folder_path, file_name)
+    if sec.get("body_text"):
+        sec["body_text"] = _dedup_repeated_clause_blocks_in_narrative(
+            _sanitize_statutory_citation_for_scope(str(sec["body_text"]), folder_path, file_name),
+            st_hint,
+        )
+    if sec.get("post_body_text"):
+        sec["post_body_text"] = _dedup_repeated_clause_blocks_in_narrative(
+            _sanitize_statutory_citation_for_scope(str(sec["post_body_text"]), folder_path, file_name),
+            st_hint,
+        )
+
     nt = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(sec.get("new_text") or "").strip())
     ot = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(sec.get("old_text") or "").strip())
     if not nt or any(bm in nt for bm in ("NO_MATCHING_SCOPE", "패치 중단", "미매칭으로 인한 변경 작업 공식 중단", "수정 대상 스코프 미존재")):
@@ -6272,18 +6452,18 @@ def _sync_section_pending_new_text_into_payload(sec: Dict[str, Any]) -> bool:
     hdrs = sec.get("table_headers") or []
     rows = sec.get("table_rows") or []
     orig_rows = sec.get("orig_table_rows") or []
+    post_bt = str(sec.get("post_body_text") or "").strip()
+    orig_post_bt = str(sec.get("orig_post_body_text") or "").strip()
 
     if hdrs and rows:
+        has_tbl_diff = False
         if orig_rows and len(orig_rows) == len(rows):
-            has_diff = False
             for ri in range(len(rows)):
                 for ci in range(min(len(rows[ri]), len(orig_rows[ri]))):
+                    rows[ri][ci] = _sanitize_statutory_citation_for_scope(str(rows[ri][ci]), folder_path, file_name)
                     if _norm_cell_val_for_diff(rows[ri][ci]) != _norm_cell_val_for_diff(orig_rows[ri][ci]):
-                        has_diff = True
-                        break
-                if has_diff:
-                    break
-            if not has_diff and ot:
+                        has_tbl_diff = True
+            if not has_tbl_diff and ot:
                 ot_c = _clean_match_str(ot)
                 if len(ot_c) >= 3:
                     for ri in range(len(rows)):
@@ -6293,14 +6473,26 @@ def _sync_section_pending_new_text_into_payload(sec: Dict[str, Any]) -> bool:
                                 p_cell, ok_c = _replace_compact_span_in_text(rows[ri][ci], ot, nt)
                                 rows[ri][ci] = p_cell if ok_c else nt
                                 return True
+
+        if post_bt and not has_tbl_diff:
+            nt_tail_c = _clean_match_str(nt)[-24:]
+            if _clean_match_str(post_bt) == _clean_match_str(orig_post_bt) or (len(nt_tail_c) >= 10 and nt_tail_c not in _clean_match_str(post_bt)):
+                base_p = orig_post_bt if (_clean_match_str(post_bt) == _clean_match_str(orig_post_bt) and orig_post_bt) else post_bt
+                patched_p, ok_p = _apply_deterministic_narrative_patch(
+                    base_p, ot, nt, clause_anchor=str(sec.get("change_reason") or ""), section_title_hint=st_hint
+                )
+                if ok_p and _clean_match_str(patched_p) != _clean_match_str(base_p):
+                    sec["post_body_text"] = patched_p
+                    return True
         return False
 
     cur_bt = str(sec.get("body_text") or "").strip()
     orig_bt = str(sec.get("orig_body_text") or "").strip()
-    if cur_bt and (_clean_match_str(cur_bt) == _clean_match_str(orig_bt) or _clean_match_str(nt)[:18] not in _clean_match_str(cur_bt)):
+    nt_tail_c = _clean_match_str(nt)[-24:]
+    if cur_bt and (_clean_match_str(cur_bt) == _clean_match_str(orig_bt) or (len(nt_tail_c) >= 10 and nt_tail_c not in _clean_match_str(cur_bt))):
         base_for_patch = orig_bt if (_clean_match_str(cur_bt) == _clean_match_str(orig_bt) and orig_bt) else cur_bt
         patched_bt, ok_bt = _apply_deterministic_narrative_patch(
-            base_for_patch, ot, nt, clause_anchor=str(sec.get("change_reason") or "")
+            base_for_patch, ot, nt, clause_anchor=str(sec.get("change_reason") or ""), section_title_hint=st_hint
         )
         if ok_bt and _clean_match_str(patched_bt) != _clean_match_str(base_for_patch):
             sec["body_text"] = patched_bt
@@ -6737,8 +6929,8 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
                         visited.add((rr, cc))
                         region_of[(rr, cc)] = reg
 
-        # 표 상단 제목·우상단 날짜 추출 및 표 내부 셀별 텍스트 조각 매핑
         above_frags: List[Tuple[float, float, str, float]] = []
+        below_frags: List[Tuple[float, float, str, float]] = []
         reg_frags: Dict[Tuple[int, int, int, int], List[Tuple[float, float, str, float]]] = {}
         inside_fs_list: List[float] = []
 
@@ -6746,7 +6938,11 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
             if ty > tbl_y_top + 1.8:
                 above_frags.append((tx, ty, s_txt, fs_v))
                 continue
-            if ty < tbl_y_bot - 3.0 or tx < x_lines[0] - 8.0 or tx > x_lines[-1] + 8.0:
+            if ty < tbl_y_bot - 3.0:
+                if ty >= 36.0 and not re.match(r"^YS-[가-힣A-Za-z]+-[MPI]-\d+\s*\(\s*Rev\.?\s*\d+\s*\)$", _norm_hyphens(s_txt), re.IGNORECASE):
+                    below_frags.append((tx, ty, s_txt, fs_v))
+                continue
+            if tx < x_lines[0] - 8.0 or tx > x_lines[-1] + 8.0:
                 continue
             cy_mid = ty + fs_v * 0.32
             hit_r = next((r_i for r_i in range(nrows_elem) if y_lines[r_i + 1] - 2.2 <= cy_mid <= y_lines[r_i] + 2.5), -1)
@@ -6778,11 +6974,19 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
                     out_lns.append(joined_ln)
             return ("\n".join(out_lns) if multiline else " ".join(out_lns)).strip()
 
+        reg_texts_multi: Dict[Tuple[int, int, int, int], str] = {
+            reg: _join_frags(fl, multiline=True) for reg, fl in reg_frags.items()
+        }
+        row0_cell_txts = [reg_texts_multi.get(region_of[(0, gc)], "") for gc in range(ncols)]
+        is_headerless_data_table = bool(
+            any(len(t) >= 34 or t.count("\n") >= 2 or re.search(r"(?:^|\n)\s*[12]\)", t) for t in row0_cell_txts)
+        )
+
         reg_texts: Dict[Tuple[int, int, int, int], str] = {
-            reg: _join_frags(fl, multiline=(reg[0] > 0)) for reg, fl in reg_frags.items()
+            reg: (reg_texts_multi[reg] if (is_headerless_data_table or reg[0] > 0) else _join_frags(fl, multiline=False))
+            for reg, fl in reg_frags.items()
         }
 
-        # 상단 제목 및 우상단 기준일자(예: 2025.05.26) 분리 추출
         top_date_rect: List[float] = []
         title_parts: List[Tuple[float, float, str, float]] = []
         for fx, fy, fstr, ffs in above_frags:
@@ -6797,77 +7001,162 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
         section_title = above_lines[0] if above_lines else ""
         pre_body_text = "\n".join(above_lines[1:]) if len(above_lines) > 1 else ""
 
-        # 첫 행(gr=0) 헤더 추출 및 가로 병합 스팬(orig_header_spans) 저장
+        post_body_text = ""
+        post_fs = 0.0
+        post_lh = 0.0
+        if below_frags:
+            b_sorted = sorted(below_frags, key=lambda it: (-round(it[1] / 3.2), it[0]))
+            b_lines_raw: List[Tuple[float, float, str]] = []
+            b_cur_y: Optional[float] = None
+            b_items: List[Tuple[float, str, float]] = []
+            b_fs_samples = [it[3] for it in below_frags if 6.5 <= it[3] <= 15.0]
+            if b_fs_samples:
+                b_fs_samples.sort()
+                post_fs = round(b_fs_samples[len(b_fs_samples) // 2], 2)
+            for bx, by, bs, bfs in b_sorted:
+                if b_cur_y is None or abs(by - b_cur_y) > 3.8:
+                    if b_items and b_cur_y is not None:
+                        b_items.sort(key=lambda z: z[0])
+                        bls = _smart_join_x_frags(b_items)
+                        if bls:
+                            b_lines_raw.append((b_items[0][0], b_cur_y, bls))
+                    b_items = [(bx, bs, bfs)]
+                    b_cur_y = by
+                else:
+                    b_items.append((bx, bs, bfs))
+            if b_items and b_cur_y is not None:
+                b_items.sort(key=lambda z: z[0])
+                bls = _smart_join_x_frags(b_items)
+                if bls:
+                    b_lines_raw.append((b_items[0][0], b_cur_y, bls))
+            if b_lines_raw:
+                y_gaps = [
+                    (b_lines_raw[k - 1][1] - b_lines_raw[k][1])
+                    for k in range(1, len(b_lines_raw))
+                    if 9.5 <= (b_lines_raw[k - 1][1] - b_lines_raw[k][1]) <= 23.5
+                ]
+                if y_gaps:
+                    y_gaps.sort()
+                    post_lh = round(y_gaps[len(y_gaps) // 2], 2)
+                b_min_x = min(x[0] for x in b_lines_raw)
+                b_fmt: List[str] = []
+                b_prev_y: Optional[float] = None
+                b_clause_re = re.compile(r"^(?:\d+(?:\.\d+)*\.?|\(\d+(?:\.\d+)*\)|[가-하]\.|[①-⑮]|[-•※◈■(])\s*")
+                for lx, ly, ltxt in b_lines_raw:
+                    if b_prev_y is not None and (b_prev_y - ly) > 22.0:
+                        b_fmt.append("")
+                    ind_st = min(6, int(round(max(0.0, lx - b_min_x) / 11.0)))
+                    psp = "  " * ind_st
+                    if (
+                        b_fmt
+                        and b_fmt[-1] != ""
+                        and not b_clause_re.match(ltxt)
+                        and (b_prev_y is not None and (b_prev_y - ly) <= 17.5)
+                        and len(b_fmt[-1].strip()) >= 32
+                    ):
+                        b_fmt[-1] = _join_soft_wrapped_korean_line(b_fmt[-1], ltxt)
+                    else:
+                        b_fmt.append(f"{psp}{ltxt}")
+                    b_prev_y = ly
+                post_body_text = "\n".join(b_fmt).strip()
+
         headers: List[str] = []
         orig_header_spans: List[List[Any]] = []
-        seen_hdr_regs: set = set()
-        for gc in range(ncols):
-            reg_h = region_of[(0, gc)]
-            htxt_clean = re.sub(r"\s+", " ", reg_texts.get(reg_h, "").replace("\n", " ")).strip()
-            if reg_h not in seen_hdr_regs:
-                seen_hdr_regs.add(reg_h)
-                orig_header_spans.append([int(reg_h[1]), int(reg_h[3]), htxt_clean or f"열{gc + 1}"])
-            if not htxt_clean:
-                htxt = f"열{gc + 1}"
-            elif reg_h[3] > reg_h[1] and gc > reg_h[1]:
-                htxt = f"{htxt_clean}({gc - reg_h[1] + 1})"
-            else:
-                htxt = htxt_clean
-            headers.append(htxt)
-
-        # 데이터 행(gr=1..nrows_elem-1), 셀 물리 좌표(orig_cell_bboxes), 2D 병합 스팬(orig_data_spans: [dr0, c0, dr1, c1]) 조립
         table_rows: List[List[str]] = []
         cell_bboxes: Dict[str, List[float]] = {}
         orig_data_spans: List[List[int]] = []
-        for reg in unique_regions:
-            r0, c0, r1, c1 = reg
-            if r1 == 0:
-                continue
-            dr0 = max(0, r0 - 1)
-            dr1 = max(dr0, r1 - 1)
-            orig_data_spans.append([int(dr0), int(c0), int(dr1), int(c1)])
 
-        for gr in range(1, nrows_elem):
-            d_r = gr - 1
-            row_vals: List[str] = []
-            for gc in range(ncols):
-                reg = region_of[(gr, gc)]
+        if is_headerless_data_table:
+            headers = [f"열{gc + 1}" for gc in range(ncols)]
+            orig_header_spans = [[gc, gc, f"열{gc + 1}"] for gc in range(ncols)]
+            for reg in unique_regions:
                 r0, c0, r1, c1 = reg
-                bx0, by0, bx1, by1 = x_lines[c0], y_lines[r1 + 1], x_lines[c1 + 1], y_lines[r0]
-                cell_bboxes[f"{d_r},{gc}"] = [round(bx0, 2), round(by0, 2), round(bx1, 2), round(by1, 2)]
-                txt_val = reg_texts.get(reg, "")
-                if gc > c0:
-                    # 가로 병합된 우측 하위 칸은 빈칸 유지
-                    row_vals.append("")
-                elif gr > r0:
-                    # 세로 병합된 아래쪽 칸: 좌측 분류열(c0 <= 1 이고 짧은 분류명)만 행 검색용으로 채우고, 긴 서술 규격문은 시작 행(r0)에만 보관해 중복 출력 원천 차단!
-                    if c0 <= 1 and len(txt_val) <= 18 and "\n" not in txt_val:
-                        row_vals.append(txt_val)
-                    else:
+                orig_data_spans.append([int(r0), int(c0), int(r1), int(c1)])
+            for gr in range(0, nrows_elem):
+                row_vals: List[str] = []
+                for gc in range(ncols):
+                    reg = region_of[(gr, gc)]
+                    r0, c0, r1, c1 = reg
+                    bx0, by0, bx1, by1 = x_lines[c0], y_lines[r1 + 1], x_lines[c1 + 1], y_lines[r0]
+                    cell_bboxes[f"{gr},{gc}"] = [round(bx0, 2), round(by0, 2), round(bx1, 2), round(by1, 2)]
+                    txt_val = reg_texts.get(reg, "")
+                    if gc > c0:
                         row_vals.append("")
+                    elif gr > r0:
+                        if c0 <= 1 and len(txt_val) <= 18 and "\n" not in txt_val:
+                            row_vals.append(txt_val)
+                        else:
+                            row_vals.append("")
+                    else:
+                        row_vals.append(txt_val)
+                table_rows.append(row_vals)
+        else:
+            seen_hdr_regs: set = set()
+            for gc in range(ncols):
+                reg_h = region_of[(0, gc)]
+                htxt_clean = re.sub(r"\s+", " ", reg_texts.get(reg_h, "").replace("\n", " ")).strip()
+                if reg_h not in seen_hdr_regs:
+                    seen_hdr_regs.add(reg_h)
+                    orig_header_spans.append([int(reg_h[1]), int(reg_h[3]), htxt_clean or f"열{gc + 1}"])
+                if not htxt_clean:
+                    htxt = f"열{gc + 1}"
+                elif reg_h[3] > reg_h[1] and gc > reg_h[1]:
+                    htxt = f"{htxt_clean}({gc - reg_h[1] + 1})"
                 else:
-                    row_vals.append(txt_val)
-            table_rows.append(row_vals)
+                    htxt = htxt_clean
+                headers.append(htxt)
+
+            for reg in unique_regions:
+                r0, c0, r1, c1 = reg
+                if r1 == 0:
+                    continue
+                dr0 = max(0, r0 - 1)
+                dr1 = max(dr0, r1 - 1)
+                orig_data_spans.append([int(dr0), int(c0), int(dr1), int(c1)])
+
+            for gr in range(1, nrows_elem):
+                d_r = gr - 1
+                row_vals = []
+                for gc in range(ncols):
+                    reg = region_of[(gr, gc)]
+                    r0, c0, r1, c1 = reg
+                    bx0, by0, bx1, by1 = x_lines[c0], y_lines[r1 + 1], x_lines[c1 + 1], y_lines[r0]
+                    cell_bboxes[f"{d_r},{gc}"] = [round(bx0, 2), round(by0, 2), round(bx1, 2), round(by1, 2)]
+                    txt_val = reg_texts.get(reg, "")
+                    if gc > c0:
+                        row_vals.append("")
+                    elif gr > r0:
+                        if c0 <= 1 and len(txt_val) <= 18 and "\n" not in txt_val:
+                            row_vals.append(txt_val)
+                        else:
+                            row_vals.append("")
+                    else:
+                        row_vals.append(txt_val)
+                table_rows.append(row_vals)
 
         if not any(any(c.strip() for c in r) for r in table_rows):
             return None
 
-        flat_tbl_c = _clean_match_str(" ".join(headers) + " " + " ".join(" ".join(r) for r in table_rows[:3]))
+        flat_tbl_c = _clean_match_str(" ".join(headers) + " " + " ".join(" ".join(r) for r in table_rows[:4]))
         hdr_marker_hits = sum(1 for mk in ("연세대학교", "관리기준서", "제정일자", "개정일자", "표준번호", "제개정일자") if mk in flat_tbl_c)
         if tbl_y_bot > ph * 0.70 and len(table_rows) <= 4 and hdr_marker_hits >= 2:
             return None
 
-        below_chars = sum(len(_clean_match_str(ft_s)) for _, ft_y, ft_s, _ in txt_frags if ft_y < tbl_y_bot - 4.0)
+        below_chars = len(_clean_match_str(post_body_text))
         inside_chars = len(flat_tbl_c)
-        if len(table_rows) <= 2 and below_chars > max(95, int(inside_chars * 1.15)):
+        if len(table_rows) <= 1 and inside_chars < 45 and below_chars > 95:
             return None
 
         col_weights = [round(((x_lines[c + 1] - x_lines[c]) / max(1.0, tbl_w)) * ncols, 4) for c in range(ncols)]
-        detected_fs = round(sorted(inside_fs_list)[len(inside_fs_list) // 2], 2) if inside_fs_list else 8.2
+        detected_fs = round(sorted(inside_fs_list)[len(inside_fs_list) // 2], 2) if inside_fs_list else 8.6
 
         return {
             "section_title": section_title,
             "body_text": pre_body_text,
+            "post_body_text": post_body_text,
+            "hide_table_header": is_headerless_data_table,
+            "orig_body_fs": post_fs,
+            "orig_body_lh": post_lh,
             "table_headers": headers,
             "table_rows": table_rows,
             "col_weights": col_weights,
@@ -7144,6 +7433,8 @@ def _is_section_eligible_for_inplace_patch(sec: Dict[str, Any], is_fssc_doc: boo
     if [_clean_match_str(h) for h in cur_hdrs] != [_clean_match_str(h) for h in orig_hdrs]:
         return False
     if str(sec.get("body_text") or "").strip() != str(sec.get("orig_body_text") or "").strip():
+        return False
+    if str(sec.get("post_body_text") or "").strip() != str(sec.get("orig_post_body_text") or "").strip():
         return False
 
     if pm == "inplace":
@@ -7600,7 +7891,7 @@ def extract_structured_narrative_from_orig_page(orig_page, is_fssc: bool = False
                 and (prev_y is not None and (prev_y - ly) <= 16.5)
                 and len(formatted_lines[-1].strip()) >= 34
             ):
-                formatted_lines[-1] = formatted_lines[-1].rstrip() + " " + ltxt
+                formatted_lines[-1] = _join_soft_wrapped_korean_line(formatted_lines[-1], ltxt)
             else:
                 formatted_lines.append(f"{prefix_sp}{ltxt}")
             prev_y = ly
@@ -7608,6 +7899,54 @@ def extract_structured_narrative_from_orig_page(orig_page, is_fssc: bool = False
         return ("", "\n".join(formatted_lines).strip())
     except Exception:
         return ("", "")
+
+
+def _measure_narrative_typography_from_orig_page(orig_page, is_fssc: bool = False) -> Tuple[float, float]:
+    if not PYPDF_INSTALLED or orig_page is None:
+        return (10.0, 15.8)
+    try:
+        ph = float(orig_page.mediabox.height)
+        hdr_g = _extract_fssc_3col_header_grid_from_orig_page(orig_page) if is_fssc else _extract_exact_header_grid_from_orig_page(orig_page)
+        if not hdr_g:
+            hdr_g = _extract_exact_header_grid_from_orig_page(orig_page) or _extract_fssc_3col_header_grid_from_orig_page(orig_page)
+        y_ceil = (float(hdr_g["y_bot"]) - 4.0) if (hdr_g and hdr_g.get("y_bot")) else (ph - 102.0)
+
+        fs_list: List[float] = []
+        ys_raw: List[float] = []
+
+        def _vt(text: Any, _cm: Any, tm: Any, _fd: Any, fs: Any):
+            s = str(text or "").strip()
+            if not s:
+                return
+            ty = float(tm[5])
+            if ty > y_ceil or ty < 40.0:
+                return
+            scale_y = abs(float(tm[3])) if abs(float(tm[3])) > 0.1 else (abs(float(tm[0])) if abs(float(tm[0])) > 0.1 else 1.0)
+            eff_fs = abs(float(fs or 10.0) * scale_y) if float(fs or 0) > 0 else scale_y
+            if 7.2 <= eff_fs <= 14.5:
+                fs_list.append(eff_fs)
+            ys_raw.append(ty)
+
+        orig_page.extract_text(visitor_text=_vt)
+        med_fs = 10.0
+        if fs_list:
+            fs_list.sort()
+            med_fs = round(max(8.8, min(12.0, fs_list[len(fs_list) // 2])), 2)
+
+        ys_desc = sorted(ys_raw, reverse=True)
+        line_ys: List[float] = []
+        for yv in ys_desc:
+            if not line_ys or (line_ys[-1] - yv) > 3.8:
+                line_ys.append(yv)
+        gaps = [(line_ys[k - 1] - line_ys[k]) for k in range(1, len(line_ys)) if (med_fs + 2.0) <= (line_ys[k - 1] - line_ys[k]) <= 24.5]
+        if gaps:
+            gaps.sort()
+            med_lh = round(max(med_fs + 3.8, min(22.0, gaps[len(gaps) // 2])), 2)
+        else:
+            med_lh = round(med_fs + 5.6, 2)
+        return (med_fs, med_lh)
+    except Exception:
+        return (10.0, 15.8)
 
 
 def _draw_yonsei_header_box(c_obj, header_meta: Dict[str, Any], collector: Optional[Dict[str, Any]] = None) -> float:
@@ -8139,10 +8478,13 @@ def _draw_hwp_bw_grid_table(
     dense_auto = -1.35 if len(rows) >= 38 else (-0.85 if len(rows) >= 26 else 0.0)
     dense_pad_auto = -3.4 if len(rows) >= 38 else (-1.8 if len(rows) >= 26 else 0.0)
 
+    hide_header = bool(dctx.get("hide_table_header", False))
+    orig_tbl_fs = float(dctx.get("orig_detected_fs") or 0.0)
+    base_tbl_fs = orig_tbl_fs if (7.2 <= orig_tbl_fs <= 11.5) else 8.6
     custom_hdr_fs = float(lo.get("table_hdr_font_size") or 0.0)
     custom_body_fs = float(lo.get("table_body_font_size") or 0.0)
-    hdr_fs = max(5.8, min(16.0, custom_hdr_fs)) if custom_hdr_fs > 0 else max(6.8, min(12.5, 8.8 + dense_auto * 0.45 + fs_delta))
-    body_fs = max(5.4, min(16.0, custom_body_fs)) if custom_body_fs > 0 else max(6.2, min(12.2, 8.2 + dense_auto + fs_delta))
+    hdr_fs = max(5.8, min(16.0, custom_hdr_fs)) if custom_hdr_fs > 0 else max(6.8, min(12.5, max(8.8, base_tbl_fs) + dense_auto * 0.45 + fs_delta))
+    body_fs = max(5.4, min(16.0, custom_body_fs)) if custom_body_fs > 0 else max(6.4, min(12.5, base_tbl_fs + dense_auto + fs_delta))
 
     line_gap = max(1.0, 2.3 + (dense_pad_auto + pad_delta) * 0.22)
     cell_vpad = max(1.6, 5.2 + dense_pad_auto + pad_delta)
@@ -8219,7 +8561,7 @@ def _draw_hwp_bw_grid_table(
                     row_hs[rr] += add_each
         return cell_wrapped, row_hs
 
-    hdr_wrapped_map, hdr_h = _measure_header_spans(hdr_fs)
+    hdr_wrapped_map, hdr_h = ({}, 0.0) if hide_header else _measure_header_spans(hdr_fs)
     cell_wrapped_map, row_heights = _measure_all_rows_2d(body_fs)
 
     # 개별 행 높이 수동 오버라이드(가로선 드래그) 우선 반영
@@ -8253,8 +8595,9 @@ def _draw_hwp_bw_grid_table(
                 hdr_fs = max(5.8, hdr_fs * max(0.80, comp_ratio ** 0.5))
             line_gap = max(0.8, line_gap * comp_ratio)
             cell_vpad = max(1.2, cell_vpad * comp_ratio)
-            hdr_wrapped_map, hdr_h_new = _measure_header_spans(hdr_fs)
-            hdr_h = min(hdr_h_new, max(11.0, hdr_h * max(0.72, comp_ratio)))
+            if not hide_header:
+                hdr_wrapped_map, hdr_h_new = _measure_header_spans(hdr_fs)
+                hdr_h = min(hdr_h_new, max(11.0, hdr_h * max(0.72, comp_ratio)))
             cell_wrapped_map, row_heights_re = _measure_all_rows_2d(body_fs)
             re_sum = sum(row_heights_re) or 1.0
             rem_data_h = max(len(row_heights) * 7.0, eff_target_h - hdr_h)
@@ -8305,35 +8648,35 @@ def _draw_hwp_bw_grid_table(
         page_top_y = cur_y
         col_x_edges = [round(x_left + off, 2) for off in col_x_offsets]
 
-        # HWP 표준 헤더 렌더링 (가로 병합 스팬 + 은은한 흑백 명암 0.90 회색 배경 + 하단 이중/굵은 구분선)
-        c_obj.setStrokeColorRGB(0.0, 0.0, 0.0)
-        c_obj.setLineWidth(0.6)
-        for c0, c1, h_lbl in hdr_spans:
-            hx = x_left + col_x_offsets[c0]
-            hw = col_x_offsets[c1 + 1] - col_x_offsets[c0]
-            c_obj.setFillColorRGB(0.89, 0.89, 0.89)
-            c_obj.rect(hx, cur_y - hdr_h, hw, hdr_h, stroke=1, fill=1)
-            c_obj.setFillColorRGB(0.0, 0.0, 0.0)
-            lines_c = hdr_wrapped_map.get(c0) or [h_lbl]
-            tot_th = len(lines_c) * (hdr_fs + line_gap) - line_gap
-            ty = cur_y - (hdr_h - tot_th) / 2.0 - hdr_fs + 1.5
-            for ln_s in lines_c:
-                _draw_styled_string(c_obj, hx + hw / 2.0, ty, ln_s, FONT_KR_VEC, hdr_fs, bold=True, align="center")
-                ty -= (hdr_fs + line_gap)
-            if collector is not None and any(cc in added_col_indices for cc in range(c0, c1 + 1)):
-                _push_collector_ann(collector, local_page_no, {
-                    "kind": "ADDED",
-                    "target_type": "COL_HEADER",
-                    "section_idx": sec_idx_meta,
-                    "change_id": chg_id_meta,
-                    "col_idx": c0,
-                    "pdf_rect": [hx + 0.8, cur_y - hdr_h + 0.8, hx + hw - 0.8, cur_y - 0.8],
-                    "label": f"신규 열 추가 ({h_lbl})",
-                })
+        if not hide_header:
+            c_obj.setStrokeColorRGB(0.0, 0.0, 0.0)
+            c_obj.setLineWidth(0.6)
+            for c0, c1, h_lbl in hdr_spans:
+                hx = x_left + col_x_offsets[c0]
+                hw = col_x_offsets[c1 + 1] - col_x_offsets[c0]
+                c_obj.setFillColorRGB(0.89, 0.89, 0.89)
+                c_obj.rect(hx, cur_y - hdr_h, hw, hdr_h, stroke=1, fill=1)
+                c_obj.setFillColorRGB(0.0, 0.0, 0.0)
+                lines_c = hdr_wrapped_map.get(c0) or [h_lbl]
+                tot_th = len(lines_c) * (hdr_fs + line_gap) - line_gap
+                ty = cur_y - (hdr_h - tot_th) / 2.0 - hdr_fs + 1.5
+                for ln_s in lines_c:
+                    _draw_styled_string(c_obj, hx + hw / 2.0, ty, ln_s, FONT_KR_VEC, hdr_fs, bold=True, align="center")
+                    ty -= (hdr_fs + line_gap)
+                if collector is not None and any(cc in added_col_indices for cc in range(c0, c1 + 1)):
+                    _push_collector_ann(collector, local_page_no, {
+                        "kind": "ADDED",
+                        "target_type": "COL_HEADER",
+                        "section_idx": sec_idx_meta,
+                        "change_id": chg_id_meta,
+                        "col_idx": c0,
+                        "pdf_rect": [hx + 0.8, cur_y - hdr_h + 0.8, hx + hw - 0.8, cur_y - 0.8],
+                        "label": f"신규 열 추가 ({h_lbl})",
+                    })
 
-        c_obj.setLineWidth(1.05)
-        c_obj.line(x_left, cur_y - hdr_h, x_right, cur_y - hdr_h)
-        cur_y -= hdr_h
+            c_obj.setLineWidth(1.05)
+            c_obj.line(x_left, cur_y - hdr_h, x_right, cur_y - hdr_h)
+            cur_y -= hdr_h
         hdr_bot_y = cur_y
 
         start_r = idx_r
@@ -8390,10 +8733,17 @@ def _draw_hwp_bw_grid_table(
                 merged_h = sum(page_rhs[local_r + k] for k in range(min(rs, p_cnt - local_r)))
                 c_obj.rect(cx, r_top - merged_h, cw, merged_h, stroke=1, fill=0)
 
+                raw_v_orig = str(page_rows[local_r][c_i] if c_i < len(page_rows[local_r]) else "").strip()
+                cell_fs_draw = body_fs
                 lines_c = cell_wrapped_map.get((global_r, c_i))
                 if lines_c is None:
-                    raw_v = str(page_rows[local_r][c_i] if c_i < len(page_rows[local_r]) else "").strip()
-                    lines_c = _wrap_rl_text(c_obj, raw_v, body_font, body_fs, max(12.0, cw - 5.6))
+                    lines_c = _wrap_rl_text(c_obj, raw_v_orig, body_font, body_fs, max(12.0, cw - 5.6))
+                if c_i <= 1 and "\n" not in raw_v_orig and " " not in raw_v_orig and 3 <= len(raw_v_orig) <= 11 and len(lines_c) == 2 and len(lines_c[1]) <= 2:
+                    for try_fs in (body_fs - 0.4, body_fs - 0.8, body_fs - 1.2):
+                        if try_fs >= 6.4 and c_obj.stringWidth(_safe_pdf_text(raw_v_orig, body_font), body_font, try_fs) <= (cw - 2.4):
+                            cell_fs_draw = try_fs
+                            lines_c = [raw_v_orig]
+                            break
                 raw_cell_str = " ".join(lines_c).strip()
 
                 col_al = (col_aligns[c_i] if (col_aligns and c_i < len(col_aligns)) else "auto").lower()
@@ -8407,16 +8757,16 @@ def _draw_hwp_bw_grid_table(
                     )
                     cell_align = "center" if use_c else "left"
 
-                tot_th = len(lines_c) * (body_fs + line_gap) - line_gap
-                ty = r_top - (merged_h - tot_th) / 2.0 - body_fs + 1.5
+                tot_th = len(lines_c) * (cell_fs_draw + line_gap) - line_gap
+                ty = r_top - (merged_h - tot_th) / 2.0 - cell_fs_draw + 1.5
                 for ln_s in lines_c:
                     if cell_align == "center":
-                        _draw_styled_string(c_obj, cx + cw / 2.0, ty, ln_s, body_font, body_fs, bold=False, align="center")
+                        _draw_styled_string(c_obj, cx + cw / 2.0, ty, ln_s, body_font, cell_fs_draw, bold=False, align="center")
                     elif cell_align == "right":
-                        _draw_styled_string(c_obj, cx + cw - 4.0, ty, ln_s, body_font, body_fs, bold=False, align="right")
+                        _draw_styled_string(c_obj, cx + cw - 4.0, ty, ln_s, body_font, cell_fs_draw, bold=False, align="right")
                     else:
-                        _draw_styled_string(c_obj, cx + 4.0, ty, ln_s, body_font, body_fs, bold=False, align="left")
-                    ty -= (body_fs + line_gap)
+                        _draw_styled_string(c_obj, cx + 4.0, ty, ln_s, body_font, cell_fs_draw, bold=False, align="left")
+                    ty -= (cell_fs_draw + line_gap)
 
             # 행/셀 변경점 하이라이트 좌표 기록 (2D 병합 셀 크기 그대로 정확히 박스 표시)
             if collector is not None and global_r < len(row_diffs):
@@ -8613,6 +8963,7 @@ def _render_single_or_multi_sections_pdf_bytes(
 
         stitle = str(sec.get("section_title") or "").strip()
         sbody = str(sec.get("body_text") or "").strip()
+        spost_body = str(sec.get("post_body_text") or "").strip()
         t_hdrs = sec.get("table_headers") or []
         t_rows = sec.get("table_rows") or []
 
@@ -8689,34 +9040,25 @@ def _render_single_or_multi_sections_pdf_bytes(
                     _push_collector_ann(collector, local_p, {"kind": "MODIFIED", "target_type": "TITLE", "section_idx": sec_g_idx, "change_id": chg_id, "pdf_rect": t_rect, "label": "제목 수정"})
             cur_y -= (title_fs + 5.5)
 
-        if sbody:
+        def _render_narrative_text_block(txt_block: str, orig_txt_ref: str, box_label: str) -> None:
+            nonlocal cur_y
+            if not txt_block:
+                return
             custom_bfs = float(lo.get("body_font_size") or 0.0)
-            p_fs = max(6.5, min(20.0, custom_bfs)) if custom_bfs > 0 else max(7.5, min(12.5, 9.2 + fs_delta))
-            lh = p_fs + max(3.0, 4.5 + pad_delta * 0.4)
-            if (not is_appended_page) and len(sections) == 1 and not (t_hdrs and t_rows) and custom_bfs <= 0 and abs(fs_delta) < 0.1:
-                avail_one_page_h = max(200.0, cur_y - (y_min + 20.0))
-                for cand_fs, cand_gap in ((9.2, 4.4), (8.8, 3.8), (8.4, 3.3), (8.0, 2.9), (7.6, 2.5)):
-                    cand_lh = cand_fs + max(2.2, cand_gap + pad_delta * 0.3)
-                    est_tot_h = 0.0
-                    for rp_chk in sbody.splitlines():
-                        ps_chk = rp_chk.strip()
-                        if not ps_chk:
-                            est_tot_h += cand_lh * 0.45
-                            continue
-                        lsp_chk = len(rp_chk) - len(rp_chk.lstrip(" "))
-                        ind_chk = min(54.0, lsp_chk * 4.2)
-                        n_lns_chk = len(_wrap_rl_text(c_obj, ps_chk, body_font, cand_fs, max(80.0, usable_w - 6.0 - ind_chk)))
-                        est_tot_h += n_lns_chk * cand_lh
-                    p_fs, lh = cand_fs, cand_lh
-                    if est_tot_h <= avail_one_page_h:
-                        break
+            meas_fs = float(sec.get("orig_body_fs") or 0.0)
+            meas_lh = float(sec.get("orig_body_lh") or 0.0)
+            base_narr_fs = meas_fs if (8.6 <= meas_fs <= 12.5) else 10.0
+            p_fs = max(6.5, min(20.0, custom_bfs)) if custom_bfs > 0 else max(8.2, min(13.5, base_narr_fs + fs_delta))
+            base_gap = (meas_lh - meas_fs) if (meas_fs > 0 and meas_lh > meas_fs + 2.5) else 5.6
+            lh = p_fs + max(3.4, base_gap + pad_delta * 0.45)
+
             body_start_y = cur_y + p_fs
             body_start_p = int(c_obj.getPageNumber())
-            orig_body_comp = _clean_match_str(sec.get("orig_body_text") or "")
+            orig_body_comp = _clean_match_str(orig_txt_ref or "")
 
             top_clause_re = re.compile(r"^\d+\.\s+[가-힣A-Za-z]")
             hang_marker_re = re.compile(r"^((?:\d+(?:\.\d+)+\.?|\d+\.|\(\d+(?:\.\d+)*\)|[가-하]\.|[①-⑮]|[-•※])\s+)")
-            for raw_para in sbody.splitlines():
+            for raw_para in txt_block.splitlines():
                 lead_spaces = len(raw_para) - len(raw_para.lstrip(" "))
                 p_strip = raw_para.strip()
                 if not p_strip:
@@ -8737,13 +9079,13 @@ def _render_single_or_multi_sections_pdf_bytes(
                     para_kind = "ADDED" if not sec.get("old_text") else "MODIFIED"
 
                 indent_pt = min(54.0, lead_spaces * 4.2)
-                is_major_heading = bool(lead_spaces == 0 and top_clause_re.match(p_strip) and len(p_strip) <= 28)
+                is_major_heading = bool(lead_spaces == 0 and top_clause_re.match(p_strip) and len(p_strip) <= 36)
                 m_hang = hang_marker_re.match(p_strip)
                 hang_pt = 0.0
                 if m_hang and not is_major_heading:
-                    hang_pt = min(32.0, c_obj.stringWidth(_safe_pdf_text(m_hang.group(1), body_font), body_font, p_fs))
+                    hang_pt = min(34.0, c_obj.stringWidth(_safe_pdf_text(m_hang.group(1), body_font), body_font, p_fs))
 
-                first_max_w = max(80.0, usable_w - 6.0 - indent_pt)
+                first_max_w = max(80.0, usable_w - 4.0 - indent_pt)
                 cont_max_w = max(70.0, first_max_w - hang_pt)
                 first_pass_lines = _wrap_rl_text(c_obj, p_strip, body_font, p_fs, first_max_w)
                 if len(first_pass_lines) <= 1 or hang_pt <= 1.0:
@@ -8758,7 +9100,7 @@ def _render_single_or_multi_sections_pdf_bytes(
                 para_p = int(c_obj.getPageNumber())
                 drew_on_cur_p = False
                 for extra_x, p_ln in wrapped_para_lines:
-                    if cur_y < y_min + 18.0:
+                    if cur_y < y_min + 14.0:
                         if collector is not None and para_is_new_or_mod and drew_on_cur_p:
                             _push_collector_ann(collector, para_p, {
                                 "kind": para_kind,
@@ -8769,11 +9111,11 @@ def _render_single_or_multi_sections_pdf_bytes(
                                 "label": "신규 문단 추가" if para_kind == "ADDED" else "본문 문구 수정",
                             })
                         c_obj.showPage()
-                        cur_y = (eff_pagesize[1] - 44.0) if omit_hdr else (_draw_yonsei_header_box(c_obj, header_meta, collector=collector) - 15.0)
+                        cur_y = (eff_pagesize[1] - 44.0) if omit_hdr else (_draw_yonsei_header_box(c_obj, header_meta, collector=collector) - 16.0)
                         para_p = int(c_obj.getPageNumber())
                         para_top_y = cur_y + p_fs + 1.0
                         drew_on_cur_p = False
-                    _draw_styled_string(c_obj, sec_x_left + 2.0 + indent_pt + extra_x, cur_y, p_ln, body_font, p_fs, bold=is_major_heading)
+                    _draw_styled_string(c_obj, sec_x_left + 1.5 + indent_pt + extra_x, cur_y, p_ln, body_font, p_fs, bold=is_major_heading)
                     cur_y -= lh
                     drew_on_cur_p = True
                 if collector is not None and para_is_new_or_mod:
@@ -8791,17 +9133,19 @@ def _render_single_or_multi_sections_pdf_bytes(
                     "box_type": "SEC_BODY",
                     "section_idx": sec_g_idx,
                     "change_id": chg_id,
-                    "label": "본문 문단",
+                    "label": box_label,
                     "pdf_rect": [sec_x_left, cur_y + lh - 3.0, min(eff_pagesize[0] - 14.0, sec_x_left + usable_w), body_start_y + 1.5],
                 })
             cur_y -= 5.0
+
+        if sbody:
+            _render_narrative_text_block(sbody, str(sec.get("orig_body_text") or ""), "본문 문단")
 
         if t_hdrs and t_rows:
             if tbl_off_y != 0.0:
                 cur_y = max(y_min + 24.0, min(top_ceiling_y, cur_y + tbl_off_y))
             table_whole_added = is_whole_added
-            if not table_whole_added and orig_page_compact and not sec.get("orig_table_rows"):
-                # 원본 페이지에 해당 표 헤더 중 일치하는 항목이 거의 없으면 새로 삽입된 표로 판정
+            if not table_whole_added and orig_page_compact and not sec.get("orig_table_rows") and not sec.get("hide_table_header"):
                 hdr_hits = sum(1 for h_s in t_hdrs if _clean_match_str(h_s) and _clean_match_str(h_s) in orig_page_compact)
                 if len(t_hdrs) >= 2 and hdr_hits == 0:
                     table_whole_added = True
@@ -8822,6 +9166,8 @@ def _render_single_or_multi_sections_pdf_bytes(
                     "section_idx": sec_g_idx,
                     "change_id": chg_id,
                     "table_label": stitle or f"표 #{sec_g_idx + 1}",
+                    "hide_table_header": bool(sec.get("hide_table_header", False)),
+                    "orig_detected_fs": float(sec.get("orig_detected_fs") or 0.0),
                     "orig_table_headers": sec.get("orig_table_headers") or [],
                     "orig_table_rows": sec.get("orig_table_rows") or [],
                     "orig_header_spans": sec.get("orig_header_spans") or [],
@@ -8832,6 +9178,10 @@ def _render_single_or_multi_sections_pdf_bytes(
                     "added_row_label": "신규 표/행 추가" if table_whole_added else "신규 행 추가",
                 },
             )
+
+        if spost_body:
+            cur_y -= 4.0
+            _render_narrative_text_block(spost_body, str(sec.get("orig_post_body_text") or ""), "표 하단 조항 문단")
 
     c_obj.showPage()
     c_obj.save()
@@ -8874,6 +9224,7 @@ def _render_standard_tables_to_pdf_bytes(
         if s.get("enabled", True) and (
             str(s.get("section_title") or "").strip()
             or str(s.get("body_text") or "").strip()
+            or str(s.get("post_body_text") or "").strip()
             or (s.get("table_headers") and s.get("table_rows"))
         )
     ]
@@ -9373,6 +9724,7 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
         if s.get("enabled", True) and (
             str(s.get("section_title") or "").strip()
             or str(s.get("body_text") or "").strip()
+            or str(s.get("post_body_text") or "").strip()
             or (s.get("table_headers") and s.get("table_rows"))
         )
     ]
@@ -9645,17 +9997,57 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
         if p_no in secs_by_page:
             p_secs = secs_by_page[p_no]
             custom_pds = str(p_secs[0].get("page_doc_section") or "").strip()
-            if custom_pds and (not geo_sec_lbl or (custom_pds != orig_meta.get("default_doc_section") and custom_pds != dp.get("doc_section"))):
+            is_user_custom_pds = bool(p_secs[0].get("page_doc_section_custom", False))
+            if geo_sec_lbl and not is_user_custom_pds:
+                p_hdr["doc_section"] = geo_sec_lbl
+            elif custom_pds and (is_user_custom_pds or not geo_sec_lbl):
                 p_hdr["doc_section"] = custom_pds
             sec_lbl = p_secs[0].get("section_title") or p_hdr["doc_section"]
 
             for s_sync in p_secs:
-                if not (s_sync.get("table_headers") and s_sync.get("table_rows")) and not str(s_sync.get("body_text") or "").strip() and orig_full_p_txt:
-                    _, ex_bt = extract_structured_narrative_from_orig_page(cur_orig_p, is_fssc=is_fssc_doc)
-                    s_sync["body_text"] = ex_bt or orig_full_p_txt
-                    if not s_sync.get("orig_body_text"):
+                if not (s_sync.get("table_headers") and s_sync.get("table_rows")) and not s_sync.get("is_added_block"):
+                    vec_mix = _extract_vector_body_table_from_orig_page(cur_orig_p, omit_header_box=(not orig_has_hdr_box))
+                    if vec_mix and vec_mix.get("table_rows") and vec_mix.get("post_body_text"):
+                        existing_bt = str(s_sync.get("body_text") or "").strip()
+                        s_sync["table_headers"] = list(vec_mix["table_headers"])
+                        s_sync["orig_table_headers"] = list(vec_mix["table_headers"])
+                        s_sync["table_rows"] = [list(r) for r in vec_mix["table_rows"]]
+                        s_sync["orig_table_rows"] = [list(r) for r in vec_mix["table_rows"]]
+                        s_sync["hide_table_header"] = bool(vec_mix.get("hide_table_header", False))
+                        s_sync["col_weights"] = list(vec_mix.get("col_weights") or [])
+                        s_sync["orig_col_weights"] = list(vec_mix.get("col_weights") or [])
+                        s_sync["orig_cell_bboxes"] = vec_mix.get("orig_cell_bboxes") or {}
+                        s_sync["orig_header_spans"] = vec_mix.get("orig_header_spans") or []
+                        s_sync["orig_data_spans"] = vec_mix.get("orig_data_spans") or []
+                        s_sync["orig_table_height_pt"] = float(vec_mix.get("orig_table_height_pt") or 0.0)
+                        s_sync["orig_detected_fs"] = float(vec_mix.get("orig_detected_fs") or 8.6)
+                        s_sync["orig_body_fs"] = float(vec_mix.get("orig_body_fs") or 10.0)
+                        s_sync["orig_body_lh"] = float(vec_mix.get("orig_body_lh") or 15.8)
+                        s_sync["section_title"] = vec_mix.get("section_title") or ""
+                        s_sync["orig_section_title"] = s_sync["section_title"]
+                        s_sync["body_text"] = vec_mix.get("body_text") or ""
                         s_sync["orig_body_text"] = s_sync["body_text"]
-                _sync_section_pending_new_text_into_payload(s_sync)
+                        s_sync["orig_post_body_text"] = vec_mix["post_body_text"]
+                        s_sync["post_body_text"] = vec_mix["post_body_text"]
+                        if existing_bt and not s_sync.get("new_text"):
+                            s_sync["post_body_text"] = _dedup_repeated_clause_blocks_in_narrative(existing_bt)
+
+                if not (s_sync.get("table_headers") and s_sync.get("table_rows")):
+                    if not float(s_sync.get("orig_body_fs") or 0.0):
+                        m_fs, m_lh = _measure_narrative_typography_from_orig_page(cur_orig_p, is_fssc=is_fssc_doc)
+                        s_sync["orig_body_fs"] = m_fs
+                        s_sync["orig_body_lh"] = m_lh
+                    if not str(s_sync.get("body_text") or "").strip() and orig_full_p_txt:
+                        _, ex_bt = extract_structured_narrative_from_orig_page(cur_orig_p, is_fssc=is_fssc_doc)
+                        s_sync["body_text"] = ex_bt or orig_full_p_txt
+                        if not s_sync.get("orig_body_text"):
+                            s_sync["orig_body_text"] = s_sync["body_text"]
+
+                _sync_section_pending_new_text_into_payload(
+                    s_sync,
+                    folder_path=str(dp.get("folder_path") or ""),
+                    file_name=str(dp.get("orig_file_name") or dp.get("new_file_name") or ""),
+                )
 
             s0_chk = p_secs[0] if (len(p_secs) == 1 and p_secs[0].get("table_headers")) else None
             s0_hdrs_chk = (s0_chk.get("table_headers") or []) if s0_chk else []
@@ -9737,7 +10129,7 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
             if not did_inplace:
                 for s_item in p_secs:
                     lo_s = s_item.setdefault("layout_opts", {})
-                    if float(lo_s.get("target_table_height_pt") or 0.0) <= 0 and float(s_item.get("orig_table_height_pt") or 0.0) >= 60.0 and len(p_secs) == 1:
+                    if float(lo_s.get("target_table_height_pt") or 0.0) <= 0 and float(s_item.get("orig_table_height_pt") or 0.0) >= 60.0 and len(p_secs) == 1 and not str(s_item.get("post_body_text") or "").strip():
                         lo_s["min_table_height_pt"] = float(s_item["orig_table_height_pt"])
                     if not s_item.get("col_weights") and len(s_item.get("orig_col_weights") or []) == len(s_item.get("table_headers") or []):
                         s_item["col_weights"] = list(s_item["orig_col_weights"])
@@ -10729,9 +11121,13 @@ def run_deterministic_and_ai_quality_gate(
             c_hdrs_q = s.get("table_headers") or []
             o_body_q = _clean_match_str(s.get("orig_body_text") or "")
             c_body_q = _clean_match_str(s.get("body_text") or "")
+            o_pbody_q = _clean_match_str(s.get("orig_post_body_text") or "")
+            c_pbody_q = _clean_match_str(s.get("post_body_text") or "")
 
             live_diff_cnt = 0
             if o_body_q != c_body_q:
+                live_diff_cnt += 1
+            if o_pbody_q != c_pbody_q:
                 live_diff_cnt += 1
             if o_hdrs_q and [_clean_match_str(x) for x in o_hdrs_q] != [_clean_match_str(x) for x in c_hdrs_q]:
                 live_diff_cnt += 1
@@ -10747,7 +11143,7 @@ def run_deterministic_and_ai_quality_gate(
                             if _norm_cell_val_for_diff(cv_q) != _norm_cell_val_for_diff(ov_q):
                                 live_diff_cnt += 1
 
-            if (o_rows_q or s.get("orig_body_text")) and live_diff_cnt == 0:
+            if (o_rows_q or s.get("orig_body_text") or s.get("orig_post_body_text")) and live_diff_cnt == 0:
                 p_log = s.get("pass_audit_log") if isinstance(s.get("pass_audit_log"), dict) else {}
                 why_zero = str(p_log.get("fail_reason") or "원본 대비 실제 변경된 수치·문구가 0건입니다 (사내 미보유 세부유형·공정 고시이거나 이미 기준을 충족하여 개정이 불필요함)")
                 zero_delta_blocks.append(f"{fn_chk} (원본 p.{s.get('target_orig_page')}): {why_zero}")
@@ -10781,7 +11177,7 @@ def run_deterministic_and_ai_quality_gate(
         for tp_no, s_list in by_tp.items():
             orig_snap_blob = ""
             for s in s_list:
-                orig_snap_blob += str(s.get("orig_section_title") or "") + str(s.get("orig_body_text") or "")
+                orig_snap_blob += str(s.get("orig_section_title") or "") + str(s.get("orig_body_text") or "") + str(s.get("orig_post_body_text") or "")
                 orig_snap_blob += "".join(str(h) for h in (s.get("orig_table_headers") or []))
                 for r in (s.get("orig_table_rows") or []):
                     if isinstance(r, list):
@@ -10791,7 +11187,7 @@ def run_deterministic_and_ai_quality_gate(
             if orig_chars >= 320:
                 new_blob = ""
                 for s in s_list:
-                    new_blob += str(s.get("section_title") or "") + str(s.get("body_text") or "")
+                    new_blob += str(s.get("section_title") or "") + str(s.get("body_text") or "") + str(s.get("post_body_text") or "")
                     new_blob += "".join(str(h) for h in (s.get("table_headers") or []))
                     for r in (s.get("table_rows") or []):
                         if isinstance(r, list):
@@ -11290,7 +11686,12 @@ def _build_section_from_orig_pdf_page(
     원본 헤더·모든 행·셀 좌표(orig_cell_bboxes)·열 너비·표 세로폭(orig_table_height_pt)을 1글자 변형 없이 박제
     """
     raw_p_txt = orig_pages_txt[page_no - 1] if (0 <= page_no - 1 < len(orig_pages_txt)) else ""
-    p_sec_lbl = (orig_meta.get("per_page_section") or {}).get(page_no) or orig_meta.get("default_doc_section") or "관리기준서"
+    geo_lbl = ""
+    if orig_reader is not None and 1 <= page_no <= len(orig_reader.pages) and not orig_meta.get("is_fssc"):
+        op_for_hdr = orig_reader.pages[page_no - 1]
+        og_for_hdr = _extract_exact_header_grid_from_orig_page(op_for_hdr)
+        geo_lbl = _extract_header_left_section_from_page(op_for_hdr, og_for_hdr)
+    p_sec_lbl = geo_lbl or (orig_meta.get("per_page_section") or {}).get(page_no) or orig_meta.get("default_doc_section") or "관리기준서"
 
     sec_obj: Dict[str, Any] = {
         "change_id": f"CHG-P{page_no}",
@@ -11298,15 +11699,21 @@ def _build_section_from_orig_pdf_page(
         "is_added_block": False,
         "target_orig_page": page_no,
         "page_doc_section": p_sec_lbl,
-        "section_title": f"{p_sec_lbl}",
+        "page_doc_section_custom": False,
+        "section_title": "",
         "change_reason": f"원본 {page_no}면 정밀 개정",
         "old_text": raw_p_txt[:600],
         "new_text": "",
         "body_text": "",
+        "post_body_text": "",
+        "hide_table_header": False,
         "table_headers": [],
         "table_rows": [],
         "orig_section_title": "",
         "orig_body_text": "",
+        "orig_post_body_text": "",
+        "orig_body_fs": 10.0,
+        "orig_body_lh": 15.8,
         "orig_table_headers": [],
         "orig_table_rows": [],
         "orig_col_weights": [],
@@ -11352,15 +11759,22 @@ def _build_section_from_orig_pdf_page(
         hdrs = list(vec_parsed["table_headers"])
         rows = [list(r) for r in vec_parsed["table_rows"]]
         cws = list(vec_parsed.get("col_weights") or [])
-        stitle = str(vec_parsed.get("section_title") or p_sec_lbl).strip()
+        raw_above_title = str(vec_parsed.get("section_title") or "").strip()
+        stitle = raw_above_title if has_hdr else (raw_above_title or p_sec_lbl)
         btxt = str(vec_parsed.get("body_text") or "").strip()
+        post_btxt = str(vec_parsed.get("post_body_text") or "").strip()
         sec_obj.update({
             "section_title": stitle,
             "body_text": btxt,
+            "post_body_text": post_btxt,
+            "hide_table_header": bool(vec_parsed.get("hide_table_header", False)),
             "table_headers": hdrs,
             "table_rows": rows,
             "orig_section_title": stitle,
             "orig_body_text": btxt,
+            "orig_post_body_text": post_btxt,
+            "orig_body_fs": float(vec_parsed.get("orig_body_fs") or 10.0),
+            "orig_body_lh": float(vec_parsed.get("orig_body_lh") or 15.8),
             "orig_table_headers": list(hdrs),
             "orig_table_rows": [list(r) for r in rows],
             "orig_col_weights": list(cws),
@@ -11387,6 +11801,9 @@ def _build_section_from_orig_pdf_page(
     struct_title, struct_body = ("", "")
     if orig_reader is not None and 1 <= page_no <= len(orig_reader.pages):
         struct_title, struct_body = extract_structured_narrative_from_orig_page(orig_reader.pages[page_no - 1], is_fssc=is_fssc_m)
+        m_fs_n, m_lh_n = _measure_narrative_typography_from_orig_page(orig_reader.pages[page_no - 1], is_fssc=is_fssc_m)
+        sec_obj["orig_body_fs"] = m_fs_n
+        sec_obj["orig_body_lh"] = m_lh_n
 
     clean_narrative = struct_body if struct_body else raw_p_txt
     if struct_body or is_fssc_m:
@@ -11752,7 +12169,7 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
    - 법령·고시 개정 대조인데 고시가 겨냥하는 세부 식품유형·설비가 아산공장 생산·인증 범위에 존재하지 않으면 억지로 문서를 고르지 말고 `"plan_status": "NO_MATCHING_SCOPE"`, `"doc_plans": []` 로 응답하십시오.
 3. **외부 심사원 공격 & 타 부서 반론 차단용 [5대 요건 무축약 상세 기준] 작성 강제**:
    - `"유자격 팀원"`, `"관련 교육 이수자"`처럼 짧게 축약하면 심사에서 공격받습니다.
-   - 반드시 ① 법적 근거(고시번호·조·항), ② 원칙 주체 및 예외 발동 전제 사유(예: 질병·출장 등 부득이한 사유로 직접 실시가 어려운 경우), ③ 정량 시간·수치 및 `AND(동시 충족)` / `OR` 조건(예: ① HACCP 팀장 신규교육훈련[16시간]과 ② 당해연도 법정 정기교육훈련[식품·축산물 각 4시간 또는 통합 정기교육 6시간]을 **모두 이수**한 HACCP 팀원), ④ 갈음 특례(팀장 교체 신규교육 16시간 이수 시 당해 정기교육 갈음), ⑤ 필요 증빙을 `law_5_factors`와 각 페이지의 `change_reason` / `new_text`에 빠짐없이 풀어서 기재하십시오.
+   - 반드시 ① 법적 근거(고시번호·정확한 조·항 — 참고: 「식품 및 축산물 안전관리인증기준」 식약처 고시 제2026-60호의 교육훈련 조문은 제21조가 아니라 **제20조[제4항~제6항, 제10항, 제11항]**이며, 두유·원액두유·음료·환자식 기준서에는 절대 `축산물 위생관리법`을 넣지 말고 **`식품위생법`**만 인용하고 우유·멸균유·발효유·집유장 기준서에는 **`축산물 위생관리법`**을 인용할 것!), ② 원칙 주체 및 예외 발동 전제 사유(질병·출장 등 부득이한 사유), ③ 정량 시간·수치 및 `AND(동시 충족)` / `OR` 조건(① HACCP 팀장 신규교육훈련[16시간]과 ② 당해연도 법정 정기교육훈련[각 4시간 이상 또는 식품·축산물 통합 정기교육 6시간 이상]을 **모두 이수**한 HACCP 팀원), ④ 갈음 특례(팀장 교체 신규교육 16시간 이수 시 당해 정기교육 갈음), ⑤ 필요 증빙을 `law_5_factors`와 각 페이지의 `change_reason` / `new_text`에 빠짐없이 풀어서 기재하십시오.
 4. **정확한 본문 `target_orig_page` 지정 (표지 `p.1`·개정이력 `p.2` 오매칭 절대 금지)**:
    - 위 `[원본 p.X 본문]`에 제공된 실제 본문 조항 페이지 번호를 정확히 지정하십시오. (예: `YS-지원-P-200`의 법정 자격 보수교육 조항은 p.3 책임과 권한이 아니라 **`p.4` 일반사항 `5.4항`**임 / `HACCP PLAN` 내 교육 강사 표는 **`12. HACCP 교육 — 2.2 교육방법`** 표가 수록된 실제 페이지임).
    - 3순위 FSSC 규정이 `"OPTIONAL_SUPPLEMENT"`(선택 보완)인 경우에도 `doc_plans`에 정확한 페이지(`p.4` 등)로 포함하되 `"include": false, "optional_supplement": true` 로 설정하여 담당자가 STEP 2에서 체크박스 하나로 동시 개정 여부를 선택할 수 있게 하십시오.
@@ -12061,12 +12478,18 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                     if best_reloc_sc >= 85:
                         tp_no = best_reloc_p
 
+            doc_fp_cur = str(raw_dp.get("folder_path") or "")
+            doc_fn_cur = str(raw_dp.get("orig_file_name") or "")
+            if tspec.get("new_text"):
+                tspec["new_text"] = _sanitize_statutory_citation_for_scope(str(tspec["new_text"]), doc_fp_cur, doc_fn_cur)
+
             if tp_no in sec_by_tp:
                 ex_sec = sec_by_tp[tp_no]
                 add_old = str(tspec.get("old_text") or "").strip()
-                add_new = str(tspec.get("new_text") or "").strip()
+                add_new = _sanitize_statutory_citation_for_scope(str(tspec.get("new_text") or "").strip(), doc_fp_cur, doc_fn_cur)
                 add_anc = str(tspec.get("section_clause_anchor") or tspec.get("change_reason") or "").strip()
                 if add_new:
+                    patched_in_tbl = False
                     if ex_sec.get("table_headers") and ex_sec.get("table_rows") and add_old:
                         ao_c = _clean_match_str(add_old)
                         for r_m in ex_sec["table_rows"]:
@@ -12075,10 +12498,19 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                                 if cv_mc and (ao_c == cv_mc or (len(ao_c) >= 6 and ao_c in cv_mc)):
                                     pc_m, ok_m = _replace_compact_span_in_text(r_m[c_mi], add_old, add_new)
                                     r_m[c_mi] = pc_m if ok_m else add_new
+                                    patched_in_tbl = True
                                     break
-                    elif ex_sec.get("body_text"):
+                            if patched_in_tbl:
+                                break
+                    if not patched_in_tbl and ex_sec.get("post_body_text"):
+                        chained_pbt, ok_pch = _apply_deterministic_narrative_patch(
+                            str(ex_sec["post_body_text"]), add_old, add_new, clause_anchor=add_anc, section_title_hint=str(ex_sec.get("section_title") or "")
+                        )
+                        if ok_pch:
+                            ex_sec["post_body_text"] = chained_pbt
+                    elif not patched_in_tbl and ex_sec.get("body_text"):
                         chained_bt, ok_ch = _apply_deterministic_narrative_patch(
-                            str(ex_sec["body_text"]), add_old, add_new, clause_anchor=add_anc
+                            str(ex_sec["body_text"]), add_old, add_new, clause_anchor=add_anc, section_title_hint=str(ex_sec.get("section_title") or "")
                         )
                         if ok_ch:
                             ex_sec["body_text"] = chained_bt
@@ -12098,13 +12530,46 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             base_sec["change_id"] = f"CHG-P{tp_no}"
             base_sec["change_reason"] = str(tspec.get("change_reason") or body.reason_text)
             base_sec["old_text"] = str(tspec.get("old_text") or base_sec.get("old_text") or "")
-            base_sec["new_text"] = str(tspec.get("new_text") or "")
+            base_sec["new_text"] = _sanitize_statutory_citation_for_scope(str(tspec.get("new_text") or ""), doc_fp_cur, doc_fn_cur)
             sec_by_tp[tp_no] = base_sec
 
             orig_hdrs_p1 = base_sec.get("orig_table_headers") or []
             orig_rows_p1 = base_sec.get("orig_table_rows") or []
+            orig_post_bt_p1 = str(base_sec.get("orig_post_body_text") or "").strip()
 
-            if orig_hdrs_p1 and orig_rows_p1:
+            targets_post_narrative = False
+            if orig_hdrs_p1 and orig_rows_p1 and orig_post_bt_p1:
+                tbl_flat_c = _clean_match_str(" ".join(" ".join(r) for r in orig_rows_p1))
+                post_flat_c = _clean_match_str(orig_post_bt_p1)
+                probe_o = _clean_match_str(str(tspec.get("old_text") or "")[:36])
+                probe_a = _clean_match_str(str(tspec.get("section_clause_anchor") or ""))
+                if (len(probe_o) >= 6 and probe_o[:12] in post_flat_c and probe_o[:12] not in tbl_flat_c) or (
+                    len(probe_a) >= 2 and probe_a in post_flat_c and probe_a not in tbl_flat_c
+                ):
+                    targets_post_narrative = True
+
+            if targets_post_narrative:
+                anc_hint_p = str(tspec.get("section_clause_anchor") or base_sec.get("change_reason") or "")
+                det_pbt, det_pok = _apply_deterministic_narrative_patch(
+                    orig_post_bt_p1,
+                    str(base_sec.get("old_text") or ""),
+                    str(base_sec.get("new_text") or ""),
+                    clause_anchor=anc_hint_p,
+                    section_title_hint=str(base_sec.get("section_title") or ""),
+                )
+                if det_pok and _clean_match_str(det_pbt) != _clean_match_str(orig_post_bt_p1):
+                    base_sec["post_body_text"] = _sanitize_statutory_citation_for_scope(det_pbt, doc_fp_cur, doc_fn_cur)
+                    base_sec["pass_audit_log"] = {
+                        "engine": "3-PASS_MIXED_TABLE_AND_POST_NARRATIVE_GATE",
+                        "pass1_source": "PYTHON_VECTOR_GRID",
+                        "orig_row_count": len(orig_rows_p1),
+                        "final_row_count": len(orig_rows_p1),
+                        "col_count": len(orig_hdrs_p1),
+                        "effective_change_count": 1,
+                        "pass3_verified": True,
+                    }
+
+            elif orig_hdrs_p1 and orig_rows_p1:
                 orig_spans_p1 = base_sec.get("orig_data_spans") or []
                 hdr_roots_p1 = [re.sub(r"\(\d+\)$", "", str(h or "").strip()) for h in orig_hdrs_p1]
                 active_cols_by_row: Dict[int, List[Tuple[int, int, str]]] = {}
@@ -12256,7 +12721,7 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                     clause_anchor=anc_hint,
                 )
                 if det_ok and _clean_match_str(det_patched_bt) != _clean_match_str(orig_bt_full):
-                    base_sec["body_text"] = det_patched_bt
+                    base_sec["body_text"] = _sanitize_statutory_citation_for_scope(det_patched_bt, doc_fp_cur, doc_fn_cur)
                     base_sec["pass_audit_log"] = {
                         "engine": "3-PASS_NARRATIVE_DETERMINISTIC_GATE",
                         "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
@@ -12298,7 +12763,10 @@ JSON 스키마:
                             if jb.get("new_summary"):
                                 base_sec["new_text"] = str(jb["new_summary"])
                             if rev_b_txt and _clean_match_str(rev_b_txt) != _clean_match_str(orig_bt_full):
-                                base_sec["body_text"] = rev_b_txt
+                                base_sec["body_text"] = _dedup_repeated_clause_blocks_in_narrative(
+                                    _sanitize_statutory_citation_for_scope(rev_b_txt, doc_fp_cur, doc_fn_cur),
+                                    str(base_sec.get("section_title") or ""),
+                                )
                                 ai_narr_ok = True
                                 base_sec["pass_audit_log"] = {
                                     "engine": "3-PASS_NARRATIVE_DEFENSE_GATE",
