@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-27 15:05 KST — 심사 대응 모드 + 3대 문서체계 전수대조 + HWP 서술/표 PDF 양방향 실반영 + 표지 DATE/전 페이지 개정일자 스탬프 시뮬레이션 완결본 -->
+<!-- Build: 2026-12-27 17:12 KST — 표+하단서술 혼합페이지 보존 · 원본 글자크기/줄간격 1:1 승계 · 4.1 중복차단 · 좌측머리글 원본유지 시뮬레이션 완결본 -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -8024,9 +8024,9 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                 <input type="number" min="0" max="${curDoc.orig_total_pages || 200}" class="form-input" style="width:64px; padding:3px 6px; font-weight:800;"
                   value="${Number(sec.target_orig_page || 0)}"
                   onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].target_orig_page=Number(this.value); markRevisionDraftDirty(); renderMainShell(); scheduleLiveTunePreview(${curIdx});" />
-                <input type="text" class="form-input" style="width:145px; padding:3px 7px; font-size:11.8px;" placeholder="이 면 좌측 머리글명"
+                <input type="text" class="form-input" style="width:155px; padding:3px 7px; font-size:11.8px;" placeholder="이 면 좌측 머리글명"
                   value="${esc(sec.page_doc_section || '')}"
-                  onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].page_doc_section=this.value; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
+                  onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].page_doc_section=this.value; REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].page_doc_section_custom=true; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});" />
                 ${sec.target_orig_page > 0 ? `
                   <button type="button" class="btn btn-sm btn-ok" onclick="openChangedOrigPageInSplitViewer(${curIdx}, ${Number(sec.target_orig_page)})">◫ 원본 p.${sec.target_orig_page} 비교</button>
                   <button type="button" class="btn btn-sm" title="같은 페이지 아래에 새 표를 추가로 배치합니다" onclick="promptInsertCustomTable(${curIdx}, ${Number(sec.target_orig_page)})">➕ 이 면 아래에 표 추가</button>
@@ -8152,7 +8152,7 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
               <div class="diff-new-box">
                 <strong style="color:#065F46; display:block; margin-bottom:3px;">[변경 후 반영 문안 · 요약 (수정 시 PDF 본문·표 자동 연동)]</strong>
                 <input class="form-input" style="font-size:12px;" value="${esc(sec.new_text || sec.change_reason || '')}"
-                  onchange="(function(val){ const sObj=REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}]; const prevNew=String(sObj.new_text||'').trim(); const oldT=String(sObj.old_text||'').trim(); sObj.new_text=val; if(val.trim()){ if(sObj.table_headers&&sObj.table_headers.length&&Array.isArray(sObj.table_rows)){ for(let ri=0; ri<sObj.table_rows.length; ri++){ for(let ci=0; ci<sObj.table_rows[ri].length; ci++){ const cv=String(sObj.table_rows[ri][ci]||'').trim(); if((prevNew&&cv===prevNew)||(oldT&&oldT.length>=3&&cv.includes(oldT))){ sObj.table_rows[ri][ci]=val; break; } } } } else { const curB=String(sObj.body_text||''); if(prevNew&&curB.includes(prevNew)){ sObj.body_text=curB.replace(prevNew, val); } else if(oldT&&curB.includes(oldT)){ sObj.body_text=curB.replace(oldT, val); } } } markRevisionDraftDirty(); renderMainShell(); scheduleLiveTunePreview(${curIdx}); })(this.value)" />
+                  onchange="(function(val){ const sObj=REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}]; const prevNew=String(sObj.new_text||'').trim(); const oldT=String(sObj.old_text||'').trim(); sObj.new_text=val; if(val.trim()){ let hitTbl=false; if(sObj.table_headers&&sObj.table_headers.length&&Array.isArray(sObj.table_rows)){ for(let ri=0; ri<sObj.table_rows.length; ri++){ for(let ci=0; ci<sObj.table_rows[ri].length; ci++){ const cv=String(sObj.table_rows[ri][ci]||'').trim(); if((prevNew&&cv===prevNew)||(oldT&&oldT.length>=3&&cv.includes(oldT))){ sObj.table_rows[ri][ci]=val; hitTbl=true; break; } } if(hitTbl) break; } } if(!hitTbl && sObj.post_body_text){ const curPB=String(sObj.post_body_text||''); if(prevNew&&curPB.includes(prevNew)){ sObj.post_body_text=curPB.replace(prevNew, val); } else if(oldT&&curPB.includes(oldT)){ sObj.post_body_text=curPB.replace(oldT, val); } } else if(!hitTbl){ const curB=String(sObj.body_text||''); if(prevNew&&curB.includes(prevNew)){ sObj.body_text=curB.replace(prevNew, val); } else if(oldT&&curB.includes(oldT)){ sObj.body_text=curB.replace(oldT, val); } } } markRevisionDraftDirty(); renderMainShell(); scheduleLiveTunePreview(${curIdx}); })(this.value)" />
               </div>
             </div>
 
@@ -8241,6 +8241,13 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
                   </tbody>
                 </table>
               </div>
+              ${(sec.post_body_text || sec.orig_post_body_text) ? `
+                <div style="margin-top:9px;">
+                  <div style="font-size:11.6px; font-weight:800; color:var(--navy); margin-bottom:4px;">📝 표 하단 서술 조항 본문 (원본 글자 크기 · 줄바꿈 그대로 상단 표 아래에 조판됩니다)</div>
+                  <textarea class="form-textarea" rows="8" style="font-size:12.4px; line-height:1.55;"
+                    onchange="REVISION_STATE.docPlans[${curIdx}].sections[${sIdx}].post_body_text=this.value; markRevisionDraftDirty(); scheduleLiveTunePreview(${curIdx});">${esc(sec.post_body_text || '')}</textarea>
+                </div>
+              ` : ''}
             ` : ''}
           </div>
           `;
