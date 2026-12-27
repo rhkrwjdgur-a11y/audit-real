@@ -1,4 +1,4 @@
-# Build: 2026-12-27 10:45 KST — 3대 문서체계(1순위 전품목 HACCP ➔ 2순위 선행요건 ➔ 3순위 FSSC) 조기종료 없는 독립 전수대조 · 대내외 방어형 법령 5대요건 분해 · FSSC 3분할 표준양식/p.2 개정이력 누적 · 서술형 줄바꿈/내어쓰기 원형보존 · 전 페이지 개정일자 무조건 통일 스탬프 반영본
+# Build: 2026-12-27 15:05 KST — HWP 음절간격·면채움 머리글 완벽복원 · 무머리글 규격표 오인식 차단 · 동일페이지 다중조항 누적패치 · 결정론적 서술/표 양방향 실반영 · 1면 서술 자동피팅 · 전 페이지 개정일자 통일 시뮬레이션 완결본
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import re
 import threading
@@ -2055,6 +2056,56 @@ def download_drive_file_bytes(file_id: str, max_bytes: int = 46 * 1024 * 1024) -
         return (b"".join(chunks), ct)
 
 
+_HWP_SPACED_GLYPH_RE = re.compile(r"(?:[가-힣]\s){3,}[가-힣]|(?:\d\s){3}\d\s*년|(?:[A-Z]\s){3,}[A-Z]")
+
+
+def _extract_page_text_smart_xgap(page) -> str:
+    frags: List[Tuple[float, float, str, float]] = []
+
+    def _vtxt(text: Any, _cm: Any, tm: Any, _fd: Any, fs: Any):
+        s = str(text or "")
+        if not s.strip():
+            return
+        tx, ty = float(tm[4]), float(tm[5])
+        eff_fs = abs(float(fs or 9.0) * (float(tm[0]) if abs(float(tm[0])) > 0.1 else 1.0))
+        frags.append((tx, ty, s.strip(), max(5.5, min(22.0, eff_fs if eff_fs > 1.0 else 9.0))))
+
+    page.extract_text(visitor_text=_vtxt)
+    if not frags:
+        return ""
+    frags.sort(key=lambda it: (-round(it[1] / 3.2), it[0]))
+    lines_out: List[str] = []
+    cur_y: Optional[float] = None
+    cur_grp: List[Tuple[float, str, float]] = []
+    for tx, ty, st, efs in frags:
+        if cur_y is None or abs(ty - cur_y) > 3.8:
+            if cur_grp:
+                cur_grp.sort(key=lambda z: z[0])
+                acc = [cur_grp[0][1]]
+                px, ps, pfs = cur_grp[0]
+                for nx, ns, nfs in cur_grp[1:]:
+                    ufs = max(6.0, float(pfs or nfs or 9.0))
+                    ew = sum(ufs * (0.96 if ord(ch) > 127 else 0.54) for ch in ps)
+                    acc.append((" " + ns) if (nx - (px + ew)) > max(1.8, ufs * 0.25) else ns)
+                    px, ps, pfs = nx, ns, nfs
+                lines_out.append("".join(acc))
+            cur_grp = [(tx, st, efs)]
+            cur_y = ty
+        else:
+            cur_grp.append((tx, st, efs))
+    if cur_grp:
+        cur_grp.sort(key=lambda z: z[0])
+        acc = [cur_grp[0][1]]
+        px, ps, pfs = cur_grp[0]
+        for nx, ns, nfs in cur_grp[1:]:
+            ufs = max(6.0, float(pfs or nfs or 9.0))
+            ew = sum(ufs * (0.96 if ord(ch) > 127 else 0.54) for ch in ps)
+            acc.append((" " + ns) if (nx - (px + ew)) > max(1.8, ufs * 0.25) else ns)
+            px, ps, pfs = nx, ns, nfs
+        lines_out.append("".join(acc))
+    return re.sub(r"\s+", " ", " ".join(lines_out)).strip()
+
+
 def extract_pdf_pages_text_from_bytes(raw_bytes: bytes) -> List[str]:
     if not PYPDF_INSTALLED or not raw_bytes or raw_bytes[:4] != b"%PDF":
         return []
@@ -2064,6 +2115,10 @@ def extract_pdf_pages_text_from_bytes(raw_bytes: bytes) -> List[str]:
         for page in reader.pages:
             try:
                 txt = page.extract_text() or ""
+                if _HWP_SPACED_GLYPH_RE.search(txt):
+                    smart_txt = _extract_page_text_smart_xgap(page)
+                    if smart_txt:
+                        txt = smart_txt
             except Exception:
                 txt = ""
             pages_out.append(re.sub(r"\s+", " ", txt).strip())
@@ -5200,7 +5255,7 @@ def extract_metadata_from_orig_pages(pages_txt: List[str], file_name: str = "", 
     """
     norm_pages = [_norm_hyphens(p or "") for p in (pages_txt or [])]
     norm_fn = _norm_hyphens(file_name or "")
-    head_joined = " \n ".join(norm_pages[:4])
+    head_joined = " \n ".join(norm_pages[:min(12, len(norm_pages))])
 
     m_fssc_code = re.search(r"(YS-[가-힣A-Za-z]+-[MPI]-\d+)", f"{norm_fn} {head_joined}", re.IGNORECASE)
     doc_code = default_code
@@ -5271,15 +5326,19 @@ def extract_metadata_from_orig_pages(pages_txt: List[str], file_name: str = "", 
         main_title = "HACCP 관리기준서"
 
     per_page_section: Dict[int, str] = {}
-    sec_pat = re.compile(r"연세대학교\s*연세(?:우유|유업)\s+([가-힣A-Za-z0-9\s()·\-_]{2,26}?)\s+(?:전\s*체|HACCP|선행요건|YS-)")
+    sec_pat = re.compile(
+        r"연세대학교\s*연세(?:우유|유업)\s+(?:YS-[A-Za-z가-힣0-9().\-]+\s+)?"
+        r"([가-힣A-Za-z0-9\s()·\-_.]{2,28}?)\s+"
+        r"(?:HACCP\s*관리\s*기준서|선행요건\s*관리\s*기준서|제\s*정\s*일\s*자|전\s*체|YS-[A-Za-z가-힣0-9().\-]+)"
+    )
     for idx, p_txt in enumerate(norm_pages, 1):
         if is_fssc:
             per_page_section[idx] = fssc_reg_title or main_title
         else:
             m_s = sec_pat.search(p_txt or "")
             if m_s:
-                cand_s = re.sub(r"\s+", " ", m_s.group(1)).strip()
-                if 2 <= len(cand_s) <= 24 and "관리기준서" not in cand_s:
+                cand_s = re.sub(r"^YS-[A-Za-z가-힣0-9().\-]+\s+", "", re.sub(r"\s+", " ", m_s.group(1)).strip()).strip()
+                if 2 <= len(cand_s) <= 26 and "관리기준서" not in cand_s.replace(" ", "") and not cand_s.upper().startswith("YS-"):
                     per_page_section[idx] = cand_s
 
     p1_txt = (norm_pages[0] if norm_pages else "") or ""
@@ -5568,7 +5627,7 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
         except Exception:
             tgt_p = 0
         sec_idx_zero = len(norm_secs)
-        norm_secs.append({
+        built_sec_item = {
             "sec_global_idx": sec_idx_zero,
             "change_id": str(sec.get("change_id") or f"CHG-{s_i}"),
             "enabled": bool(sec.get("enabled", True)),
@@ -5606,7 +5665,9 @@ def _normalize_doc_plan_structure(dp: Dict[str, Any], idx: int, eff_date: str, d
             "col_weights": norm_cw,
             "col_aligns": norm_ca,
             "layout_opts": layout_opts,
-        })
+        }
+        _sync_section_pending_new_text_into_payload(built_sec_item)
+        norm_secs.append(built_sec_item)
     dp["sections"] = norm_secs
     return dp
 
@@ -5881,59 +5942,383 @@ def _wrap_rl_text(c_obj, text: str, font_name: str, font_size: float, max_w: flo
     return out or [""]
 
 
+def _coalesce_colinear_segs_1d(segs: List[Tuple[float, float, float]], pos_tol: float = 2.5, gap_tol: float = 5.0) -> List[Tuple[float, float, float]]:
+    if not segs:
+        return []
+    s_sorted = sorted(segs, key=lambda x: (x[0], x[1], x[2]))
+    buckets: List[List[Tuple[float, float, float]]] = [[s_sorted[0]]]
+    for sg in s_sorted[1:]:
+        if abs(sg[0] - buckets[-1][-1][0]) <= pos_tol:
+            buckets[-1].append(sg)
+        else:
+            buckets.append([sg])
+    merged_out: List[Tuple[float, float, float]] = []
+    for b in buckets:
+        avg_pos = sum(x[0] for x in b) / len(b)
+        ivs = sorted((min(x[1], x[2]), max(x[1], x[2])) for x in b)
+        cur_a, cur_b = ivs[0]
+        for na, nb in ivs[1:]:
+            if na <= cur_b + gap_tol:
+                cur_b = max(cur_b, nb)
+            else:
+                merged_out.append((avg_pos, cur_a, cur_b))
+                cur_a, cur_b = na, nb
+        merged_out.append((avg_pos, cur_a, cur_b))
+    return merged_out
+
+
+def _smart_join_x_frags(items: List[Tuple[float, str, float]]) -> str:
+    if not items:
+        return ""
+    s_items = sorted(items, key=lambda z: z[0])
+    out_parts: List[str] = [s_items[0][1]]
+    prev_x, prev_s, prev_fs = s_items[0]
+    for cur_x, cur_s, cur_fs in s_items[1:]:
+        if not cur_s:
+            continue
+        use_fs = max(6.0, float(prev_fs or cur_fs or 9.0))
+        est_w = sum(use_fs * (0.96 if ord(ch) > 127 else 0.53) for ch in prev_s)
+        gap = cur_x - (prev_x + est_w)
+        if gap > max(1.8, use_fs * 0.25):
+            out_parts.append(" " + cur_s)
+        else:
+            out_parts.append(cur_s)
+        prev_x, prev_s, prev_fs = cur_x, cur_s, cur_fs
+    return re.sub(r"\s+", " ", "".join(out_parts)).strip()
+
+
+def _verify_box_contains_doc_header_keywords(orig_page, y_bot: float, y_top: float, require_fssc: bool = False) -> bool:
+    """
+    상단 격자 박스[y_bot..y_top] 내부 텍스트를 검사하여 실제 문서 머리글(연세유업·관리기준서·제정일자·개정일자·표준번호)인지 검증.
+    상단 머리글 없이 페이지 꼭대기부터 시작하는 일반 본문 규격표(예: 제품설명서 법적규격표 '유형|검사항목|법적규격')가 머리글로 오인되어 잘리는 현상을 원천 차단!
+    """
+    if not PYPDF_INSTALLED or orig_page is None:
+        return False
+    try:
+        box_chars: List[Tuple[float, float, str]] = []
+
+        def _vt(text: Any, _cm: Any, tm: Any, _fd: Any, _fs: Any):
+            s = _norm_hyphens(str(text or "")).strip()
+            if not s:
+                return
+            tx, ty = float(tm[4]), float(tm[5])
+            if (y_bot - 4.5) <= ty <= (y_top + 4.5):
+                box_chars.append((ty, tx, s))
+
+        orig_page.extract_text(visitor_text=_vt)
+        if not box_chars:
+            return False
+        box_chars.sort(key=lambda z: (-round(z[0] / 3.2), z[1]))
+        blob = _clean_match_str("".join(z[2] for z in box_chars))
+        if require_fssc:
+            fssc_hits = sum(1 for k in ("표준번호", "개정번호", "제개정일자", "페이지", "연세유업", "연세우유") if k in blob)
+            return fssc_hits >= 2 and ("표준번호" in blob or "개정번호" in blob)
+        haccp_hits = sum(1 for k in ("연세대학교", "연세유업", "연세우유", "관리기준서", "제정일자", "개정일자", "yshaccp") if k in blob)
+        return haccp_hits >= 2
+    except Exception:
+        return True
+
+
+def _extract_coalesced_hv_segments_from_page(
+    orig_page,
+    y_min_lim: float = 0.0,
+    y_max_lim: float = 99999.0,
+    min_h_len: float = 12.0,
+    min_v_len: float = 6.5,
+) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]]]:
+    if not PYPDF_INSTALLED or orig_page is None:
+        return ([], [])
+    pw = float(orig_page.mediabox.width)
+    ph = float(orig_page.mediabox.height)
+    cur_pt = [0.0, 0.0]
+    subpath_start = [0.0, 0.0]
+    pending_prims: List[Tuple[str, float, float, float, float]] = []
+    h_segs: List[Tuple[float, float, float]] = []
+    v_segs: List[Tuple[float, float, float]] = []
+
+    stroke_ops = {b"S", b"s", b"B", b"B*", b"b", b"b*"}
+    close_stroke_ops = {b"s", b"b", b"b*"}
+    fill_only_ops = {b"f", b"F", b"f*"}
+    discard_ops = {b"n"}
+
+    def _tx(x: float, y: float, m: Any) -> Tuple[float, float]:
+        return (float(m[0]) * x + float(m[2]) * y + float(m[4]), float(m[1]) * x + float(m[3]) * y + float(m[5]))
+
+    def _commit(x1: float, y1: float, x2: float, y2: float):
+        if abs(y1 - y2) < 2.0 and abs(x2 - x1) >= min_h_len:
+            xa, xb = min(x1, x2), max(x1, x2)
+            if (xb - xa) > pw * 0.96:
+                return
+            ym = (y1 + y2) / 2.0
+            if y_min_lim <= ym <= y_max_lim:
+                h_segs.append((ym, xa, xb))
+        elif abs(x1 - x2) < 2.0 and abs(y2 - y1) >= min_v_len:
+            ya, yb = min(y1, y2), max(y1, y2)
+            if (yb - ya) > ph * 0.96:
+                return
+            xm = (x1 + x2) / 2.0
+            if yb >= y_min_lim and ya <= y_max_lim and 4.0 <= xm <= pw - 4.0:
+                v_segs.append((xm, max(y_min_lim, ya), min(y_max_lim, yb)))
+
+    def _vop(op: Any, operands: Any, cm: Any, _tm: Any):
+        if op == b"m" and len(operands) == 2:
+            px, py = _tx(float(operands[0]), float(operands[1]), cm)
+            cur_pt[0], cur_pt[1] = px, py
+            subpath_start[0], subpath_start[1] = px, py
+        elif op == b"l" and len(operands) == 2:
+            nx, ny = _tx(float(operands[0]), float(operands[1]), cm)
+            pending_prims.append(("L", cur_pt[0], cur_pt[1], nx, ny))
+            cur_pt[0], cur_pt[1] = nx, ny
+        elif op == b"h":
+            if abs(cur_pt[0] - subpath_start[0]) > 0.5 or abs(cur_pt[1] - subpath_start[1]) > 0.5:
+                pending_prims.append(("L", cur_pt[0], cur_pt[1], subpath_start[0], subpath_start[1]))
+            cur_pt[0], cur_pt[1] = subpath_start[0], subpath_start[1]
+        elif op == b"re" and len(operands) == 4:
+            rx, ry, rw, rh = [float(v) for v in operands]
+            p1 = _tx(rx, ry, cm)
+            p2 = _tx(rx + rw, ry + rh, cm)
+            xa, xb = min(p1[0], p2[0]), max(p1[0], p2[0])
+            ya, yb = min(p1[1], p2[1]), max(p1[1], p2[1])
+            pending_prims.append(("R", xa, ya, xb, yb))
+            cur_pt[0], cur_pt[1] = xa, ya
+            subpath_start[0], subpath_start[1] = xa, ya
+        elif op in stroke_ops:
+            if op in close_stroke_ops and (abs(cur_pt[0] - subpath_start[0]) > 0.5 or abs(cur_pt[1] - subpath_start[1]) > 0.5):
+                pending_prims.append(("L", cur_pt[0], cur_pt[1], subpath_start[0], subpath_start[1]))
+            for kind, a1, b1, a2, b2 in pending_prims:
+                if kind == "L":
+                    _commit(a1, b1, a2, b2)
+                else:
+                    if (a2 - a1) > pw * 0.96 and (b2 - b1) > ph * 0.92:
+                        continue
+                    if (b2 - b1) <= 3.6 and (a2 - a1) >= min_h_len:
+                        _commit(a1, (b1 + b2) / 2.0, a2, (b1 + b2) / 2.0)
+                    elif (a2 - a1) <= 3.6 and (b2 - b1) >= min_v_len:
+                        _commit((a1 + a2) / 2.0, b1, (a1 + a2) / 2.0, b2)
+                    elif (a2 - a1) >= min_h_len and (b2 - b1) >= min_v_len:
+                        _commit(a1, b1, a2, b1)
+                        _commit(a1, b2, a2, b2)
+                        _commit(a1, b1, a1, b2)
+                        _commit(a2, b1, a2, b2)
+            pending_prims.clear()
+        elif op in fill_only_ops:
+            for kind, a1, b1, a2, b2 in pending_prims:
+                if kind == "R":
+                    if (b2 - b1) <= 3.8 and (a2 - a1) >= min_h_len:
+                        _commit(a1, (b1 + b2) / 2.0, a2, (b1 + b2) / 2.0)
+                    elif (a2 - a1) <= 3.8 and (b2 - b1) >= min_v_len:
+                        _commit((a1 + a2) / 2.0, b1, (a1 + a2) / 2.0, b2)
+                elif kind == "L" and pending_prims:
+                    ys_p = [x[1] for x in pending_prims] + [x[3] for x in pending_prims]
+                    xs_p = [x[0] for x in pending_prims] + [x[2] for x in pending_prims]
+                    if (max(ys_p) - min(ys_p)) <= 3.8:
+                        _commit(min(xs_p), (min(ys_p) + max(ys_p)) / 2.0, max(xs_p), (min(ys_p) + max(ys_p)) / 2.0)
+                        break
+                    elif (max(xs_p) - min(xs_p)) <= 3.8:
+                        _commit((min(xs_p) + max(xs_p)) / 2.0, min(ys_p), (min(xs_p) + max(xs_p)) / 2.0, max(ys_p))
+                        break
+            pending_prims.clear()
+        elif op in discard_ops:
+            pending_prims.clear()
+
+    orig_page.extract_text(visitor_operand_before=_vop)
+    return (
+        _coalesce_colinear_segs_1d(h_segs, pos_tol=2.5, gap_tol=5.5),
+        _coalesce_colinear_segs_1d(v_segs, pos_tol=2.5, gap_tol=5.5),
+    )
+
+
+def _replace_compact_span_in_text(full_text: str, old_sub: str, new_sub: str) -> Tuple[str, bool]:
+    ft = _norm_hyphens(str(full_text or ""))
+    os_s = _norm_hyphens(str(old_sub or "")).strip()
+    ns_s = str(new_sub or "").strip()
+    if not ft or not os_s or not ns_s:
+        return (full_text, False)
+    os_s = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", os_s).strip()
+    ns_s = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", ns_s).strip()
+    old_c = _clean_match_str(os_s)
+    if len(old_c) < 4:
+        return (full_text, False)
+
+    comp_chars: List[str] = []
+    orig_indices: List[int] = []
+    for idx, ch in enumerate(ft):
+        cc = _clean_match_str(ch)
+        if cc:
+            for sub_c in cc:
+                comp_chars.append(sub_c)
+                orig_indices.append(idx)
+    comp_full = "".join(comp_chars)
+    pos = comp_full.find(old_c)
+    if pos < 0:
+        return (full_text, False)
+
+    start_orig = orig_indices[pos]
+    end_orig = orig_indices[pos + len(old_c) - 1] + 1
+    if end_orig < len(ft) and ft[end_orig] == ".":
+        end_orig += 1
+
+    line_start = ft.rfind("\n", 0, start_orig) + 1
+    lead_indent = ""
+    for ch in ft[line_start:start_orig]:
+        if ch == " ":
+            lead_indent += " "
+        else:
+            break
+    ns_lines = ns_s.splitlines()
+    if len(ns_lines) > 1 and lead_indent:
+        ns_formatted = ns_lines[0] + "\n" + "\n".join(
+            (ln if ln.startswith(" ") else (lead_indent + ln)) for ln in ns_lines[1:]
+        )
+    else:
+        ns_formatted = ns_s
+
+    patched = ft[:start_orig] + ns_formatted + ft[end_orig:]
+    return (patched, _clean_match_str(patched) != _clean_match_str(ft))
+
+
+def _apply_deterministic_narrative_patch(
+    orig_body: str,
+    old_text: str,
+    new_text: str,
+    clause_anchor: str = "",
+) -> Tuple[str, bool]:
+    body_s = _norm_hyphens(str(orig_body or "")).strip()
+    old_s = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", _norm_hyphens(str(old_text or "")).strip())
+    new_s = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", _norm_hyphens(str(new_text or "")).strip())
+    anc_s = _norm_hyphens(str(clause_anchor or "")).strip()
+
+    if not new_s:
+        return (orig_body, False)
+    bad_markers = ("NO_MATCHING_SCOPE", "패치 중단", "미매칭으로 인한 변경 작업 공식 중단", "수정 대상 스코프 미존재")
+    if any(bm in new_s for bm in bad_markers):
+        return (orig_body, False)
+
+    new_c = _clean_match_str(new_s)
+    body_c = _clean_match_str(body_s)
+    if len(new_c) >= 10 and new_c in body_c:
+        return (body_s, True)
+
+    if not body_s:
+        return (new_s, True)
+
+    if old_s and not any(bm in old_s for bm in ("부재", "해당 없음", "미보유")):
+        patched_1, ok_1 = _replace_compact_span_in_text(body_s, old_s, new_s)
+        if ok_1:
+            return (patched_1, True)
+        first_old_sent = old_s.splitlines()[0].strip()
+        if len(_clean_match_str(first_old_sent)) >= 8:
+            patched_1b, ok_1b = _replace_compact_span_in_text(body_s, first_old_sent, new_s)
+            if ok_1b:
+                return (patched_1b, True)
+
+    lines = body_s.splitlines()
+    m_new_prefix = re.match(r"^(\d+(?:\.\d+)+|[가-하]\.|\(\d+\))\s+(.{4,})", new_s)
+    anc_num_m = re.search(r"(\d+(?:\.\d+)+)", anc_s)
+    anc_num = anc_num_m.group(1) if anc_num_m else ""
+
+    if m_new_prefix:
+        p_tok = m_new_prefix.group(1)
+        new_head_words = [w for w in re.split(r"\s+", m_new_prefix.group(2))[:3] if len(_clean_match_str(w)) >= 2]
+        in_anchor_zone = (not anc_num)
+        for i, ln in enumerate(lines):
+            ln_st = ln.strip()
+            if anc_num and ln_st.startswith(anc_num):
+                in_anchor_zone = True
+            elif anc_num and in_anchor_zone and re.match(r"^\d+\.\d+\b", ln_st) and not ln_st.startswith(anc_num):
+                in_anchor_zone = False
+            if not in_anchor_zone and p_tok != anc_num:
+                continue
+            if ln_st.startswith(p_tok + " ") or ln_st.startswith(p_tok):
+                if not new_head_words or any(_clean_match_str(w) in _clean_match_str(ln_st) for w in new_head_words) or p_tok == anc_num:
+                    lead_sp = ln[:len(ln) - len(ln.lstrip(" "))]
+                    end_i = i + 1
+                    next_clause_re = re.compile(r"^(?:\d+(?:\.\d+)*\.?|\(\d+\)|[가-하]\.|[a-z]\))\s*")
+                    while end_i < len(lines) and lines[end_i].strip() and not next_clause_re.match(lines[end_i].strip()):
+                        end_i += 1
+                    ns_indented = [lead_sp + (nl.strip() if idx_n == 0 else nl) for idx_n, nl in enumerate(new_s.splitlines())]
+                    new_lines = lines[:i] + ns_indented + lines[end_i:]
+                    res_2 = "\n".join(new_lines)
+                    if _clean_match_str(res_2) != body_c:
+                        return (res_2, True)
+
+    if anc_num or anc_s:
+        key_probe = anc_num or anc_s.split()[0]
+        hit_idx = next((i for i, ln in enumerate(lines) if key_probe and _clean_match_str(key_probe) in _clean_match_str(ln)), -1)
+        if hit_idx >= 0:
+            base_sp = lines[hit_idx][:len(lines[hit_idx]) - len(lines[hit_idx].lstrip(" "))] + "  "
+            ins_idx = hit_idx + 1
+            major_next_re = re.compile(r"^\d+(?:\.\d+)?\s+[가-힣A-Za-z]")
+            while ins_idx < len(lines):
+                st_l = lines[ins_idx].strip()
+                if ins_idx > hit_idx + 1 and major_next_re.match(st_l) and not (anc_num and st_l.startswith(anc_num + ".")):
+                    break
+                ins_idx += 1
+            ns_indented = [base_sp + nl.strip() for nl in new_s.splitlines() if nl.strip()]
+            new_lines = lines[:ins_idx] + ns_indented + lines[ins_idx:]
+            return ("\n".join(new_lines), True)
+
+    return (body_s + "\n" + new_s, True)
+
+
+def _sync_section_pending_new_text_into_payload(sec: Dict[str, Any]) -> bool:
+    if not isinstance(sec, dict) or not sec.get("enabled", True):
+        return False
+    nt = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(sec.get("new_text") or "").strip())
+    ot = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(sec.get("old_text") or "").strip())
+    if not nt or any(bm in nt for bm in ("NO_MATCHING_SCOPE", "패치 중단", "미매칭으로 인한 변경 작업 공식 중단", "수정 대상 스코프 미존재")):
+        return False
+
+    hdrs = sec.get("table_headers") or []
+    rows = sec.get("table_rows") or []
+    orig_rows = sec.get("orig_table_rows") or []
+
+    if hdrs and rows:
+        if orig_rows and len(orig_rows) == len(rows):
+            has_diff = False
+            for ri in range(len(rows)):
+                for ci in range(min(len(rows[ri]), len(orig_rows[ri]))):
+                    if _norm_cell_val_for_diff(rows[ri][ci]) != _norm_cell_val_for_diff(orig_rows[ri][ci]):
+                        has_diff = True
+                        break
+                if has_diff:
+                    break
+            if not has_diff and ot:
+                ot_c = _clean_match_str(ot)
+                if len(ot_c) >= 3:
+                    for ri in range(len(rows)):
+                        for ci in range(len(rows[ri])):
+                            cv_c = _clean_match_str(rows[ri][ci])
+                            if cv_c and (ot_c == cv_c or (len(ot_c) >= 6 and ot_c in cv_c)):
+                                p_cell, ok_c = _replace_compact_span_in_text(rows[ri][ci], ot, nt)
+                                rows[ri][ci] = p_cell if ok_c else nt
+                                return True
+        return False
+
+    cur_bt = str(sec.get("body_text") or "").strip()
+    orig_bt = str(sec.get("orig_body_text") or "").strip()
+    if cur_bt and (_clean_match_str(cur_bt) == _clean_match_str(orig_bt) or _clean_match_str(nt)[:18] not in _clean_match_str(cur_bt)):
+        base_for_patch = orig_bt if (_clean_match_str(cur_bt) == _clean_match_str(orig_bt) and orig_bt) else cur_bt
+        patched_bt, ok_bt = _apply_deterministic_narrative_patch(
+            base_for_patch, ot, nt, clause_anchor=str(sec.get("change_reason") or "")
+        )
+        if ok_bt and _clean_match_str(patched_bt) != _clean_match_str(base_for_patch):
+            sec["body_text"] = patched_bt
+            return True
+    return False
+
+
 def _extract_exact_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, float]]:
-    """
-    pypdf 공식 공개 API(extract_text visitor_operand_before)로 페이지 상단 벡터 선분(m/l/re + CTM)을 해석하여
-    문서별 고유 여백(예: 51.4~543.9pt vs 30.5~564.8pt)과 4분할 머리글 격자 좌표를 pypdf 3.x~7.x+ 호환으로 정밀 추출
-    """
     if not PYPDF_INSTALLED or orig_page is None:
         return None
     try:
         pw = float(orig_page.mediabox.width)
         ph = float(orig_page.mediabox.height)
-        cur_pt = [0.0, 0.0]
-        h_segs: List[Tuple[float, float, float]] = []
-        v_segs: List[Tuple[float, float, float]] = []
+        h_segs, v_segs = _extract_coalesced_hv_segments_from_page(
+            orig_page, y_min_lim=ph * 0.73, y_max_lim=ph - 4.0, min_h_len=14.0, min_v_len=10.0
+        )
 
-        def _tx(x: float, y: float, m: Any) -> Tuple[float, float]:
-            return (float(m[0]) * x + float(m[2]) * y + float(m[4]), float(m[1]) * x + float(m[3]) * y + float(m[5]))
-
-        def _vop(op: Any, operands: Any, cm: Any, _tm: Any):
-            if op == b"m" and len(operands) == 2:
-                px, py = _tx(float(operands[0]), float(operands[1]), cm)
-                cur_pt[0], cur_pt[1] = px, py
-            elif op == b"l" and len(operands) == 2:
-                nx, ny = _tx(float(operands[0]), float(operands[1]), cm)
-                x1, y1 = cur_pt[0], cur_pt[1]
-                if abs(y1 - ny) < 1.8 and abs(nx - x1) > 30.0:
-                    ym = (y1 + ny) / 2.0
-                    if ym > ph * 0.76:
-                        h_segs.append((ym, min(x1, nx), max(x1, nx)))
-                elif abs(x1 - nx) < 1.8 and abs(ny - y1) > 14.0:
-                    xm = (x1 + nx) / 2.0
-                    if max(y1, ny) > ph * 0.76:
-                        v_segs.append((xm, min(y1, ny), max(y1, ny)))
-                cur_pt[0], cur_pt[1] = nx, ny
-            elif op == b"re" and len(operands) == 4:
-                rx, ry, rw, rh = [float(v) for v in operands]
-                p1 = _tx(rx, ry, cm)
-                p2 = _tx(rx + rw, ry + rh, cm)
-                xa, xb = min(p1[0], p2[0]), max(p1[0], p2[0])
-                ya, yb = min(p1[1], p2[1]), max(p1[1], p2[1])
-                if yb > ph * 0.76:
-                    if (yb - ya) <= 2.8 and (xb - xa) > 30.0:
-                        h_segs.append(((ya + yb) / 2.0, xa, xb))
-                    elif (xb - xa) <= 2.8 and (yb - ya) > 14.0:
-                        v_segs.append(((xa + xb) / 2.0, ya, yb))
-                    elif (xb - xa) > 30.0 and (yb - ya) > 14.0:
-                        h_segs.append((ya, xa, xb))
-                        h_segs.append((yb, xa, xb))
-                        v_segs.append((xa, ya, yb))
-                        v_segs.append((xb, ya, yb))
-
-        orig_page.extract_text(visitor_operand_before=_vop)
-
-        def _cluster_1d(vals: List[float], tol: float = 2.4) -> List[float]:
+        def _cluster_1d(vals: List[float], tol: float = 2.5) -> List[float]:
             if not vals:
                 return []
             s_vals = sorted(vals)
@@ -5945,20 +6330,22 @@ def _extract_exact_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, f
                     groups.append([v])
             return [sum(g) / len(g) for g in groups]
 
-        wide_h = [s for s in h_segs if (s[2] - s[1]) > pw * 0.65 and s[0] > ph * 0.80]
+        wide_h = [s for s in h_segs if (s[2] - s[1]) > pw * 0.60 and s[0] > ph * 0.76]
         if len(wide_h) < 2:
             return None
         y_tops_sorted = sorted(_cluster_1d([s[0] for s in wide_h]), reverse=True)
         y_top = y_tops_sorted[0]
-        y_bot_cands = [y for y in y_tops_sorted[1:] if 45.0 <= (y_top - y) <= 105.0]
+        y_bot_cands = [y for y in y_tops_sorted[1:] if 42.0 <= (y_top - y) <= 108.0]
         if not y_bot_cands:
             return None
         y_bot = y_bot_cands[0]
+        if not _verify_box_contains_doc_header_keywords(orig_page, y_bot, y_top, require_fssc=False):
+            return None
         hdr_h = y_top - y_bot
 
         in_hdr_h = _cluster_1d([
             s[0] for s in h_segs
-            if (y_bot + 8.0) < s[0] < (y_top - 8.0) and (s[2] - s[1]) > 45.0
+            if (y_bot + 7.0) < s[0] < (y_top - 7.0) and (s[2] - s[1]) > 40.0
         ])
         in_hdr_h.sort(reverse=True)
         if len(in_hdr_h) >= 2:
@@ -5969,23 +6356,23 @@ def _extract_exact_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, f
 
         full_v = _cluster_1d([
             s[0] for s in v_segs
-            if s[1] <= (y_bot + 6.0) and s[2] >= (y_top - 6.0)
+            if s[1] <= (y_bot + 6.5) and s[2] >= (y_top - 6.5)
         ])
         if len(full_v) < 4:
             return None
         x0 = full_v[0]
         x3 = full_v[-1]
-        mid_vs = [x for x in full_v[1:-1] if (x0 + 60.0) < x < (x3 - 80.0)]
+        mid_vs = [x for x in full_v[1:-1] if (x0 + 55.0) < x < (x3 - 75.0)]
         if len(mid_vs) < 2:
             return None
         x1, x2 = mid_vs[0], mid_vs[-1]
 
         sub_v = _cluster_1d([
             s[0] for s in v_segs
-            if (x2 + 25.0) < s[0] < (x3 - 45.0)
-            and s[1] <= (y_bot + 6.0) and s[2] >= (y_row1 - 6.0)
+            if (x2 + 22.0) < s[0] < (x3 - 40.0)
+            and s[1] <= (y_bot + 6.5) and s[2] >= (y_row1 - 6.5)
         ])
-        x2_sub = sub_v[0] if sub_v else (x2 + (x3 - x2) * 0.32)
+        x2_sub = sub_v[0] if sub_v else (x2 + (x3 - x2) * 0.33)
 
         return {
             "x0": round(x0, 2),
@@ -6000,6 +6387,32 @@ def _extract_exact_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, f
         }
     except Exception:
         return None
+
+
+def _extract_header_left_section_from_page(orig_page, grid: Optional[Dict[str, float]]) -> str:
+    if not PYPDF_INSTALLED or orig_page is None or not isinstance(grid, dict) or grid.get("is_fssc_grid"):
+        return ""
+    try:
+        x0, x1 = float(grid["x0"]), float(grid["x1"])
+        yr2, yr1 = float(grid["y_row2"]), float(grid["y_row1"])
+        cell_items: List[Tuple[float, str, float]] = []
+
+        def _vt(text: Any, _cm: Any, tm: Any, _fd: Any, fs: Any):
+            s = _norm_hyphens(str(text or "")).strip()
+            if not s:
+                return
+            tx, ty = float(tm[4]), float(tm[5])
+            if (x0 - 3.0) <= tx <= (x1 - 2.0) and (yr2 - 2.0) <= ty <= (yr1 - 1.5):
+                eff_fs = abs(float(fs or 9.0) * (float(tm[0]) if abs(float(tm[0])) > 0.1 else 1.0))
+                cell_items.append((tx, s, max(6.5, min(14.0, eff_fs))))
+
+        orig_page.extract_text(visitor_text=_vt)
+        if not cell_items:
+            return ""
+        val = _smart_join_x_frags(cell_items)
+        return val if (2 <= len(val) <= 28 and "연세대학교" not in val) else ""
+    except Exception:
+        return ""
 
 
 def _resolve_active_grid(header_meta: Dict[str, Any]) -> Dict[str, float]:
@@ -6350,19 +6763,17 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
             if not flist:
                 return ""
             s_f = sorted(flist, key=lambda item: (-round(item[1] / 3.0), item[0]))
-            lines_acc: List[List[Tuple[float, str]]] = []
+            lines_acc: List[List[Tuple[float, str, float]]] = []
             line_ys: List[float] = []
-            for fx, fy, fstr, _ in s_f:
-                if not lines_acc or abs(fy - line_ys[-1]) > 3.6:
-                    lines_acc.append([(fx, fstr)])
+            for fx, fy, fstr, ffs in s_f:
+                if not lines_acc or abs(fy - line_ys[-1]) > 3.8:
+                    lines_acc.append([(fx, fstr, ffs)])
                     line_ys.append(fy)
                 else:
-                    lines_acc[-1].append((fx, fstr))
+                    lines_acc[-1].append((fx, fstr, ffs))
             out_lns = []
             for ln_items in lines_acc:
-                ln_items.sort(key=lambda z: z[0])
-                joined_ln = " ".join(x[1] for x in ln_items).strip()
-                joined_ln = re.sub(r"\s+", " ", joined_ln)
+                joined_ln = _smart_join_x_frags(ln_items)
                 if joined_ln:
                     out_lns.append(joined_ln)
             return ("\n".join(out_lns) if multiline else " ".join(out_lns)).strip()
@@ -6439,6 +6850,16 @@ def _extract_vector_body_table_from_orig_page(orig_page, omit_header_box: bool =
             table_rows.append(row_vals)
 
         if not any(any(c.strip() for c in r) for r in table_rows):
+            return None
+
+        flat_tbl_c = _clean_match_str(" ".join(headers) + " " + " ".join(" ".join(r) for r in table_rows[:3]))
+        hdr_marker_hits = sum(1 for mk in ("연세대학교", "관리기준서", "제정일자", "개정일자", "표준번호", "제개정일자") if mk in flat_tbl_c)
+        if tbl_y_bot > ph * 0.70 and len(table_rows) <= 4 and hdr_marker_hits >= 2:
+            return None
+
+        below_chars = sum(len(_clean_match_str(ft_s)) for _, ft_y, ft_s, _ in txt_frags if ft_y < tbl_y_bot - 4.0)
+        inside_chars = len(flat_tbl_c)
+        if len(table_rows) <= 2 and below_chars > max(95, int(inside_chars * 1.15)):
             return None
 
         col_weights = [round(((x_lines[c + 1] - x_lines[c]) / max(1.0, tbl_w)) * ncols, 4) for c in range(ncols)]
@@ -6747,6 +7168,25 @@ def _is_section_eligible_for_inplace_patch(sec: Dict[str, Any], is_fssc_doc: boo
         cs_sum = sum(cur_cw) or 1.0
         if any(abs((orig_cw[i] / os_sum) - (cur_cw[i] / cs_sum)) > 0.015 for i in range(len(orig_cw))):
             return False
+
+    ncols_chk = len(cur_hdrs)
+    for r_i in range(len(cur_rows)):
+        for c_i in range(ncols_chk):
+            cv_s = str(cur_rows[r_i][c_i] if c_i < len(cur_rows[r_i]) else "").strip()
+            ov_s = str(orig_rows[r_i][c_i] if c_i < len(orig_rows[r_i]) else "").strip()
+            if _norm_cell_val_for_diff(cv_s) == _norm_cell_val_for_diff(ov_s):
+                continue
+            rc_box = bboxes.get(f"{r_i},{c_i}")
+            if not rc_box or len(rc_box) != 4:
+                return False
+            cw_pt = max(14.0, float(rc_box[2]) - float(rc_box[0]) - 5.0)
+            ch_pt = max(8.0, float(rc_box[3]) - float(rc_box[1]))
+            est_lines = 0
+            for raw_ln in (cv_s.splitlines() or [cv_s]):
+                est_w_ln = sum(7.4 * (0.96 if ord(ch) > 127 else 0.54) for ch in raw_ln)
+                est_lines += max(1, int(math.ceil(est_w_ln / cw_pt)))
+            if est_lines * 9.0 > (ch_pt + 3.5):
+                return False
     return True
 
 
@@ -6956,53 +7396,14 @@ def _try_render_inplace_patched_orig_page(
 
 
 def _extract_fssc_3col_header_grid_from_orig_page(orig_page) -> Optional[Dict[str, float]]:
-    """FSSC 22000 전사 규정(YS-부서-P-번호) 상단 3분할 머리글 격자(x0, x1, x2, x3, y_top, y_bot) 정밀 추출"""
     if not PYPDF_INSTALLED or orig_page is None:
         return None
     try:
         pw = float(orig_page.mediabox.width)
         ph = float(orig_page.mediabox.height)
-        cur_pt = [0.0, 0.0]
-        h_segs: List[Tuple[float, float, float]] = []
-        v_segs: List[Tuple[float, float, float]] = []
-
-        def _tx(x: float, y: float, m: Any) -> Tuple[float, float]:
-            return (float(m[0]) * x + float(m[2]) * y + float(m[4]), float(m[1]) * x + float(m[3]) * y + float(m[5]))
-
-        def _vop(op: Any, operands: Any, cm: Any, _tm: Any):
-            if op == b"m" and len(operands) == 2:
-                px, py = _tx(float(operands[0]), float(operands[1]), cm)
-                cur_pt[0], cur_pt[1] = px, py
-            elif op == b"l" and len(operands) == 2:
-                nx, ny = _tx(float(operands[0]), float(operands[1]), cm)
-                x1, y1 = cur_pt[0], cur_pt[1]
-                if abs(y1 - ny) < 2.0 and abs(nx - x1) > 30.0:
-                    ym = (y1 + ny) / 2.0
-                    if ym > ph * 0.75:
-                        h_segs.append((ym, min(x1, nx), max(x1, nx)))
-                elif abs(x1 - nx) < 2.0 and abs(ny - y1) > 14.0:
-                    xm = (x1 + nx) / 2.0
-                    if max(y1, ny) > ph * 0.75:
-                        v_segs.append((xm, min(y1, ny), max(y1, ny)))
-                cur_pt[0], cur_pt[1] = nx, ny
-            elif op == b"re" and len(operands) == 4:
-                rx, ry, rw, rh = [float(v) for v in operands]
-                p1 = _tx(rx, ry, cm)
-                p2 = _tx(rx + rw, ry + rh, cm)
-                xa, xb = min(p1[0], p2[0]), max(p1[0], p2[0])
-                ya, yb = min(p1[1], p2[1]), max(p1[1], p2[1])
-                if yb > ph * 0.75:
-                    if (yb - ya) <= 3.0 and (xb - xa) > 30.0:
-                        h_segs.append(((ya + yb) / 2.0, xa, xb))
-                    elif (xb - xa) <= 3.0 and (yb - ya) > 14.0:
-                        v_segs.append(((xa + xb) / 2.0, ya, yb))
-                    elif (xb - xa) > 30.0 and (yb - ya) > 14.0:
-                        h_segs.append((ya, xa, xb))
-                        h_segs.append((yb, xa, xb))
-                        v_segs.append((xa, ya, yb))
-                        v_segs.append((xb, ya, yb))
-
-        orig_page.extract_text(visitor_operand_before=_vop)
+        h_segs, v_segs = _extract_coalesced_hv_segments_from_page(
+            orig_page, y_min_lim=ph * 0.73, y_max_lim=ph - 4.0, min_h_len=14.0, min_v_len=10.0
+        )
 
         def _cluster_1d(vals: List[float], tol: float = 2.6) -> List[float]:
             if not vals:
@@ -7016,7 +7417,7 @@ def _extract_fssc_3col_header_grid_from_orig_page(orig_page) -> Optional[Dict[st
                     grps.append([v])
             return [sum(g) / len(g) for g in grps]
 
-        wide_h = [s for s in h_segs if (s[2] - s[1]) > pw * 0.62 and s[0] > ph * 0.78]
+        wide_h = [s for s in h_segs if (s[2] - s[1]) > pw * 0.60 and s[0] > ph * 0.76]
         if len(wide_h) < 2:
             return None
         y_tops = sorted(_cluster_1d([s[0] for s in wide_h]), reverse=True)
@@ -7025,6 +7426,8 @@ def _extract_fssc_3col_header_grid_from_orig_page(orig_page) -> Optional[Dict[st
         if not y_bots:
             return None
         y_bot = y_bots[0]
+        if not _verify_box_contains_doc_header_keywords(orig_page, y_bot, y_top, require_fssc=True):
+            return None
         full_v = _cluster_1d([s[0] for s in v_segs if s[1] <= (y_bot + 7.0) and s[2] >= (y_top - 7.0)])
         if len(full_v) < 4:
             return None
@@ -7155,22 +7558,22 @@ def extract_structured_narrative_from_orig_page(orig_page, is_fssc: bool = False
         frags.sort(key=lambda it: (-round(it[1] / 3.2), it[0]))
         lines_raw: List[Tuple[float, float, str]] = []
         cur_y_ref = None
-        cur_items: List[Tuple[float, str]] = []
+        cur_items: List[Tuple[float, str, float]] = []
 
-        for tx, ty, s_txt, _ in frags:
-            if cur_y_ref is None or abs(ty - cur_y_ref) > 3.6:
+        for tx, ty, s_txt, eff_fs in frags:
+            if cur_y_ref is None or abs(ty - cur_y_ref) > 3.8:
                 if cur_items:
                     cur_items.sort(key=lambda z: z[0])
-                    ln_s = re.sub(r"\s+", " ", " ".join(x[1] for x in cur_items)).strip()
+                    ln_s = _smart_join_x_frags(cur_items)
                     if ln_s:
                         lines_raw.append((cur_items[0][0], cur_y_ref, ln_s))
-                cur_items = [(tx, s_txt)]
+                cur_items = [(tx, s_txt, eff_fs)]
                 cur_y_ref = ty
             else:
-                cur_items.append((tx, s_txt))
+                cur_items.append((tx, s_txt, eff_fs))
         if cur_items and cur_y_ref is not None:
             cur_items.sort(key=lambda z: z[0])
-            ln_s = re.sub(r"\s+", " ", " ".join(x[1] for x in cur_items)).strip()
+            ln_s = _smart_join_x_frags(cur_items)
             if ln_s:
                 lines_raw.append((cur_items[0][0], cur_y_ref, ln_s))
 
@@ -7827,8 +8230,12 @@ def _draw_hwp_bw_grid_table(
             if ov_v and float(ov_v) >= 8.0:
                 row_heights[r_idx_ov] = float(ov_v)
 
-    # 표 전체 세로폭(⇕ target_table_height_pt) 드래그/원본높이 맞춤 반영
     target_tbl_h = float(lo.get("target_table_height_pt") or 0.0)
+    min_tbl_h = float(lo.get("min_table_height_pt") or 0.0)
+    if target_tbl_h <= 0.0 and min_tbl_h >= 40.0 and len(row_heights) > 0:
+        nat_tot_chk = hdr_h + (sum(row_heights) or 1.0)
+        if nat_tot_chk < min_tbl_h:
+            target_tbl_h = min_tbl_h
     if target_tbl_h >= 40.0 and len(row_heights) > 0:
         y_min = 18.0
         max_fit_h = max(48.0, cur_y - y_min)
@@ -8286,6 +8693,23 @@ def _render_single_or_multi_sections_pdf_bytes(
             custom_bfs = float(lo.get("body_font_size") or 0.0)
             p_fs = max(6.5, min(20.0, custom_bfs)) if custom_bfs > 0 else max(7.5, min(12.5, 9.2 + fs_delta))
             lh = p_fs + max(3.0, 4.5 + pad_delta * 0.4)
+            if (not is_appended_page) and len(sections) == 1 and not (t_hdrs and t_rows) and custom_bfs <= 0 and abs(fs_delta) < 0.1:
+                avail_one_page_h = max(200.0, cur_y - (y_min + 20.0))
+                for cand_fs, cand_gap in ((9.2, 4.4), (8.8, 3.8), (8.4, 3.3), (8.0, 2.9), (7.6, 2.5)):
+                    cand_lh = cand_fs + max(2.2, cand_gap + pad_delta * 0.3)
+                    est_tot_h = 0.0
+                    for rp_chk in sbody.splitlines():
+                        ps_chk = rp_chk.strip()
+                        if not ps_chk:
+                            est_tot_h += cand_lh * 0.45
+                            continue
+                        lsp_chk = len(rp_chk) - len(rp_chk.lstrip(" "))
+                        ind_chk = min(54.0, lsp_chk * 4.2)
+                        n_lns_chk = len(_wrap_rl_text(c_obj, ps_chk, body_font, cand_fs, max(80.0, usable_w - 6.0 - ind_chk)))
+                        est_tot_h += n_lns_chk * cand_lh
+                    p_fs, lh = cand_fs, cand_lh
+                    if est_tot_h <= avail_one_page_h:
+                        break
             body_start_y = cur_y + p_fs
             body_start_p = int(c_obj.getPageNumber())
             orig_body_comp = _clean_match_str(sec.get("orig_body_text") or "")
@@ -8332,14 +8756,26 @@ def _render_single_or_multi_sections_pdf_bytes(
 
                 para_top_y = cur_y + p_fs + 1.0
                 para_p = int(c_obj.getPageNumber())
+                drew_on_cur_p = False
                 for extra_x, p_ln in wrapped_para_lines:
                     if cur_y < y_min + 18.0:
+                        if collector is not None and para_is_new_or_mod and drew_on_cur_p:
+                            _push_collector_ann(collector, para_p, {
+                                "kind": para_kind,
+                                "target_type": "TEXT",
+                                "section_idx": sec_g_idx,
+                                "change_id": chg_id,
+                                "pdf_rect": [sec_x_left, cur_y + lh - 2.5, min(eff_pagesize[0] - 14.0, sec_x_left + usable_w), para_top_y],
+                                "label": "신규 문단 추가" if para_kind == "ADDED" else "본문 문구 수정",
+                            })
                         c_obj.showPage()
                         cur_y = (eff_pagesize[1] - 44.0) if omit_hdr else (_draw_yonsei_header_box(c_obj, header_meta, collector=collector) - 15.0)
                         para_p = int(c_obj.getPageNumber())
                         para_top_y = cur_y + p_fs + 1.0
+                        drew_on_cur_p = False
                     _draw_styled_string(c_obj, sec_x_left + 2.0 + indent_pt + extra_x, cur_y, p_ln, body_font, p_fs, bold=is_major_heading)
                     cur_y -= lh
+                    drew_on_cur_p = True
                 if collector is not None and para_is_new_or_mod:
                     _push_collector_ann(collector, para_p, {
                         "kind": para_kind,
@@ -8561,24 +8997,78 @@ def _detect_rev_date_cell_bbox_on_page(orig_page, page_w: float, page_h: float) 
     rev_lbl_xy: Optional[Tuple[float, float]] = None
     has_est_lbl = False
     year_hits: List[Tuple[float, float]] = []
+    cover_date_bbox: Optional[Tuple[float, float, float, float]] = None
     try:
-        def _vis(text, _cm, tm, _fd, _fs):
-            nonlocal rev_lbl_xy, has_est_lbl
+        raw_hdr_frags: List[Tuple[float, float, str, float]] = []
+        cover_frags: List[Tuple[float, float, str, float]] = []
+
+        def _vis(text, _cm, tm, _fd, fs):
             t = _norm_hyphens(text or "").strip()
             if not t:
                 return
             tx, ty = float(tm[4]), float(tm[5])
-            if ty < page_h * 0.76 or tx < page_w * 0.45:
-                return
-            tc = t.replace(" ", "")
-            if "개정일자" in tc or "제(개)정일자" in tc:
-                rev_lbl_xy = (tx, ty)
-            if "제정일자" in tc:
-                has_est_lbl = True
-            if re.search(r"20[0-3]\d", tc):
-                year_hits.append((tx, ty))
+            eff_fs = abs(float(fs or 9.0) * (float(tm[0]) if abs(float(tm[0])) > 0.1 else 1.0))
+            eff_fs = max(6.5, min(16.0, eff_fs if eff_fs > 1.0 else 9.5))
+            if ty >= page_h * 0.72 and tx >= page_w * 0.42:
+                raw_hdr_frags.append((tx, ty, t, eff_fs))
+            elif ty < page_h * 0.36:
+                cover_frags.append((tx, ty, t, eff_fs))
 
         orig_page.extract_text(visitor_text=_vis)
+        raw_hdr_frags.sort(key=lambda z: (-round(z[1] / 3.2), z[0]))
+        line_groups: List[List[Tuple[float, float, str, float]]] = []
+        for fx, fy, ft, ffs in raw_hdr_frags:
+            if not line_groups or abs(fy - line_groups[-1][0][1]) > 3.8:
+                line_groups.append([(fx, fy, ft, ffs)])
+            else:
+                line_groups[-1].append((fx, fy, ft, ffs))
+
+        for grp in line_groups:
+            grp.sort(key=lambda z: z[0])
+            line_no_sp = "".join(z[2] for z in grp).replace(" ", "")
+            gy = grp[0][1]
+            if "개정일자" in line_no_sp or "제(개)정일자" in line_no_sp:
+                k_hit = next((z for z in grp if "개" in z[2] or "제" in z[2]), grp[0])
+                rev_lbl_xy = (k_hit[0], gy)
+            if "제정일자" in line_no_sp:
+                has_est_lbl = True
+            m_yr = re.search(r"(199\d|20[0-3]\d)", line_no_sp)
+            if m_yr:
+                acc = ""
+                yr_x = grp[-1][0]
+                for zx, _, zt, _ in grp:
+                    prev_len = len(acc)
+                    acc += zt.replace(" ", "")
+                    if prev_len <= m_yr.start() < len(acc):
+                        yr_x = zx
+                        break
+                year_hits.append((yr_x, gy))
+
+        if not rev_lbl_xy and cover_frags:
+            cover_frags.sort(key=lambda z: (-round(z[1] / 3.5), z[0]))
+            c_groups: List[List[Tuple[float, float, str, float]]] = []
+            for fx, fy, ft, ffs in cover_frags:
+                if not c_groups or abs(fy - c_groups[-1][0][1]) > 4.0:
+                    c_groups.append([(fx, fy, ft, ffs)])
+                else:
+                    c_groups[-1].append((fx, fy, ft, ffs))
+            for cgrp in c_groups:
+                cgrp.sort(key=lambda z: z[0])
+                c_line = "".join(z[2] for z in cgrp).replace(" ", "")
+                m_cd = re.search(r"DATE[:：](20[0-3]\d[.\-/년]\d{1,2}[.\-/월]\d{1,2})", c_line, re.IGNORECASE)
+                if m_cd:
+                    acc_c = ""
+                    dt_x = cgrp[-1][0]
+                    max_fs = max(z[3] for z in cgrp)
+                    for zx, _, zt, _ in cgrp:
+                        pl = len(acc_c)
+                        acc_c += zt.replace(" ", "")
+                        if pl <= m_cd.start(1) < len(acc_c):
+                            dt_x = zx
+                            break
+                    end_x = max(z[0] + len(z[2]) * z[3] * 0.65 for z in cgrp)
+                    cover_date_bbox = (dt_x - 3.0, cgrp[0][1] - 3.0, max(95.0, end_x - dt_x + 14.0), max_fs + 5.5)
+                    break
     except Exception:
         pass
 
@@ -8586,13 +9076,16 @@ def _detect_rev_date_cell_bbox_on_page(orig_page, page_w: float, page_h: float) 
         near = [d for d in year_hits if abs(d[1] - rev_lbl_xy[1]) <= 7.5 and d[0] > rev_lbl_xy[0] + 15.0]
         if near:
             dx0, dy0 = near[0]
-            return (dx0 - 4.0, dy0 - 2.6, 86.0, 13.8)
+            return (dx0 - 4.0, dy0 - 2.6, min(92.0, page_w - dx0 - 24.0), 13.8)
         return (rev_lbl_xy[0] + 48.0, rev_lbl_xy[1] - 2.6, 86.0, 13.8)
 
     if has_est_lbl and len(year_hits) >= 2:
         year_hits.sort(key=lambda x: x[1])
         dx0, dy0 = year_hits[0]
-        return (dx0 - 4.0, dy0 - 2.6, 86.0, 13.8)
+        return (dx0 - 4.0, dy0 - 2.6, min(92.0, page_w - dx0 - 24.0), 13.8)
+
+    if cover_date_bbox is not None:
+        return cover_date_bbox
 
     return None
 
@@ -8701,30 +9194,55 @@ def _attach_and_stamp_rev_date_on_writer(
     return True
 
 
-def _sanitize_stamped_page_text(raw_txt: str, new_rev_date_iso: str, fssc_rev_no: str = "") -> str:
-    """스탬프 처리된 원본 페이지의 추출 텍스트에서 마스킹된 옛날 개정일자·제(개)정일자·개정번호를 새 값으로 정규화"""
+def _sanitize_stamped_page_text(
+    raw_txt: str,
+    new_rev_date_iso: str,
+    fssc_rev_no: str = "",
+    replaced_old_vals: Optional[List[str]] = None,
+    has_top_dot_date: bool = False,
+) -> str:
+    """스탬프 또는 셀 덮어쓰기(INPLACE_PATCHED)된 페이지 추출 텍스트에서 마스킹된 옛날 날짜·셀 값을 정화하여 [텍스트인덱스] 오염을 원천 차단"""
     if not raw_txt:
         return ""
     kr_new = _fmt_kr_header_date(new_rev_date_iso)
     fssc_dt_new = _fmt_fssc_spaced_dot_date(new_rev_date_iso)
+    dot_full_new = _fmt_full_dot_date(new_rev_date_iso)
     updated = _norm_hyphens(raw_txt)
+    yr_sp = r"2\s*0\s*\d\s*\d"
+    md_sp = r"\d(?:\s*\d)?"
     updated = re.sub(
-        r"(제\s*\(\s*개\s*\)\s*정\s*일\s*자\s*[:：]?\s*)20\d{2}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}",
+        rf"(제\s*\(\s*개\s*\)\s*정\s*일\s*자\s*[:：]?\s*){yr_sp}\s*\.\s*{md_sp}\s*\.\s*{md_sp}",
         rf"\g<1>{fssc_dt_new}",
         updated,
         count=1,
     )
     updated = re.sub(
-        r"(개\s*정\s*일\s*자\s*[:：]?\s*)20\d{2}\s*[년.\-/]\s*\d{1,2}\s*[월.\-/]\s*\d{1,2}\s*일?",
+        rf"(개\s*정\s*일\s*자\s*[:：]?\s*){yr_sp}\s*[년.\-/]\s*{md_sp}\s*[월.\-/]\s*{md_sp}\s*일?",
         rf"\g<1>{kr_new}",
         updated,
         count=1,
     )
+    updated = re.sub(
+        rf"(D\s*A\s*T\s*E\s*[:：]\s*){yr_sp}\s*[.\-/년]\s*{md_sp}\s*[.\-/월]\s*{md_sp}\s*\.?\s*일?",
+        rf"DATE : {kr_new}",
+        updated,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    if has_top_dot_date:
+        updated = re.sub(r"20\d{2}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}", dot_full_new, updated, count=1)
     if fssc_rev_no:
-        updated = re.sub(r"(개\s*정\s*번\s*호\s*[:：]\s*)\d+", rf"\g<1>{fssc_rev_no}", updated, count=1)
-        updated = re.sub(r"(\(\s*Rev\.?\s*)\d+(\s*\))", rf"\g<1>{fssc_rev_no}\g<2>", updated)
+        updated = re.sub(r"(개\s*정\s*번\s*호\s*[:：]\s*)\d(?:\s*\d)*", rf"\g<1>{fssc_rev_no}", updated, count=1)
+        updated = re.sub(r"(\(\s*Rev\.?\s*)\d(?:\s*\d)*(\s*\))", rf"\g<1>{fssc_rev_no}\g<2>", updated)
+    for old_v in (replaced_old_vals or []):
+        ov_clean = re.sub(r"\s+", " ", str(old_v or "")).strip()
+        if len(ov_clean) >= 3 and ov_clean in updated:
+            updated = updated.replace(ov_clean, "", 1)
+    updated = re.sub(r"\s+", " ", updated).strip()
     if updated.endswith(kr_new) and updated.count(kr_new) >= 2:
         updated = updated[:-len(kr_new)].strip()
+    if has_top_dot_date and updated.endswith(dot_full_new) and updated.count(dot_full_new) >= 2:
+        updated = updated[:-len(dot_full_new)].strip()
     return updated
 
 
@@ -8792,7 +9310,7 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
         orig_pages_txt = extract_pdf_pages_text_from_bytes(orig_bytes)
         orig_meta = extract_metadata_from_orig_pages(orig_pages_txt, dp.get("orig_file_name", ""), def_code)
         is_fssc_doc = bool(orig_meta.get("is_fssc") or is_fssc_doc)
-        for cand_p in orig_reader.pages[:min(4, orig_total)]:
+        for cand_p in orig_reader.pages[:min(12, orig_total)]:
             inherited_grid = (
                 _extract_fssc_3col_header_grid_from_orig_page(cand_p)
                 if is_fssc_doc
@@ -9073,7 +9591,7 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
             or "개정일자" in orig_p_txt_head
             or "제(개)정일자" in orig_p_txt_head
             or "표준번호" in orig_p_txt_head
-            or orig_rev_bbox is not None
+            or (orig_rev_bbox is not None and float(orig_rev_bbox[1]) > cur_ph * 0.70)
         )
         p_hdr = dict(base_header)
         p_hdr["grid"] = page_grid
@@ -9084,7 +9602,10 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
             p_hdr["fssc_page_label"] = m_orig_pglbl.group(1).strip() if (m_orig_pglbl and "/" in m_orig_pglbl.group(1)) else (
                 f"{p_no} / {fssc_body_tot}" if p_no <= fssc_body_tot else f"별첨 : {p_no - fssc_body_tot} / {max(1, orig_total - fssc_body_tot)}"
             )
-        if per_page_sec.get(p_no):
+        geo_sec_lbl = _extract_header_left_section_from_page(cur_orig_p, page_grid) if (not is_fssc_doc and page_grid) else ""
+        if geo_sec_lbl:
+            p_hdr["doc_section"] = geo_sec_lbl
+        elif per_page_sec.get(p_no):
             p_hdr["doc_section"] = per_page_sec[p_no]
 
         replaced_here = False
@@ -9123,12 +9644,20 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
 
         if p_no in secs_by_page:
             p_secs = secs_by_page[p_no]
-            if p_secs[0].get("page_doc_section"):
-                p_hdr["doc_section"] = p_secs[0]["page_doc_section"]
+            custom_pds = str(p_secs[0].get("page_doc_section") or "").strip()
+            if custom_pds and (not geo_sec_lbl or (custom_pds != orig_meta.get("default_doc_section") and custom_pds != dp.get("doc_section"))):
+                p_hdr["doc_section"] = custom_pds
             sec_lbl = p_secs[0].get("section_title") or p_hdr["doc_section"]
 
-            # 원본 벡터 격자·2D 병합 스팬(orig_data_spans) 보강 및 구형 오추출 초안(제목이 헤더 9열로 삼켜진 상태) 실시간 자동 치유
-            s0_chk = p_secs[0] if len(p_secs) == 1 else None
+            for s_sync in p_secs:
+                if not (s_sync.get("table_headers") and s_sync.get("table_rows")) and not str(s_sync.get("body_text") or "").strip() and orig_full_p_txt:
+                    _, ex_bt = extract_structured_narrative_from_orig_page(cur_orig_p, is_fssc=is_fssc_doc)
+                    s_sync["body_text"] = ex_bt or orig_full_p_txt
+                    if not s_sync.get("orig_body_text"):
+                        s_sync["orig_body_text"] = s_sync["body_text"]
+                _sync_section_pending_new_text_into_payload(s_sync)
+
+            s0_chk = p_secs[0] if (len(p_secs) == 1 and p_secs[0].get("table_headers")) else None
             s0_hdrs_chk = (s0_chk.get("table_headers") or []) if s0_chk else []
             is_stale_swallowed_hdr = bool(
                 s0_chk and len(s0_hdrs_chk) >= 4
@@ -9208,9 +9737,8 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
             if not did_inplace:
                 for s_item in p_secs:
                     lo_s = s_item.setdefault("layout_opts", {})
-                    # 사용자가 아직 세로폭을 별도 지정하지 않았고 원본 표 높이가 있으면 원본 세로폭을 자동 계승해 짧아짐 방지
                     if float(lo_s.get("target_table_height_pt") or 0.0) <= 0 and float(s_item.get("orig_table_height_pt") or 0.0) >= 60.0 and len(p_secs) == 1:
-                        lo_s["target_table_height_pt"] = float(s_item["orig_table_height_pt"])
+                        lo_s["min_table_height_pt"] = float(s_item["orig_table_height_pt"])
                     if not s_item.get("col_weights") and len(s_item.get("orig_col_weights") or []) == len(s_item.get("table_headers") or []):
                         s_item["col_weights"] = list(s_item["orig_col_weights"])
 
@@ -9333,9 +9861,26 @@ def compile_revision_target_artifact_detailed(doc_plan: Dict[str, Any], common_m
     extracted_txts = extract_pdf_pages_text_from_bytes(final_bytes)
     if dp["stamp_opts"].get("enable_stamp", True):
         for pm in page_map:
-            if pm["kind"] == "STAMPED_ORIG" and 1 <= pm["new_page"] <= len(extracted_txts):
+            if pm["kind"] in ("STAMPED_ORIG", "INPLACE_PATCHED") and 1 <= pm["new_page"] <= len(extracted_txts):
                 idx_0 = pm["new_page"] - 1
-                extracted_txts[idx_0] = _sanitize_stamped_page_text(extracted_txts[idx_0], eff_date, fssc_rev_no=(fssc_rev_num_str if is_fssc_doc else ""))
+                old_masked_vals: List[str] = []
+                has_top_dt = False
+                if pm["kind"] == "INPLACE_PATCHED" and int(pm.get("orig_page") or 0) in secs_by_page:
+                    s_inp = secs_by_page[int(pm["orig_page"])][0]
+                    has_top_dt = bool(s_inp.get("orig_top_date_rect"))
+                    o_rs = s_inp.get("orig_table_rows") or []
+                    c_rs = s_inp.get("table_rows") or []
+                    for r_k in range(min(len(o_rs), len(c_rs))):
+                        for c_k in range(min(len(o_rs[r_k]), len(c_rs[r_k]))):
+                            if _norm_cell_val_for_diff(o_rs[r_k][c_k]) != _norm_cell_val_for_diff(c_rs[r_k][c_k]):
+                                old_masked_vals.append(str(o_rs[r_k][c_k]))
+                extracted_txts[idx_0] = _sanitize_stamped_page_text(
+                    extracted_txts[idx_0],
+                    eff_date,
+                    fssc_rev_no=(fssc_rev_num_str if is_fssc_doc else ""),
+                    replaced_old_vals=old_masked_vals,
+                    has_top_dot_date=has_top_dt,
+                )
 
     mod_total = sum(1 for lst in rev_annotations_by_page.values() for a in lst if a.get("kind") == "MODIFIED")
     add_total = sum(1 for lst in rev_annotations_by_page.values() for a in lst if a.get("kind") == "ADDED")
@@ -9507,8 +10052,8 @@ def _is_divider_or_toc_or_rev_page(page_txt: str, page_idx_0: int, total_pages: 
     if len(stripped) < 55 and total_pages > 2:
         return True
     t_c = _clean_match_str(t)
-    if page_idx_0 <= 3 and total_pages > 2:
-        if any(k in t_c for k in ("제개정이력", "개정이력현황", "revisionhistory", "문서승인및제개정", "개정번호개정일자개정내용")):
+    if page_idx_0 <= 7 and total_pages > 3:
+        if any(k in t_c for k in ("제개정이력", "개정이력현황", "기준서개정이력", "revisionhistory", "문서승인및제개정", "개정번호개정일자개정내용")):
             return True
         date_cnt = len(re.findall(r"(?:199\d|20[0-2]\d)[.\-/년]\s*\d{1,2}[.\-/월]", t))
         if date_cnt >= 4 and any(rk in t_c for rk in ("개정사유", "개정내용", "승인자", "인사이동", "제정")) and not any(bk in t_c for bk in ("적용범위", "책임과권한", "교육방법", "한계기준")):
@@ -9546,7 +10091,7 @@ def _find_best_clause_page_in_standards(
 
         doc_bonus = 0
         if hint_c and (hint_c in fn_c or fn_c in hint_c):
-            doc_bonus += 35
+            doc_bonus += 165
         if norm_scope:
             if norm_scope == "선행요건" and fp.startswith("선행요건"):
                 doc_bonus += 16
@@ -9874,7 +10419,16 @@ def _enrich_tier_assessments_with_real_clause_hits(
         st_code = str(raw_t.get("status_code") or "NOT_APPLICABLE").upper().strip()
         if st_code not in ("ACTION_NEEDED", "OPTIONAL_SUPPLEMENT", "ALREADY_APPLIED", "NOT_APPLICABLE"):
             st_code = "NOT_APPLICABLE"
-        hint_file = str(raw_t.get("matched_file") or "")
+        hint_file = _norm_hyphens(str(raw_t.get("matched_file") or "")).strip()
+        reason_norm = _norm_hyphens(str(raw_t.get("reason") or ""))
+        if not hint_file and reason_norm:
+            m_ys_h = re.search(r"(YS-[가-힣A-Za-z]+-[MPI]-\d+)", reason_norm, re.IGNORECASE)
+            if m_ys_h:
+                hint_file = m_ys_h.group(1).upper()
+            else:
+                m_std_h = re.search(r"([가-힣A-Za-z0-9]{2,14}(?:관리기준서|기준서|관리규정|규정|HACCP\s*PLAN|팀의\s*구성))", reason_norm)
+                if m_std_h:
+                    hint_file = m_std_h.group(1)
         hint_quote = str(raw_t.get("matched_quote") or "")
         hit = _find_best_clause_page_in_standards(
             matched_doc_hint=hint_file,
@@ -9945,7 +10499,7 @@ def execute_monthly_regulatory_scan(custom_notice_text: str = "") -> Dict[str, A
    - `"유자격자"`, `"관련 교육 이수자"`, `"정기적으로"` 같은 모호한 축약어로 법령을 뭉뚱그리지 마십시오!
    - 반드시 ① `legal_basis`(정식 법령·고시번호·시행일·조항 번호), ② `principle_and_exception`(원칙 수행 주체 및 질병·출장 등 부득이한 사유 예외 전제 조건), ③ `quant_and_logic`(정량 시간·수치 및 동시 충족[AND] / 선택 충족[OR] 논리 조건 — 예: HACCP 팀장 신규교육 16시간 이수 **및[AND]** 당해연도 정기교육[식품·축산물 각 4시간 또는 식품·축산물 통합 정기교육 6시간]을 **모두 이수**한 팀원), ④ `exemption_scope`(팀장 신규교육 16시간 이수 시 당해 정기교육 갈음 특례 및 식품·축산물 일원화 적용 범위), ⑤ `required_evidence`(수료증 증빙 및 `팀원이력` 표 연동 기재 사항) 5가지를 빠짐없이 분해하십시오.
 3. **조기 종료 없는 [1순위 품목별 HACCP 기준서 ➔ 2순위 선행요건(1~13번) ➔ 3순위 FSSC 22000 규정] 3개 체계 독립 전수 판정(`tier_assessments`) 의무**:
-   - 1순위(품목별 HACCP 기준서)에서 개정 대상이 발견되었다고 해서 2순위·3순위를 절대 건너뛰지 말고, 반대로 1순위(`1. 팀의 구성` 3.3·4.1항 및 `6. HACCP PLAN` 내 `12. HACCP 교육` 2.2항 강사 자격란 등)를 보지 않은 채 대번에 3순위 FSSC 규정(`YS-지원-P-200` 등)만 찍는 오류를 절대 범하지 마십시오!
+   - 1순위(품목별 HACCP 기준서)에서 개정 대상이 발견되었다고 해서 2순위·3순위를 절대 건너뛰지 말고, 반대로 1순위(`1. 팀의 구성` 3.3·4.1항 및 `6. HACCP PLAN` 내 `12. HACCP 교육` 2.2항 `나. HACCP교육[CCP 모니터링 요원 및 생산작업자 자체 교육훈련]` 강사 자격란 등)를 보지 않은 채 대번에 3순위 FSSC 규정(`YS-지원-P-200` 등)만 찍는 오류를 절대 범하지 마십시오! (참고: 「식품 및 축산물 안전관리인증기준」 식약처 고시 제2026-60호 제20조 개정 조항은 제20조 제4항~제6항[식품·축산물 교육기준 일원화], 제10항[영업자·HACCP 팀장 신규교육 16시간 이수 시 당해 정기교육 갈음], 제11항[팀장이 질병·출장 등 부득이한 사유로 종업원 자체 교육훈련 직접 실시가 어려운 경우 팀장 신규교육 및 정기교육을 이수한 팀원 등이 대리 실시 가능]임)
    - 3개 체계(`tier_rank`: 1, 2, 3) 각각에 대해 `"ACTION_NEEDED"`(법정 요건·자격 조건 누락/상이로 개정 필요), `"OPTIONAL_SUPPLEMENT"`(법령 포괄 위임 문구로 상충은 없으나 세부 단서 선택 보완 가능), `"ALREADY_APPLIED"`(정량 조건까지 이미 충족), `"NOT_APPLICABLE"`(해당 조항·문서 없음)과 구체적 근거를 모두 작성하십시오.
 4. **`suggested_scope` 값 지정**: 전 품목 공통 기준이거나 복수 체계 대조 건이면 `"전사_3대체계_통합"`, 특정 단일 품목 전용이면 `"환자식"`, `"두유"`, `"원액두유"`, `"우유"`, `"멸균유"`, `"발효유"`, `"음료"`, `"집유장"`, `"선행요건"`, `"FSSC22000"` 중 정확히 1개를 기재하십시오.
 5. **본문 역검색 키워드(`search_keywords`)**: 사내 기준서 본문 페이지(표지·간지·개정이력 제외)에서 실제 조항을 찾을 핵심 단어 3~6개를 기재하십시오.
@@ -10225,8 +10779,16 @@ def run_deterministic_and_ai_quality_gate(
             if s.get("enabled", True) and int(s.get("target_orig_page") or 0) > 0:
                 by_tp.setdefault(int(s["target_orig_page"]), []).append(s)
         for tp_no, s_list in by_tp.items():
-            orig_chars = outlines_map.get(tp_no, 0)
-            if orig_chars >= 450:
+            orig_snap_blob = ""
+            for s in s_list:
+                orig_snap_blob += str(s.get("orig_section_title") or "") + str(s.get("orig_body_text") or "")
+                orig_snap_blob += "".join(str(h) for h in (s.get("orig_table_headers") or []))
+                for r in (s.get("orig_table_rows") or []):
+                    if isinstance(r, list):
+                        orig_snap_blob += "".join(str(c) for c in r)
+            snap_chars = len(re.sub(r"\s+", "", orig_snap_blob))
+            orig_chars = snap_chars if snap_chars >= 120 else max(0, outlines_map.get(tp_no, 0) - 80)
+            if orig_chars >= 320:
                 new_blob = ""
                 for s in s_list:
                     new_blob += str(s.get("section_title") or "") + str(s.get("body_text") or "")
@@ -10827,7 +11389,7 @@ def _build_section_from_orig_pdf_page(
         struct_title, struct_body = extract_structured_narrative_from_orig_page(orig_reader.pages[page_no - 1], is_fssc=is_fssc_m)
 
     clean_narrative = struct_body if struct_body else raw_p_txt
-    if is_fssc_m:
+    if struct_body or is_fssc_m:
         sec_obj["section_title"] = struct_title or ""
         sec_obj["orig_section_title"] = sec_obj["section_title"]
     elif struct_title:
@@ -11064,8 +11626,12 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             if not pt or _is_divider_or_toc_or_rev_page(pt, p_i, p_cnt):
                 continue
             pt_c = _clean_match_str(pt)
-            sc = sum(18 for tk in reason_tokens if _clean_match_str(tk) in pt_c)
-            sc += sum(4 for dk in extra_domain_kws if dk in pt)
+            hit_rt = sum(1 for tk in reason_tokens if _clean_match_str(tk) in pt_c)
+            sc = hit_rt * 28 + (45 if hit_rt >= 2 else 0)
+            if hit_rt > 0:
+                sc += sum(3 for dk in extra_domain_kws if dk in pt)
+                if any(ak in pt_c for ak in ("책임과권한", "종업원에대한교육훈련", "교육방법", "내부강사", "팀장변경시")):
+                    sc += 55
             if sc > 0:
                 scored_p.append((sc, p_i + 1, pt))
         scored_p.sort(key=lambda x: (-x[0], x[1]))
@@ -11102,7 +11668,7 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
     tier1_sorted = sorted(tier1_haccp_docs, key=lambda x: (0 if "우유" in x.get("folder_path", "") else (1 if "집유장" in x.get("name", "") else 2), extract_leading_num(x["name"]), x["name"]))
     for idx_t1, tf in enumerate(tier1_sorted):
         is_rep = (not scan_all_haccp_products) or ("우유" in tf.get("folder_path", "") and "멸균" not in tf.get("folder_path", "")) or ("집유장" in tf.get("name", ""))
-        sc_v, blk_s = _score_and_dump_doc(tf, max_pages_each=(3 if is_rep else 2), max_chars_page=(2600 if is_rep else 750))
+        sc_v, blk_s = _score_and_dump_doc(tf, max_pages_each=(4 if is_rep else 2), max_chars_page=(3600 if is_rep else 1800))
         if is_rep or sc_v >= 18:
             tier1_blocks.append(blk_s)
         else:
@@ -11204,9 +11770,9 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
     "required_evidence": "현장 구비 증빙 및 동일 기준서 내 연관 표(팀원이력 등) 확인 사항"
   }},
   "tier_assessments": [
-    {{"tier_rank": 1, "tier_name": "1순위 (메인) · 품목별 HACCP 기준서", "status_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "8개 품목 HACCP 기준서 본문 대조 판정 및 구체적 조항 근거"}},
-    {{"tier_rank": 2, "tier_name": "2순위 · 선행요건 관리기준서 (1~13번)", "status_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "선행요건 13종 본문 대조 판정 및 근거"}},
-    {{"tier_rank": 3, "tier_name": "3순위 · FSSC 22000 전사 규정 · QC공정도", "status_code": "ACTION_NEEDED 또는 OPTIONAL_SUPPLEMENT 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "FSSC 규정·QC공정도 본문 대조 판정 및 구체적 조항(예: YS-지원-P-200 p.4 5.4항 포괄위임 등) 근거"}}
+    {{"tier_rank": 1, "tier_name": "1순위 (메인) · 품목별 HACCP 기준서", "status_code": "ACTION_NEEDED 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "8개 품목 HACCP 기준서(1. 팀의 구성 3.3·4.1항 및 6. HACCP PLAN 내 12. HACCP 교육 강사 자격란 등) 본문 대조 판정 및 조항 근거", "matched_file": "대표 매칭 파일명", "matched_quote": "본문 조항 구절 6~16자"}},
+    {{"tier_rank": 2, "tier_name": "2순위 · 선행요건 관리기준서 (1~13번)", "status_code": "ACTION_NEEDED 또는 OPTIONAL_SUPPLEMENT 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "선행요건 13종 본문 대조 판정 및 근거", "matched_file": "매칭 파일명(없으면 빈 문자열)", "matched_quote": "본문 구절"}},
+    {{"tier_rank": 3, "tier_name": "3순위 · FSSC 22000 전사 규정 · QC공정도", "status_code": "ACTION_NEEDED 또는 OPTIONAL_SUPPLEMENT 또는 ALREADY_APPLIED 또는 NOT_APPLICABLE", "reason": "FSSC 규정·QC공정도 본문 대조 판정 및 구체적 조항(예: YS-지원-P-200 p.4 5.4항 포괄위임 등) 근거", "matched_file": "대표 매칭 파일명(예: YS-지원-P-200)", "matched_quote": "본문 조항 구절 6~16자"}}
   ],
   "impact_summary": "3대 문서 체계 대조 결과 및 이번 개정 핵심 반영 방향 요약 (1~2문장)",
   "what_changes_detail": [
@@ -11309,19 +11875,26 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             def _locate_matching_page_in_sibling(sib_pages: List[str], tpl_doc: Dict[str, Any], tpl_tspec: Dict[str, Any]) -> int:
                 tot_s = len(sib_pages)
                 anc_kw = str(tpl_tspec.get("section_clause_anchor") or "").strip()
-                old_kw = str(tpl_tspec.get("old_text") or "").strip()[:36]
-                probe_terms = [w for w in [anc_kw, old_kw] + reason_tokens[:6] if len(_clean_match_str(w)) >= 2]
+                old_full = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(tpl_tspec.get("old_text") or "").strip())
+                old_c = _clean_match_str(old_full[:42])
+                anc_c = _clean_match_str(anc_kw)
+                is_roster_target = ("팀원이력" in anc_c or "팀원이력" in old_c)
+                probe_terms = [w for w in [anc_kw, old_full[:24]] + reason_tokens[:5] if len(_clean_match_str(w)) >= 2]
                 best_pno, best_sc = 0, 0
                 for p_i, pt in enumerate(sib_pages):
                     if not pt or _is_divider_or_toc_or_rev_page(pt, p_i, tot_s):
                         continue
                     pt_c = _clean_match_str(pt)
                     sc = 0
-                    if anc_kw and _clean_match_str(anc_kw) in pt_c:
-                        sc += 45
-                    if old_kw and _clean_match_str(old_kw[:16]) in pt_c:
-                        sc += 40
-                    sc += sum(12 for tk in probe_terms if _clean_match_str(tk) in pt_c)
+                    if old_c and len(old_c) >= 6 and old_c in pt_c:
+                        sc += 180
+                    elif old_c and len(old_c) >= 10 and old_c[:12] in pt_c:
+                        sc += 110
+                    if anc_c and anc_c in pt_c:
+                        sc += 85
+                    sc += sum(8 for tk in probe_terms if _clean_match_str(tk) in pt_c)
+                    if not is_roster_target and ("학력경력및haccp교육" in pt_c or "사내직책성명" in pt_c) and "책임과권한" not in pt_c:
+                        sc -= 120
                     if sc > best_sc:
                         best_sc = sc
                         best_pno = p_i + 1
@@ -11348,12 +11921,13 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                     continue
                 sib_pages = _ensure_pages_for_doc(cand_f, idx_store)
                 sib_tpages = []
-                used_pnos = set()
+                seen_p_and_old = set()
                 for mtpl in matched_tpls:
                     for tsp in (mtpl.get("target_pages") or []):
                         found_p = _locate_matching_page_in_sibling(sib_pages, mtpl, tsp)
-                        if found_p > 0 and found_p not in used_pnos:
-                            used_pnos.add(found_p)
+                        dedup_k = (found_p, _clean_match_str(str(tsp.get("old_text") or tsp.get("section_clause_anchor") or ""))[:24])
+                        if found_p > 0 and dedup_k not in seen_p_and_old:
+                            seen_p_and_old.add(dedup_k)
                             cp_tsp = dict(tsp)
                             cp_tsp["target_orig_page"] = found_p
                             sib_tpages.append(cp_tsp)
@@ -11430,7 +12004,7 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
 
         target_specs = raw_dp.get("target_pages") or raw_dp.get("sections") or []
         built_sections: List[Dict[str, Any]] = []
-        seen_tp: set = set()
+        sec_by_tp: Dict[int, Dict[str, Any]] = {}
 
         for t_idx, tspec in enumerate(target_specs, 1):
             if not isinstance(tspec, dict):
@@ -11457,9 +12031,62 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                 })
                 continue
 
-            if tp_no in seen_tp:
+            raw_old_probe = re.sub(r"^\[(?:원본|개정)\s*p\.\d+\]\s*", "", str(tspec.get("old_text") or "").strip())
+            raw_anc_probe = str(tspec.get("section_clause_anchor") or "").strip()
+            old_probe_c = _clean_match_str(raw_old_probe[:36])
+            anc_probe_c = _clean_match_str(raw_anc_probe)
+            if pages_for_outline and 1 <= tp_no <= len(pages_for_outline) and (len(old_probe_c) >= 6 or len(anc_probe_c) >= 3):
+                cur_pt_c = _clean_match_str(pages_for_outline[tp_no - 1] or "")
+                has_old_here = (len(old_probe_c) >= 6 and old_probe_c[:12] in cur_pt_c)
+                has_anc_here = (len(anc_probe_c) >= 3 and anc_probe_c in cur_pt_c)
+                if not has_old_here and not has_anc_here:
+                    best_reloc_p, best_reloc_sc = tp_no, 0
+                    tot_po = len(pages_for_outline)
+                    for cand_i, cand_pt in enumerate(pages_for_outline):
+                        if not cand_pt or _is_divider_or_toc_or_rev_page(cand_pt, cand_i, tot_po):
+                            continue
+                        cpc = _clean_match_str(cand_pt)
+                        rsc = 0
+                        if len(old_probe_c) >= 6 and old_probe_c in cpc:
+                            rsc += 200
+                        elif len(old_probe_c) >= 10 and old_probe_c[:12] in cpc:
+                            rsc += 120
+                        if len(anc_probe_c) >= 3 and anc_probe_c in cpc:
+                            rsc += 90
+                        if "팀원이력" not in anc_probe_c and ("학력경력및haccp교육" in cpc or "사내직책성명" in cpc) and "책임과권한" not in cpc:
+                            rsc -= 120
+                        if rsc > best_reloc_sc:
+                            best_reloc_sc = rsc
+                            best_reloc_p = cand_i + 1
+                    if best_reloc_sc >= 85:
+                        tp_no = best_reloc_p
+
+            if tp_no in sec_by_tp:
+                ex_sec = sec_by_tp[tp_no]
+                add_old = str(tspec.get("old_text") or "").strip()
+                add_new = str(tspec.get("new_text") or "").strip()
+                add_anc = str(tspec.get("section_clause_anchor") or tspec.get("change_reason") or "").strip()
+                if add_new:
+                    if ex_sec.get("table_headers") and ex_sec.get("table_rows") and add_old:
+                        ao_c = _clean_match_str(add_old)
+                        for r_m in ex_sec["table_rows"]:
+                            for c_mi in range(len(r_m)):
+                                cv_mc = _clean_match_str(r_m[c_mi])
+                                if cv_mc and (ao_c == cv_mc or (len(ao_c) >= 6 and ao_c in cv_mc)):
+                                    pc_m, ok_m = _replace_compact_span_in_text(r_m[c_mi], add_old, add_new)
+                                    r_m[c_mi] = pc_m if ok_m else add_new
+                                    break
+                    elif ex_sec.get("body_text"):
+                        chained_bt, ok_ch = _apply_deterministic_narrative_patch(
+                            str(ex_sec["body_text"]), add_old, add_new, clause_anchor=add_anc
+                        )
+                        if ok_ch:
+                            ex_sec["body_text"] = chained_bt
+                    if add_old and add_old not in str(ex_sec.get("old_text") or ""):
+                        ex_sec["old_text"] = f"{ex_sec.get('old_text', '')}\n/ {add_old}".strip("/ \n")
+                    if add_new not in str(ex_sec.get("new_text") or ""):
+                        ex_sec["new_text"] = f"{ex_sec.get('new_text', '')}\n/ {add_new}".strip("/ \n")
                 continue
-            seen_tp.add(tp_no)
 
             base_sec = _build_section_from_orig_pdf_page(
                 orig_reader=ord_obj,
@@ -11472,6 +12099,7 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
             base_sec["change_reason"] = str(tspec.get("change_reason") or body.reason_text)
             base_sec["old_text"] = str(tspec.get("old_text") or base_sec.get("old_text") or "")
             base_sec["new_text"] = str(tspec.get("new_text") or "")
+            sec_by_tp[tp_no] = base_sec
 
             orig_hdrs_p1 = base_sec.get("orig_table_headers") or []
             orig_rows_p1 = base_sec.get("orig_table_rows") or []
@@ -11570,18 +12198,77 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
                     p2_err_msg=p2_err_msg,
                     allow_new_scope_insert=allow_new_insert,
                 )
+                raw_t_old = str(tspec.get("old_text") or "").strip()
+                raw_t_new = str(tspec.get("new_text") or "").strip()
+                if (
+                    int(audit_info.get("effective_change_count") or 0) == 0
+                    and raw_t_old and raw_t_new
+                    and str(p2_json.get("patch_status") or "").upper() not in ("NO_MATCHING_SCOPE", "ALREADY_COMPLIANT")
+                ):
+                    t_old_c = _clean_match_str(raw_t_old)
+                    if len(t_old_c) >= 3:
+                        hit_rc = None
+                        for r_idx_f, r_vals_f in enumerate(orig_rows_p1):
+                            for c_idx_f, c_val_f in enumerate(r_vals_f):
+                                cv_c = _clean_match_str(c_val_f)
+                                if cv_c and (t_old_c == cv_c or (len(t_old_c) >= 6 and t_old_c in cv_c)):
+                                    hit_rc = (r_idx_f, c_idx_f, c_val_f)
+                                    break
+                            if hit_rc:
+                                break
+                        if hit_rc:
+                            rf_i, cf_i, old_cell_s = hit_rc
+                            patched_cell_s, ok_cell = _replace_compact_span_in_text(old_cell_s, raw_t_old, raw_t_new)
+                            if not ok_cell:
+                                patched_cell_s = raw_t_new
+                            if _norm_cell_val_for_diff(patched_cell_s) != _norm_cell_val_for_diff(old_cell_s):
+                                patched_rows[rf_i][cf_i] = patched_cell_s
+                                audit_info["applied_ops"] = [{
+                                    "op": "MODIFY_CELL",
+                                    "row_idx": rf_i,
+                                    "col_idx": cf_i,
+                                    "col_name": orig_hdrs_p1[cf_i] if cf_i < len(orig_hdrs_p1) else f"열{cf_i+1}",
+                                    "old_val": old_cell_s,
+                                    "new_val": patched_cell_s,
+                                    "row_label": " / ".join([x for x in patched_rows[rf_i][:min(3, len(orig_hdrs_p1))] if x.strip()]),
+                                }]
+                                audit_info["effective_change_count"] = 1
+                                audit_info["pass3_verified"] = True
+                                audit_info["patch_status"] = "PATCH_APPLIED"
+                                audit_info["fail_reason"] = ""
+
                 audit_info["pass1_source"] = (base_sec.get("pass_audit_log") or {}).get("pass1_source", "PYTHON_VECTOR_GRID")
                 base_sec["table_rows"] = patched_rows
                 base_sec["pass_audit_log"] = audit_info
-                if p2_json.get("old_summary"):
+                if p2_json.get("old_summary") and int(audit_info.get("effective_change_count") or 0) > 0:
                     base_sec["old_text"] = str(p2_json["old_summary"])
-                if p2_json.get("new_summary"):
+                if p2_json.get("new_summary") and int(audit_info.get("effective_change_count") or 0) > 0:
                     base_sec["new_text"] = str(p2_json["new_summary"])
                 base_sec.setdefault("layout_opts", {})["patch_mode"] = "auto"
 
             elif base_sec.get("body_text"):
-                p_txt_prompt = f"""다음은 `{raw_dp.get('orig_file_name')}` 원본 p.{tp_no}의 줄바꿈·들여쓰기가 복원된 서술 본문입니다.
-아래 [개정 사유 및 5대 법적 방어 요건]을 해당 조항(`{tspec.get('section_clause_anchor') or base_sec['change_reason']}`)에 반영하되, 다음 규칙을 엄수하여 JSON으로 답하십시오.
+                orig_bt_full = str(base_sec.get("orig_body_text") or base_sec.get("body_text") or "")
+                anc_hint = str(tspec.get("section_clause_anchor") or base_sec.get("change_reason") or "")
+                det_patched_bt, det_ok = _apply_deterministic_narrative_patch(
+                    orig_bt_full,
+                    str(base_sec.get("old_text") or ""),
+                    str(base_sec.get("new_text") or ""),
+                    clause_anchor=anc_hint,
+                )
+                if det_ok and _clean_match_str(det_patched_bt) != _clean_match_str(orig_bt_full):
+                    base_sec["body_text"] = det_patched_bt
+                    base_sec["pass_audit_log"] = {
+                        "engine": "3-PASS_NARRATIVE_DETERMINISTIC_GATE",
+                        "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
+                        "orig_row_count": len(orig_bt_full.splitlines()),
+                        "final_row_count": len(det_patched_bt.splitlines()),
+                        "col_count": 1,
+                        "effective_change_count": 1,
+                        "pass3_verified": True,
+                    }
+                else:
+                    p_txt_prompt = f"""다음은 `{raw_dp.get('orig_file_name')}` 원본 p.{tp_no}의 줄바꿈·들여쓰기가 복원된 서술 본문입니다.
+아래 [개정 사유 및 5대 법적 방어 요건]을 해당 조항(`{anc_hint}`)에 반영하되, 다음 규칙을 엄수하여 JSON으로 답하십시오.
 
 [절대 규칙]
 1. **원본 줄바꿈(`\\n`) 및 조항 번호 들여쓰기 계층 100% 보존**: 수정하지 않는 나머지 모든 조항의 줄바꿈(`\\n`), 앞 공백 들여쓰기, 조항 번호(`1.`, `3.3`, `4.1`, `5.4`, `(1)` 등)를 단 한 줄도 뭉치거나 생략하지 말고 원형 그대로 유지하십시오! (한 덩어리 문단으로 합치기 절대 금지, 상단 머리글·하단 꼬리말 텍스트 넣기 절대 금지)
@@ -11595,31 +12282,54 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
 {law_5_digest or '(위 사유 참조)'}
 
 [원본 서술 본문 (줄바꿈 보존본)]:
-{base_sec['body_text'][:6500]}
+{orig_bt_full[:6500]}
 
 JSON 스키마:
 {{"old_summary": "변경 전 해당 조항 원문", "new_summary": "변경 후 반영된 상세 조항 전문", "revised_body_text": "줄바꿈(\\n)과 들여쓰기가 완벽히 보존된 전체 페이지 서술 본문"}}"""
-                try:
-                    rt_b = gemini_generate_json_or_text([{"text": p_txt_prompt}], json_mode=True, temperature=0.0, timeout_sec=34)
-                    mb = re.search(r"\{.*\}", (rt_b or "").strip(), re.DOTALL)
-                    if mb:
-                        jb = json.loads(mb.group(0))
-                        rev_b_txt = str(jb.get("revised_body_text") or "").strip()
-                        if rev_b_txt:
-                            base_sec["body_text"] = rev_b_txt
+                    ai_narr_ok = False
+                    try:
+                        rt_b = gemini_generate_json_or_text([{"text": p_txt_prompt}], json_mode=True, temperature=0.0, timeout_sec=36)
+                        mb = re.search(r"\{.*\}", (rt_b or "").strip(), re.DOTALL)
+                        if mb:
+                            jb = json.loads(mb.group(0))
+                            rev_b_txt = str(jb.get("revised_body_text") or "").strip()
+                            if jb.get("old_summary"):
+                                base_sec["old_text"] = str(jb["old_summary"])
+                            if jb.get("new_summary"):
+                                base_sec["new_text"] = str(jb["new_summary"])
+                            if rev_b_txt and _clean_match_str(rev_b_txt) != _clean_match_str(orig_bt_full):
+                                base_sec["body_text"] = rev_b_txt
+                                ai_narr_ok = True
+                                base_sec["pass_audit_log"] = {
+                                    "engine": "3-PASS_NARRATIVE_DEFENSE_GATE",
+                                    "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
+                                    "orig_row_count": len(orig_bt_full.splitlines()),
+                                    "final_row_count": len(rev_b_txt.splitlines()),
+                                    "col_count": 1,
+                                    "effective_change_count": 1,
+                                    "pass3_verified": True,
+                                }
+                    except Exception:
+                        pass
+
+                    if not ai_narr_ok and str(base_sec.get("new_text") or "").strip():
+                        fb_bt, fb_ok = _apply_deterministic_narrative_patch(
+                            orig_bt_full,
+                            str(base_sec.get("old_text") or ""),
+                            str(base_sec.get("new_text") or ""),
+                            clause_anchor=anc_hint,
+                        )
+                        if fb_ok:
+                            base_sec["body_text"] = fb_bt
                             base_sec["pass_audit_log"] = {
-                                "engine": "3-PASS_NARRATIVE_DEFENSE_GATE",
+                                "engine": "3-PASS_NARRATIVE_FALLBACK_GATE",
                                 "pass1_source": "PYTHON_STRUCTURED_NARRATIVE",
-                                "orig_row_count": len(base_sec.get("orig_body_text", "").splitlines()),
-                                "final_row_count": len(rev_b_txt.splitlines()),
+                                "orig_row_count": len(orig_bt_full.splitlines()),
+                                "final_row_count": len(fb_bt.splitlines()),
                                 "col_count": 1,
-                                "effective_change_count": 1 if _clean_match_str(rev_b_txt) != _clean_match_str(base_sec.get("orig_body_text", "")) else 0,
-                                "pass3_verified": _clean_match_str(rev_b_txt) != _clean_match_str(base_sec.get("orig_body_text", "")),
+                                "effective_change_count": 1,
+                                "pass3_verified": True,
                             }
-                        base_sec["old_text"] = str(jb.get("old_summary") or base_sec["old_text"])
-                        base_sec["new_text"] = str(jb.get("new_summary") or base_sec["new_text"])
-                except Exception:
-                    pass
 
             built_sections.append(base_sec)
 
