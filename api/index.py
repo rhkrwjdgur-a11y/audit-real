@@ -1,4 +1,4 @@
-# Build: 2026-12-28 03:35 KST — '법규정보' 시트 교차병합 + 2026-08~ 월간 법규 3대 체계(HACCP·선행요건·FSSC) 개별판정 강제 · 미마감 상시배너(날짜고정 금지) · 시행30일전 재알림 · 마감잠금 및 [월간법규점검증적] 영구기록
+# Build: 2026-12-28 10:05 KST — 상단 고정배너 제거 + 2026-08~현재월 고정 + 타 업종 1단계 즉시제거 + 미생산 품목 담당자 확인제외 + 월간점검↔3-Pass(STEP 1~5) 양방향 자동체크 연동
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -5229,9 +5229,11 @@ def _infer_doc_product_code_from_path(folder_path: str, file_name: str, fallback
 
 
 def is_excluded_from_revision_candidates(filename: str) -> bool:
-    """개정 관리에서는 '2. 제품설명서'를 포함하되, 원·부재료 위해요소분석 대장만 제외"""
+    """개정 관리에서는 '2. 제품설명서'를 포함하되, 원·부재료 위해요소분석 대장 및 도면(평면도·배치도·동선도) 파일은 제외"""
     nm_c = _clean_match_str(filename)
     if ("원재료" in nm_c or "원부재료" in nm_c) and "위해요소" in nm_c:
+        return True
+    if any(dw in nm_c for dw in ("평면도", "배치도", "동선도", "구역도")) and "기준서" not in nm_c and "규정" not in nm_c:
         return True
     return False
 
@@ -11416,6 +11418,7 @@ class RevGeneratePlanPayload(BaseModel):
     approver: str = "생산본부장 이양규"
     reason_text: str
     defer_hydration: bool = False
+    pinned_file_ids: List[str] = []
 
 
 class RevHydrateDocPlanPayload(BaseModel):
@@ -11465,6 +11468,7 @@ class RevApplyPayload(BaseModel):
     doc_plans: List[Dict[str, Any]]
     quality_summary: str = "PASS"
     staff_confirmed: bool = False
+    linked_monthly_origin: Optional[Dict[str, Any]] = None
 
 
 class RevRollbackPayload(BaseModel):
@@ -12728,12 +12732,27 @@ def api_revision_generate_plan(body: RevGeneratePlanPayload, _user: Dict[str, An
     tier3_fssc_docs: List[Dict[str, Any]] = []
     donor_excerpts: List[str] = []
 
+    pinned_set = {str( pid ).strip() for pid in (body.pinned_file_ids or []) if str(pid).strip()}
+    if pinned_set:
+        pinned_docs_matched = [f for f in latest_stds if f.get("id") in pinned_set]
+        if pinned_docs_matched:
+            # 사용자가 월간 법규 점검표에서 특정 대상 문서(1개 또는 복수)를 지정해 개정을 실행한 경우 해당 문서들에 핀포인트 집중!
+            pinned_haccp_prods = {
+                f["folder_path"].split(">")[1].strip()
+                for f in pinned_docs_matched
+                if f.get("root_cat") == "기준서" and ">" in str(f.get("folder_path", ""))
+            }
+            if len(pinned_docs_matched) < 6 and len(pinned_haccp_prods) <= 2:
+                scan_all_haccp_products = False
+
     for f in latest_stds:
+        if pinned_set and any(x.get("id") in pinned_set for x in latest_stds) and f.get("id") not in pinned_set:
+            continue
         fp = str(f.get("folder_path", ""))
         rc = str(f.get("root_cat", ""))
         nm = str(f.get("name", ""))
         if rc == "기준서":
-            if scan_all_haccp_products:
+            if pinned_set or scan_all_haccp_products:
                 tier1_haccp_docs.append(f)
             elif f"> {scope}" in fp or (scope == "집유장" and "집유장" in nm):
                 tier1_haccp_docs.append(f)
@@ -13394,6 +13413,8 @@ def api_revision_apply(body: RevApplyPayload, admin_user: Dict[str, Any] = Depen
         ])
         applied_results.append({
             "rev_id": rev_batch_id,
+            "orig_file_id": str(dp.get("orig_file_id") or ""),
+            "orig_file_name": str(dp.get("orig_file_name") or ""),
             "file_id": new_fid,
             "file_name": new_fname,
             "view_url": new_url,
@@ -13419,11 +13440,21 @@ def api_revision_apply(body: RevApplyPayload, admin_user: Dict[str, Any] = Depen
     _invalidate_gemini_master_cache()
     invalidate_doc_caches(clear_index=False)
 
+    monthly_sync_res = _auto_mark_monthly_workflow_docs_on_apply(
+        applied_results=applied_results,
+        linked_origin=body.linked_monthly_origin,
+        approver_nm=approver_nm,
+        approved_hm=approved_at[:16],
+    )
+
     return {
         "ok": True,
         "rev_id": rev_batch_id,
         "applied_count": len(applied_results),
         "applied_files": applied_results,
+        "monthly_auto_checked_count": monthly_sync_res.get("checked_count", 0),
+        "monthly_linked_ym": monthly_sync_res.get("linked_ym", ""),
+        "monthly_workflow": monthly_sync_res.get("monthly_workflow"),
     }
 
 
@@ -13513,13 +13544,18 @@ def api_revision_rollback(body: RevRollbackPayload, admin_user: Dict[str, Any] =
 
 
 # ==============================================================================
-# 9-B. 월간 정기 법규 모니터링 · 3대 문서 체계(HACCP / 선행요건 / FSSC 22000) 개별 판정 강제 · 마감 잠금 · 심사 증적 엔진
-# - '법규정보' 구글 스프레드시트(병합셀 파서: 고시 / 예고 / 공문·지침 / _법규요약DB / 대시보드) + 기존 식약처 AI 스캔 합집합 교차병합
-# - 기본 추적 오픈 시작월: 2026-08 (8월 교육훈련 개정고시 제2026-60호 미반영 건 소급 누락 원천 차단)
-# - 날짜 고정(day === 1) 금지: 미마감 연월 또는 시행 30일 전 예약 재알림 도래 건이 있으면 매월 며칠에 출근·접속하든 상시 노출
+# 9-B. 월간 정기 법규 모니터링 · 3대 문서 체계(HACCP / 선행요건 / FSSC 22000) 선별 수집 · 타 업종 즉시제거 · 미생산 품목 담당자 확인제외 · 3-Pass 개정 양방향 자동체크 엔진 (v3)
+# - [1단계 수집 필터 (타 업종·비3대체계 즉시 제거)]:
+#   ① 아산공장 인허가 업종(식품제조·가공업 / 축산물가공업[유가공업] / 집유업)이 아닌 타 업종 전용 법규(식품접객업, 일반·휴게음식점, 집단급식소 조리식품, 위탁급식, 즉석판매제조가공업, 도축업, 식육포장처리업, 식용란수집판매업, 식품자동판매기업 등) 즉시 제거
+#   ② 3대 문서 체계(HACCP 기준서·선행요건·FSSC 22000) 외 비대상 법령(화장품·의약품·의료기기·건기식 전용·기구용기포장 제조업·수입통관 행정·단순 광고/활자크기·포상금·협회 단순 행사 등) 즉시 제거
+#   ③ 오픈 범위: 2026-08 ~ 현재 연월(YYYY-MM) 엄격 고정 (2026-08 이전 과거 고시 및 미래 시행일 연월 유령 탭 원천 차단)
+# - [2단계 담당자 확인 원칙 & 다중 문서 자동 추림 & 3-Pass 양방향 자동 체크]:
+#   ① 당사 미생산 세부 품목(치즈·버터·분유·빙과·수산물·식육가공·알가공·영유아조제식 등)은 임의 숨김/자동완료 없이 [확인 대기]로 노출하되, [🚫 미생산 확인 제외] 버튼으로 담당자가 직접 확인 후 제외 가능
+#   ② 실제 개정 필요 법규는 관련된 품목·체계 기준서들을 자동으로 추려 사전 선택해 주며(평면도 등 도면 제외), [🛠️ AI 핀포인트 3-Pass 개정 실행]으로 STEP 5 최종 반영 시 월간 점검표 체크박스가 자동 완료됨
 # ==============================================================================
 MONTHLY_REG_START_YM_DEFAULT = "2026-08"
-MONTHLY_WORKFLOW_STATE_KEY = "MONTHLY_REG_WORKFLOW_V1"
+MONTHLY_WORKFLOW_STATE_KEY = "MONTHLY_REG_WORKFLOW_V3"
+LEGACY_WORKFLOW_KEYS = ("MONTHLY_REG_WORKFLOW_V2", "MONTHLY_REG_WORKFLOW_V1")
 TIER_KEYS_ORDER = ("haccp", "prp", "fssc")
 TIER_DISPLAY_NAMES = {
     "haccp": "HACCP 기준서",
@@ -13527,11 +13563,185 @@ TIER_DISPLAY_NAMES = {
     "fssc": "FSSC 22000",
 }
 TIER_STATUS_LABELS_KR = {
-    "UNREVIEWED": "미검토",
+    "UNREVIEWED": "검토 대기",
     "REVISION_NEEDED": "개정 필요",
     "DEFERRED_EFFECTIVE": "시행일 대기(예약)",
-    "NOT_APPLICABLE": "해당 없음",
+    "NOT_APPLICABLE": "개정 불필요",
 }
+
+_NON_3SYSTEM_HARD_EXCLUDE_RE = re.compile(
+    r"화장품|의약품|의약외품|의료기기|마약류|체외진단|첨단재생|위생용품\s*관리법|위생용품의\s*기준|사료관리법|비료관리법|담배사업|주세법|"
+    r"어린이\s*기호식품|음식점\s*위생등급|옥외가격|가격표시|포상금|수수료\s*규정|광고\s*심의|부당한\s*표시\s*또는\s*광고|"
+    r"나트륨\s*·?\s*당류\s*저감\s*표시|마약|향정신성|친선\s*세미나|정기\s*총회|박람회\s*참가|회원사\s*동정"
+)
+_HEALTH_FUNC_ONLY_RE = re.compile(r"건강기능식품")
+_PACKAGING_MFG_ONLY_RE = re.compile(r"기구\s*및\s*용기\s*·?\s*포장의\s*기준")
+_IMPORT_ADMIN_ONLY_RE = re.compile(r"수입식품등\s*검사|수입식품등\s*신고|수입신고|통관|해외제조업소\s*등록")
+_PURE_LABEL_PROMO_RE = re.compile(r"표시기준|표시·광고")
+
+_OTHER_BIZ_SECTOR_RE = re.compile(
+    r"식품접객업|일반음식점|휴게음식점|단란주점|유흥주점|위탁급식영업|집단급식소|조리식품|제과점영업|즉석판매제조|식품자동판매기|공유주방|배달앱|배달음식|"
+    r"도축업|도축장|식육포장처리업|식육판매업|식육즉석판매|식용란수집판매업|축산물판매업|가축시장"
+)
+
+_ASAN_OWNED_BIZ_OR_PRODUCT_KEYWORDS = (
+    "식품제조가공업", "축산물가공업", "유가공업", "집유업",
+    "유가공품", "우유류", "시유", "멸균유", "가공유", "유당분해", "락토프리", "발효유", "농후발효유", "요거트",
+    "원유", "집유장", "탱크로리", "두유류", "원액두유", "가공두유",
+    "과채주스", "과채음료", "혼합음료", "유산균음료", "액상차", "커피",
+    "특수의료용도", "환자용", "균형영양조제", "당뇨환자용", "암환자용", "영양조제식품",
+)
+
+_3SYSTEM_CORE_INCLUDE_KEYWORDS = (
+    "안전관리인증기준", "haccp", "스마트haccp", "중요관리점", "한계기준", "위해요소", "모니터링",
+    "살균", "멸균", "여과", "금속검출", "무균", "과산화수소", "배양", "냉각", "균질",
+    "유가공", "축산물위생", "축산물의가공기준", "식품의기준및규격", "식품공전", "식품위생법",
+    "집유", "원유", "우유", "시유", "가공유", "발효유", "농후발효유", "유당분해",
+    "두유", "원액두유", "가공두유", "과채주스", "과채음료", "혼합음료", "유산균음료", "액상차", "커피",
+    "특수의료용도", "환자용", "영양조제", "소비기한설정", "자가품질",
+    "미생물", "세균수", "대장균", "살모넬라", "리스테리아", "황색포도상구균", "식중독균", "곰팡이독소", "잔류물질", "중금속",
+    "교육훈련", "정기교육", "보수교육", "위생교육", "팀장교육",
+    "선행요건", "영업자위생", "위생관리", "개인위생", "건강진단", "보건증", "작업장", "조도", "온습도", "청결구역",
+    "제조시설", "세척", "소독", "cip", "검교정", "계측기", "온도계", "냉장", "냉동", "보존및유통", "보관온도",
+    "용수", "먹는물", "수질", "지하수", "저수조", "물탱크", "노로바이러스",
+    "방충", "방서", "이물", "자석", "회수", "추적성", "이력추적", "알레르기", "알러겐", "교차오염",
+    "fssc", "iso22000", "식품방어", "식품보안", "식품사기", "취약성", "협력업체", "입고검수",
+    "부적합", "시정조치", "위기관리", "비상사태", "내부심사", "경영검토", "문서관리", "기록관리",
+)
+
+_NON_ASAN_FOOD_SUBTYPE_RE = re.compile(
+    r"수산물|어류|패류|활어|갑각류|연체류|건포류|젓갈류|식육가공|식육추출|포장육|양념육|분쇄가공육|갈비|햄류|소시지류|베이컨류|"
+    r"알가공품|액란|식용란|달걀|난황|난백|김치류|절임식품|장류|한식간장|된장|고추장|청국장|춘장|면류|유탕면|"
+    r"주류|탁주|약주|청주|맥주|과실주|소주|위스키|벌꿀|로열젤리|프로폴리스|식용유지|참기름|들기름|"
+    r"레토르트|통·병조림|통병조림|영아용\s*조제|성장기용\s*조제|조제유류|영·유아용|영유아용|이유식|임산·수유부용|체중조절용|선천성\s*대사|"
+    r"자연치즈|가공치즈|치즈류|버터류|발효버터|분유류|전지분유|탈지분유|가당연유|연유류|아이스크림류|빙과류|유청류|유단백가수분해|"
+    r"세포배양|식용곤충|곤충가공|캔디류|추잉껌|초콜릿류|코코아가공|잼류|두부류|묵류|전분류|밀가루|땅콩\s*또는\s*견과류\s*가공|"
+    r"염증성\s*장질환자용|장질환자용\s*단백가수분해|신장질환자용|선천성\s*대사질환자용|연하곤란자용"
+)
+
+_ASAN_PRODUCED_PRODUCT_KEYWORDS = (
+    "우유류", "시유", "멸균유", "가공유", "유당분해우유", "락토프리", "발효유", "농후발효유", "요거트",
+    "원유", "집유", "두유", "원액두유", "가공두유", "대두",
+    "과채주스", "과채음료", "혼합음료", "유산균음료", "액상차", "커피",
+    "일반환자용", "균형영양조제", "당뇨환자용", "암환자용",
+)
+
+_MEMO_ALREADY_APPLIED_RE = re.compile(
+    r"개정\s*불필요|개정이\s*불필요|추가\s*개정[이은]?\s*불필요|선제\s*규정|선제\s*반영|기\s*반영|이미\s*반영|이미\s*규정|"
+    r"현행\s*유지|현행\s*기준\s*충족|충족하고\s*있|반영되어\s*있|반영\s*완료|규정되어\s*있"
+)
+
+_MEMO_NOT_APPLICABLE_RE = re.compile(
+    r"해당\s*없음|해당\s*사항\s*없음|해당\s*사항이\s*없|적용\s*대상[이은]?\s*아님|대상[이은]?\s*아님|개정\s*대상[이은]?\s*아님|해당되지\s*않|해당하지\s*않|"
+    r"미생산|미보유\s*항목|생산하지\s*않|취급하지\s*않|보유하지\s*않|영향[이은]?\s*없|무관함|당사\s*무관|제외\s*대상"
+)
+
+
+def is_other_business_sector_only(law_name: str, content_text: str, company_note: str = "") -> Tuple[bool, str]:
+    law_and_body = _norm_hyphens(f"{law_name or ''} {content_text or ''}").strip()
+    note_s = _norm_hyphens(str(company_note or "")).strip()
+
+    m_other_in_law = _OTHER_BIZ_SECTOR_RE.search(law_and_body)
+    m_other_in_note = _OTHER_BIZ_SECTOR_RE.search(note_s) if _MEMO_NOT_APPLICABLE_RE.search(note_s) else None
+
+    if not m_other_in_law and not m_other_in_note:
+        return (False, "")
+
+    law_body_c = _clean_match_str(law_and_body)
+    has_asan_target_in_law = any(k in law_body_c for k in _ASAN_OWNED_BIZ_OR_PRODUCT_KEYWORDS)
+
+    if not has_asan_target_in_law:
+        matched_biz = (m_other_in_law or m_other_in_note).group(0)
+        return (True, f"타 업종 전용 법규 즉시 제외 ({matched_biz})")
+
+    return (False, "")
+
+
+def is_law_relevant_to_3_doc_systems(law_name: str, content_text: str, company_note: str = "") -> Tuple[bool, str]:
+    title_s = _norm_hyphens(str(law_name or "")).strip()
+    body_s = _norm_hyphens(str(content_text or "")).strip()
+    note_s = _norm_hyphens(str(company_note or "")).strip()
+
+    if not title_s and not body_s:
+        return (False, "제목·내용 없음")
+
+    is_other_biz, biz_reason = is_other_business_sector_only(title_s, body_s, note_s)
+    if is_other_biz:
+        return (False, biz_reason)
+
+    if _NON_3SYSTEM_HARD_EXCLUDE_RE.search(title_s) or _NON_3SYSTEM_HARD_EXCLUDE_RE.search(f"{title_s} {body_s[:120]}" if ("세미나" in body_s or "총회" in body_s) else title_s):
+        return (False, "3대 기준서 비대상 법령(화장품·의약·광고·수수료·행사 등)")
+
+    if _HEALTH_FUNC_ONLY_RE.search(title_s) and not any(k in _clean_match_str(title_s) for k in ("축산물", "식품위생법", "안전관리인증기준", "소비기한")):
+        return (False, "건강기능식품 전용 법규 (타 업종)")
+
+    if _PACKAGING_MFG_ONLY_RE.search(title_s) and not any(k in _clean_match_str(f"{title_s} {body_s}") for k in ("과산화수소", "무균", "멸균팩", "살균소독")):
+        return (False, "기구·용기·포장 제조업 재질 규격 (타 업종)")
+
+    if _IMPORT_ADMIN_ONLY_RE.search(title_s) and not any(k in _clean_match_str(f"{title_s} {body_s}") for k in ("입고검수", "협력업체", "식품사기", "알레르기", "알러겐")):
+        return (False, "수입신고·통관 행정절차 전용 규정")
+
+    if _PURE_LABEL_PROMO_RE.search(title_s):
+        if not any(k in _clean_match_str(f"{title_s} {body_s}") for k in ("알레르기", "알러겐", "교차오염", "소비기한", "보존기준", "보관온도", "냉장", "냉동", "회수", "특수의료용도", "환자용")):
+            return (False, "순수 표시·도안·광고 문구 규정 (3대 기준서 본문 외)")
+
+    full_s = re.sub(r"한국유가공협회|유가공협회|한국식품산업협회", "협회", f"{title_s} {body_s} {note_s}")
+    full_c = _clean_match_str(full_s)
+    if any(kw in full_c for kw in _3SYSTEM_CORE_INCLUDE_KEYWORDS):
+        return (True, "우리 업종 3대 문서 체계 연관")
+
+    return (False, "3대 문서 체계(HACCP·선행요건·FSSC) 직접 연관 키워드 없음")
+
+
+def classify_asan_plant_precheck_hint(
+    raw_item: Dict[str, Any],
+    scope_lexicon: Dict[str, Any],
+) -> Tuple[str, str]:
+    law_nm = _norm_hyphens(str(raw_item.get("law_name") or "")).strip()
+    content_s = _norm_hyphens(str(raw_item.get("full_content") or raw_item.get("summary") or "")).strip()
+    comp_note = _norm_hyphens(str(raw_item.get("company_note") or "")).strip()
+    app_code_hint = str(raw_item.get("applicability_code") or "").upper().strip()
+
+    if "2026-60" in law_nm and not _MEMO_ALREADY_APPLIED_RE.search(comp_note):
+        return ("NEEDS_REVIEW", "")
+
+    if app_code_hint == "ALREADY_APPLIED" or _MEMO_ALREADY_APPLIED_RE.search(comp_note):
+        reason = comp_note or "사내 현행(또는 시행예정) 기준서에 이미 선제 반영되어 추가 개정이 불필요한 항목으로 추정됩니다. 확인 후 [개정 불필요]를 선택해 주세요."
+        return ("ALREADY_APPLIED", reason)
+
+    if app_code_hint == "NOT_APPLICABLE" or _MEMO_NOT_APPLICABLE_RE.search(comp_note):
+        reason = comp_note or "아산공장 미생산 품목 또는 비적용 조항으로 추정됩니다. 내용 확인 후 [🚫 미생산 확인 제외]를 눌러 제외해 주세요."
+        return ("NON_PRODUCED_SUBTYPE", reason)
+
+    law_and_body = f"{law_nm} {content_s}"
+    law_and_body_c = _clean_match_str(law_and_body)
+    has_asan_prod_kw = any(pk in law_and_body_c for pk in _ASAN_PRODUCED_PRODUCT_KEYWORDS)
+
+    sub_matches = sorted({m.group(0) for m in _NON_ASAN_FOOD_SUBTYPE_RE.finditer(law_and_body)})
+    if sub_matches and not has_asan_prod_kw:
+        sample_subs = ", ".join(sub_matches[:3])
+        return (
+            "NON_PRODUCED_SUBTYPE",
+            comp_note or f"우리 업종 기준서 관련 고시이나 아산공장 미생산 품목({sample_subs}) 조항으로 추정됩니다. 직접 확인 후 [🚫 미생산 확인 제외]로 제외해 주세요.",
+        )
+
+    temp_chk = _post_verify_regulatory_alert_deterministically(
+        {
+            "suggested_scope": "전사_3대체계_통합",
+            "applicability_code": "ACTION_NEEDED",
+            "summary": law_nm,
+            "law_change_detail": content_s,
+        },
+        scope_lexicon,
+        clause_hit=None,
+    )
+    if temp_chk.get("applicability_code") == "NOT_APPLICABLE":
+        return (
+            "NON_PRODUCED_SUBTYPE",
+            comp_note or str(temp_chk.get("applicability_reason") or "아산공장 미생산 품목·미보유 공정으로 추정됩니다. 확인 후 제외해 주세요."),
+        )
+
+    return ("NEEDS_REVIEW", "")
 
 
 def _iter_ym_range(start_ym: str, end_ym: str) -> List[str]:
@@ -13558,7 +13768,8 @@ def _parse_flex_kor_date_and_ym(raw_val: Any, default_year: int = 0) -> Tuple[st
     s = _norm_hyphens(str(raw_val or "")).strip()
     if not s:
         return ("", "")
-    m_full = re.search(r"(?:(20\d{2})|(?<!\d)([12]\d))\s*[.\-/년]\s*(1[0-2]|0?[1-9])\s*[.\-/월]\s*(3[01]|[12]\d|0?[1-9])", s)
+    s_clean_q = re.sub(r"['`’‘]", "", s)
+    m_full = re.search(r"(?:(20\d{2})|(?<!\d)([12]\d))\s*[.\-/년]\s*(1[0-2]|0?[1-9])\s*[.\-/월]\s*(3[01]|[12]\d|0?[1-9])", s_clean_q)
     if m_full:
         yr = int(m_full.group(1)) if m_full.group(1) else (2000 + int(m_full.group(2)))
         mo = int(m_full.group(3))
@@ -13566,15 +13777,19 @@ def _parse_flex_kor_date_and_ym(raw_val: Any, default_year: int = 0) -> Tuple[st
         dt_t = _safe_ymd(yr, mo, dy)
         if dt_t:
             return (f"{dt_t[0]:04d}-{dt_t[1]:02d}-{dt_t[2]:02d}", f"{dt_t[0]:04d}-{dt_t[1]:02d}")
+    m_ym = re.search(r"(?:(20\d{2})|(?<!\d)([12]\d))\s*[.\-/년]\s*(1[0-2]|0?[1-9])(?:\s*월|(?=$|\s|[^\d]))", s_clean_q)
+    if m_ym:
+        yr = int(m_ym.group(1)) if m_ym.group(1) else (2000 + int(m_ym.group(2)))
+        return ("", f"{yr:04d}-{int(m_ym.group(3)):02d}")
     if default_year >= 2000:
-        m_md = re.search(r"(?<!\d)(1[0-2]|0?[1-9])\s*[.\-/월]\s*(3[01]|[12]\d|0?[1-9])", s)
+        m_md = re.search(r"(?<!\d)(1[0-2]|0?[1-9])\s*[.\-/월]\s*(3[01]|[12]\d|0?[1-9])", s_clean_q)
         if m_md:
             dt_t = _safe_ymd(default_year, int(m_md.group(1)), int(m_md.group(2)))
             if dt_t:
                 return (f"{dt_t[0]:04d}-{dt_t[1]:02d}-{dt_t[2]:02d}", f"{dt_t[0]:04d}-{dt_t[1]:02d}")
-    m_ym = re.search(r"(20\d{2})\s*[.\-/년]\s*(1[0-2]|0?[1-9])\s*월?", s)
-    if m_ym:
-        return ("", f"{int(m_ym.group(1)):04d}-{int(m_ym.group(2)):02d}")
+        m_m_only = re.match(r"^\s*(1[0-2]|0?[1-9])\s*월\s*$", s_clean_q)
+        if m_m_only:
+            return ("", f"{default_year:04d}-{int(m_m_only.group(1)):02d}")
     return ("", "")
 
 
@@ -13639,11 +13854,6 @@ def _resolve_law_info_spreadsheet_id(force: bool = False) -> str:
 
 
 def _parse_merged_header_table_rows(raw_rows: List[List[Any]]) -> Tuple[str, List[Dict[str, str]]]:
-    """
-    '법규정보' 시트 전용 병합 셀 안전 파서:
-    상단 1~5행 표제부(예: '2026년 11월')와 6행 병합 헤더('법규명' 2열 병합, '내용' 8열 병합 등)의
-    열 시작~끝 구간을 자동 인식하여 열 밀림 없이 각 법규 행을 정확히 추출합니다.
-    """
     if not raw_rows:
         return ("", [])
     report_ym = ""
@@ -13715,19 +13925,25 @@ def _parse_merged_header_table_rows(raw_rows: List[List[Any]]) -> Tuple[str, Lis
     return (report_ym, parsed_items)
 
 
-def fetch_external_law_info_items(force: bool = False) -> Dict[str, Any]:
-    """
-    별도 운영 중인 '법규정보' 구글 시트(고시 / 예고 / 공문·지침 / _법규요약DB / 대시보드)에서
-    법규 항목들을 읽어와 실제 고시·예고일 기준 연월(YYYY-MM)로 정규화하여 반환합니다.
-    """
+def fetch_external_law_info_items(force: bool = False, start_ym: str = MONTHLY_REG_START_YM_DEFAULT) -> Dict[str, Any]:
     now_ts = time.time()
-    if not force and _MEM_CACHE.get("law_info_items_cache") and (now_ts - float(_MEM_CACHE.get("law_info_items_ts") or 0.0) < 300.0):
+    current_ym = now_kst().strftime("%Y-%m")
+    cache_key_ym = f"{start_ym}_{current_ym}_v3"
+    if (
+        not force
+        and _MEM_CACHE.get("law_info_items_cache")
+        and _MEM_CACHE.get("law_info_cache_window") == cache_key_ym
+        and (now_ts - float(_MEM_CACHE.get("law_info_items_ts") or 0.0) < 300.0)
+    ):
         return _MEM_CACHE["law_info_items_cache"]
 
     sid = _resolve_law_info_spreadsheet_id(force=force)
     if not sid:
-        empty_res = {"connected": False, "sheet_title": "", "tab_names": [], "items": [], "error": ""}
-        return empty_res
+        return {
+            "connected": False, "sheet_title": "", "tab_names": [], "items": [],
+            "raw_total_count": 0, "filtered_out_other_biz_count": 0,
+            "filtered_out_non_3sys_count": 0, "filtered_out_date_count": 0, "error": "",
+        }
 
     try:
         creds = create_google_credentials()
@@ -13736,7 +13952,6 @@ def fetch_external_law_info_items(force: bool = False) -> Dict[str, Any]:
         ws_list = api_call_with_retry(sh_law.worksheets)
         by_title = {w.title.strip(): w for w in ws_list}
 
-        # 1) _법규요약DB 및 대시보드 보조 요약 사전 로드
         ai_summary_by_name: Dict[str, Dict[str, str]] = {}
         if "_법규요약DB" in by_title:
             try:
@@ -13766,18 +13981,23 @@ def fetch_external_law_info_items(force: bool = False) -> Dict[str, Any]:
             except Exception:
                 pass
 
-        # 2) 연도별 고시 / 예고 탭 (2026, 2026 예고, 2027, 2027 예고 등) 및 공문·지침 탭 파싱
         collected: List[Dict[str, Any]] = []
+        raw_total_count = 0
+        filtered_out_other_biz = 0
+        filtered_out_non_3sys = 0
+        filtered_out_date = 0
+
         target_tabs: List[Tuple[str, str, int]] = []
+        cur_year_int = now_kst().year
         for t_nm in by_title.keys():
             m_yr_tab = re.match(r"^(20\d{2})(?:\s*(예고))?$", t_nm)
             if m_yr_tab:
                 yr_num = int(m_yr_tab.group(1))
-                if yr_num >= 2026:
+                if 2026 <= yr_num <= cur_year_int:
                     cat_lbl = "입법·행정예고" if m_yr_tab.group(2) else "개정고시"
                     target_tabs.append((t_nm, cat_lbl, yr_num))
             elif any(k in t_nm for k in ("공문", "지침")):
-                target_tabs.append((t_nm, "공문·지침", now_kst().year))
+                target_tabs.append((t_nm, "공문·지침", cur_year_int))
 
         for t_nm, cat_lbl, default_yr in target_tabs:
             try:
@@ -13785,7 +14005,10 @@ def fetch_external_law_info_items(force: bool = False) -> Dict[str, Any]:
             except Exception:
                 continue
             rep_ym, parsed_rows = _parse_merged_header_table_rows(raw_matrix)
-            for idx_r, pr in enumerate(parsed_rows, 1):
+            safe_rep_ym = rep_ym if (rep_ym and start_ym <= rep_ym <= current_ym) else ""
+
+            for pr in parsed_rows:
+                raw_total_count += 1
                 law_nm = str(pr.get("law_name") or "").strip()
                 content_s = str(pr.get("content") or "").strip()
                 pub_raw = str(pr.get("pub_date") or "").strip()
@@ -13795,16 +14018,35 @@ def fetch_external_law_info_items(force: bool = False) -> Dict[str, Any]:
                 pub_iso, pub_ym = _parse_flex_kor_date_and_ym(pub_raw, default_year=default_yr)
                 eff_iso, eff_ym = _parse_flex_kor_date_and_ym(eff_raw, default_year=default_yr)
 
-                # 실제 고시일/예고일 기준 연월 최우선 -> 없으면 대시보드 월 태그 -> 시행일 연월 -> 탭 기준연월
                 kn_clean = _clean_match_str(law_nm)
                 dash_info = dash_comment_by_name.get(kn_clean) or {}
                 _, dash_ym = _parse_flex_kor_date_and_ym(dash_info.get("month_tag", ""), default_year=default_yr)
-                assigned_ym = pub_ym or dash_ym or eff_ym or rep_ym or f"{default_yr:04d}-01"
+
+                if pub_ym:
+                    assigned_ym = pub_ym
+                elif dash_ym and dash_ym <= current_ym:
+                    assigned_ym = dash_ym
+                elif eff_ym and eff_ym <= current_ym:
+                    assigned_ym = eff_ym
+                else:
+                    assigned_ym = safe_rep_ym or current_ym
+
+                if not re.match(r"^\d{4}-\d{2}$", assigned_ym) or assigned_ym < start_ym or assigned_ym > current_ym:
+                    filtered_out_date += 1
+                    continue
 
                 sum_info = ai_summary_by_name.get(kn_clean) or {}
                 short_sum = sum_info.get("short_summary") or content_s[:320]
                 dash_cmt = dash_info.get("comment") or ""
                 merged_company_note = " / ".join([x for x in (comp_note, sum_info.get("impact", ""), dash_cmt) if x]).strip(" /")
+
+                ok_3sys, filter_rsn = is_law_relevant_to_3_doc_systems(law_nm, f"{short_sum} {content_s}", merged_company_note)
+                if not ok_3sys:
+                    if "타 업종" in filter_rsn:
+                        filtered_out_other_biz += 1
+                    else:
+                        filtered_out_non_3sys += 1
+                    continue
 
                 sig = _extract_notice_canonical_sig(law_nm, content_s, pub_iso or assigned_ym)
                 collected.append({
@@ -13828,18 +14070,22 @@ def fetch_external_law_info_items(force: bool = False) -> Dict[str, Any]:
             "sheet_title": sh_law.title,
             "tab_names": [t[0] for t in target_tabs],
             "items": collected,
+            "raw_total_count": raw_total_count,
+            "filtered_out_other_biz_count": filtered_out_other_biz,
+            "filtered_out_non_3sys_count": filtered_out_non_3sys,
+            "filtered_out_date_count": filtered_out_date,
             "fetched_at": now_kst().strftime("%Y-%m-%d %H:%M:%S"),
             "error": "",
         }
         _MEM_CACHE["law_info_items_cache"] = res_pack
+        _MEM_CACHE["law_info_cache_window"] = cache_key_ym
         _MEM_CACHE["law_info_items_ts"] = now_ts
         return res_pack
     except Exception as exc:
         return {
-            "connected": False,
-            "sheet_title": "",
-            "tab_names": [],
-            "items": [],
+            "connected": False, "sheet_title": "", "tab_names": [], "items": [],
+            "raw_total_count": 0, "filtered_out_other_biz_count": 0,
+            "filtered_out_non_3sys_count": 0, "filtered_out_date_count": 0,
             "error": f"법규정보 시트 조회 오류: {str(exc)[:140]}",
         }
 
@@ -13847,15 +14093,18 @@ def fetch_external_law_info_items(force: bool = False) -> Dict[str, Any]:
 def _build_tier_standard_catalog(latest_stds: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, str]]]:
     cat: Dict[str, List[Dict[str, str]]] = {"haccp": [], "prp": [], "fssc": []}
     for f in latest_stds:
+        nm_str = str(f.get("name") or "")
+        if is_excluded_from_revision_candidates(nm_str):
+            continue
         rc = str(f.get("root_cat") or "").strip()
         fp = str(f.get("folder_path") or "").strip()
         item = {
             "doc_id": str(f.get("id") or ""),
-            "doc_name": str(f.get("name") or ""),
+            "doc_name": nm_str,
             "folder_path": fp,
             "doc_date": str(f.get("doc_date") or "-"),
-            "product_group": fp.split(">")[1].strip() if (rc == "기준서" and ">" in fp) else ("집유장" if "집유장" in str(f.get("name") or "") else rc),
-            "lead_num": str(extract_leading_num(f.get("name", ""))),
+            "product_group": fp.split(">")[1].strip() if (rc == "기준서" and ">" in fp) else ("집유장" if "집유장" in nm_str else rc),
+            "lead_num": str(extract_leading_num(nm_str)),
         }
         if rc == "기준서":
             cat["haccp"].append(item)
@@ -13869,18 +14118,120 @@ def _build_tier_standard_catalog(latest_stds: List[Dict[str, Any]]) -> Dict[str,
     return cat
 
 
+def _infer_smart_multi_target_doc_ids(
+    tk: str,
+    blob_c: str,
+    hit: Dict[str, Any],
+    tier_catalog: Dict[str, List[Dict[str, str]]],
+) -> List[str]:
+    """
+    [개정 필요 법규 다중 문서 자동 추림기]:
+    단일 문서 1개만 찍거나 37개 전체를 비워두지 않고, 법규가 다루는 품목 범위와 주제(팀구성/제품설명서/공정/HACCP PLAN/선행요건/FSSC)에 맞춰
+    적용해야 할 실제 대상 기준서 ID 목록을 자동으로 추려 사전 선택합니다.
+    """
+    cat_docs = tier_catalog.get(tk) or []
+    if not cat_docs:
+        return []
+
+    out_ids: List[str] = []
+    if tk == "haccp":
+        prod_aliases = [
+            ("우유", ("우유류", "시유", "가공유", "유당분해")),
+            ("멸균유", ("멸균유", "멸균우유")),
+            ("발효유", ("발효유", "농후발효유", "요거트")),
+            ("원액두유", ("원액두유", "두유액")),
+            ("두유", ("가공두유", "두유류", "두유")),
+            ("음료", ("과채주스", "과채음료", "혼합음료", "유산균음료", "액상차", "커피", "음료류")),
+            ("환자식", ("특수의료용도", "환자용", "균형영양조제", "영양조제식품")),
+            ("집유장", ("집유업", "집유장", "원유")),
+        ]
+        matched_prods = {
+            p_key for p_key, kws in prod_aliases
+            if any(_clean_match_str(k) in blob_c for k in kws)
+        }
+        # '유가공품'/'유가공업' 전체 언급 시 우유·멸균유·발효유 묶음 적용
+        if not matched_prods and ("유가공" in blob_c or "축산물" in blob_c) and "식품" not in blob_c:
+            matched_prods = {"우유", "멸균유", "발효유"}
+
+        # 주제별 문서 번호(1: 팀의구성, 2: 제품설명서, 3: 제조공정, 5: 위해요소분석, 6: HACCP PLAN) 추론
+        # 품목명 '멸균유/멸균우유/살균우유' 내 글자가 공정 키워드('멸균'/'살균')로 오작동하지 않도록 분리 검사
+        proc_probe_c = re.sub(r"멸균우유|멸균유|살균우유|살균유", "", blob_c)
+        wanted_leads: set = set()
+        if any(k in blob_c for k in ("팀장", "팀원", "교육훈련", "정기교육", "위생교육")):
+            wanted_leads.update({"1", "6"})
+        if any(k in blob_c for k in ("성분규격", "미생물규격", "세균수", "대장균", "살모넬라", "리스테리아", "소비기한", "보존및유통", "알레르기", "표시기준", "자가품질")):
+            wanted_leads.add("2")
+        if any(k in proc_probe_c for k in ("중요관리점", "한계기준", "모니터링", "살균", "멸균", "여과", "금속검출", "과산화수소")):
+            wanted_leads.add("6")
+        if not wanted_leads and hit.get("file_name"):
+            hl = str(extract_leading_num(str(hit["file_name"])))
+            if hl != "999":
+                wanted_leads.add(hl)
+        if not wanted_leads:
+            wanted_leads.add("6")
+
+        for dc in cat_docs:
+            pg = dc.get("product_group", "")
+            if matched_prods and pg not in matched_prods:
+                continue
+            nm_c = _clean_match_str(dc["doc_name"])
+            is_jip = ("집유장" in nm_c and "기준서" in nm_c)
+            if dc.get("lead_num") in wanted_leads or (is_jip and ("집유장" in matched_prods or not matched_prods)):
+                out_ids.append(dc["doc_id"])
+
+    elif tk == "prp":
+        prp_topic_pairs = [
+            ("작업장", ("작업장", "조도", "온습도", "환기", "청결구역", "방충", "방서")),
+            ("위생관리", ("개인위생", "건강진단", "보건증", "손소독", "위생복", "세척", "소독", "cip")),
+            ("제조시설", ("제조시설", "설비", "검교정", "계측기")),
+            ("보관", ("보관", "운송", "냉장", "냉동", "보존및유통")),
+            ("용수", ("용수", "먹는물", "수질", "지하수", "저수조", "물탱크", "노로바이러스")),
+            ("회수", ("회수", "추적성", "이력추적")),
+            ("이물", ("이물", "자석")),
+            ("알러겐", ("알레르기", "알러겐", "교차오염")),
+            ("검사", ("자가품질", "검사관리")),
+            ("문서", ("문서관리", "기록보존", "보존연한")),
+        ]
+        for dc in cat_docs:
+            nm_c = _clean_match_str(dc["doc_name"])
+            for doc_kw, law_kws in prp_topic_pairs:
+                if doc_kw in nm_c and any(lk in blob_c for lk in law_kws):
+                    out_ids.append(dc["doc_id"])
+                    break
+
+    elif tk == "fssc":
+        fssc_topic_pairs = [
+            ("식품보안", ("식품방어", "식품보안", "시건장치", "침입")),
+            ("P-210", ("식품방어", "식품보안")),
+            ("식품사기", ("식품사기", "취약성", "진위")),
+            ("구매-P-300", ("식품사기", "취약성")),
+            ("협력업체", ("협력업체", "공급업체", "입고검수")),
+            ("교육", ("교육훈련", "적격성")),
+            ("비상사태", ("위기관리", "비상사태", "회수")),
+            ("검사", ("자가품질", "검사관리")),
+        ]
+        for dc in cat_docs:
+            nm_norm = _norm_hyphens(dc["doc_name"])
+            nm_c = _clean_match_str(nm_norm)
+            for doc_kw, law_kws in fssc_topic_pairs:
+                if _clean_match_str(doc_kw) in nm_c and any(lk in blob_c for lk in law_kws):
+                    out_ids.append(dc["doc_id"])
+                    break
+
+    if hit.get("file_id") and str(hit["file_id"]) not in out_ids:
+        hit_meta = next((c for c in cat_docs if c["doc_id"] == str(hit["file_id"])), None)
+        if hit_meta and (tk != "haccp" or not out_ids):
+            out_ids.insert(0, str(hit["file_id"]))
+    return list(dict.fromkeys(out_ids))
+
+
 def _build_ai_tier_recommendations_for_law_item(
     raw_item: Dict[str, Any],
     latest_stds: List[Dict[str, Any]],
     idx_store: Dict[str, Any],
     scope_lexicon: Dict[str, Any],
     tier_catalog: Dict[str, List[Dict[str, str]]],
-) -> Dict[str, Dict[str, Any]]:
-    """
-    사내 현행 3대 문서 체계(HACCP 기준서 / 선행요건 / FSSC 22000) 본문과 법규 원문을 자동 대조하여
-    각 체계별 AI 추천 판정(ai_rec_status)·근거 조항 페이지·추천 대상 문서 목록(ai_rec_doc_ids)을 생성합니다.
-    (단, 실제 판정 status 의 초기값은 규칙 2에 따라 무조건 'UNREVIEWED' [미검토]로 유지!)
-    """
+) -> Tuple[str, Dict[str, Dict[str, Any]]]:
     law_nm = str(raw_item.get("law_name") or "")
     content_s = str(raw_item.get("full_content") or raw_item.get("summary") or "")
     comp_note = str(raw_item.get("company_note") or "")
@@ -13888,25 +14239,10 @@ def _build_ai_tier_recommendations_for_law_item(
     today_iso = now_kst().strftime("%Y-%m-%d")
     is_future_eff = bool(eff_iso and re.match(r"^\d{4}-\d{2}-\d{2}$", eff_iso) and eff_iso > today_iso)
 
-    blob = f"{law_nm} {content_s} {comp_note}"
+    precheck_kind, precheck_reason = classify_asan_plant_precheck_hint(raw_item, scope_lexicon)
+
+    blob = f"{law_nm} {content_s}"
     blob_c = _clean_match_str(blob)
-
-    # 사내 미보유 유형·무관 법령 빠른 판별
-    temp_chk = _post_verify_regulatory_alert_deterministically(
-        {
-            "suggested_scope": "전사_3대체계_통합",
-            "applicability_code": "ACTION_NEEDED",
-            "summary": law_nm,
-            "law_change_detail": content_s,
-        },
-        scope_lexicon,
-        clause_hit=None,
-    )
-    det_not_app = (
-        temp_chk.get("applicability_code") == "NOT_APPLICABLE"
-        or any(k in comp_note.replace(" ", "") for k in ("해당없음", "해당사항없음", "적용대상아님", "미생산", "영향없음"))
-    )
-
     raw_kws = [
         t for t in _extract_korean_stems([w.strip("()[].,") for w in re.split(r"[\s,/()·\-]+", f"{law_nm} {content_s[:260]}") if len(w.strip("()[].,")) >= 2])
         if t not in ("개정", "일부개정", "고시", "행정예고", "입법예고", "식약처", "식품의약품안전처", "관한", "기준", "규격", "시행규칙", "시행령", "법률")
@@ -13915,13 +14251,15 @@ def _build_ai_tier_recommendations_for_law_item(
     existing_tiers = {int(t.get("tier_rank") or 0): t for t in (raw_item.get("tier_assessments") or []) if isinstance(t, dict)}
     rank_by_key = {"haccp": 1, "prp": 2, "fssc": 3}
     pools_by_key = {
-        "haccp": [d for d in latest_stds if d.get("root_cat") == "기준서"],
-        "prp": [d for d in latest_stds if d.get("root_cat") == "선행요건"],
-        "fssc": [d for d in latest_stds if d.get("root_cat") == "FSSC22000"],
+        "haccp": [d for d in latest_stds if d.get("root_cat") == "기준서" and not is_excluded_from_revision_candidates(d.get("name", ""))],
+        "prp": [d for d in latest_stds if d.get("root_cat") == "선행요건" and not is_excluded_from_revision_candidates(d.get("name", ""))],
+        "fssc": [d for d in latest_stds if d.get("root_cat") == "FSSC22000" and not is_excluded_from_revision_candidates(d.get("name", ""))],
     }
 
     recs: Dict[str, Dict[str, Any]] = {}
-    is_2026_60_edu = ("2026-60" in _norm_hyphens(blob)) or ("안전관리인증기준" in blob_c and ("팀장" in blob_c or "정기교육" in blob_c or "교육훈련" in blob_c))
+    is_2026_60_edu = ("2026-60" in _norm_hyphens(blob)) or (
+        "안전관리인증기준" in blob_c and ("팀장" in blob_c or "정기교육" in blob_c or "교육훈련" in blob_c) and precheck_kind == "NEEDS_REVIEW"
+    )
 
     for tk in TIER_KEYS_ORDER:
         rk = rank_by_key[tk]
@@ -13950,9 +14288,12 @@ def _build_ai_tier_recommendations_for_law_item(
         rec_status = "NOT_APPLICABLE"
         rec_reason = ""
 
-        if det_not_app:
-            rec_status = "NOT_APPLICABLE"
-            rec_reason = comp_note or temp_chk.get("applicability_reason") or "아산공장 생산 품목·해당 체계 직접 개정 대상 아님"
+        if precheck_kind == "ALREADY_APPLIED":
+            rec_status = "ALREADY_APPLIED"
+            rec_reason = precheck_reason
+        elif precheck_kind == "NON_PRODUCED_SUBTYPE":
+            rec_status = "NON_PRODUCED_SUBTYPE"
+            rec_reason = precheck_reason
         elif is_2026_60_edu:
             if tk == "haccp":
                 rec_status = "REVISION_NEEDED"
@@ -13963,33 +14304,37 @@ def _build_ai_tier_recommendations_for_law_item(
                         rec_doc_ids.append(dc["doc_id"])
             elif tk == "prp":
                 rec_status = "NOT_APPLICABLE"
-                rec_reason = "선행요건 관리기준서 내 HACCP 팀장 신규교육 갈음 상충 조항 없음 (품목별 HACCP 기준서에서 직접 관리)"
+                rec_reason = "선행요건 관리기준서 내 HACCP 팀장 신규교육 갈음 상충 조항 없음 (개정 불필요 권장)"
             else:
-                rec_status = "NOT_APPLICABLE"
-                rec_reason = "YS-지원-P-200 교육훈련 규정 p.4 5.4항은 관련 법령 기준 포괄 위임 조항으로 현행 유지 가능 (선택 보완 가능)"
+                rec_status = "ALREADY_APPLIED"
+                rec_reason = "YS-지원-P-200 교육훈련 규정 p.4 5.4항은 관련 법령 기준 포괄 위임 조항으로 현행 유지 가능 (개정 불필요 권장)"
         else:
             ex_st = str(ex_t.get("status_code") or "").upper()
-            if ex_st == "ACTION_NEEDED":
-                rec_status = "DEFERRED_EFFECTIVE" if is_future_eff else "REVISION_NEEDED"
-                rec_reason = str(ex_t.get("reason") or comp_note or "사내 기준서 관련 조항 개정 검토 권장")
-            elif ex_st in ("NOT_APPLICABLE", "ALREADY_APPLIED", "OPTIONAL_SUPPLEMENT"):
+            ex_rsn = str(ex_t.get("reason") or "")
+            if _MEMO_ALREADY_APPLIED_RE.search(ex_rsn) or ex_st == "ALREADY_APPLIED":
+                rec_status = "ALREADY_APPLIED"
+                rec_reason = ex_rsn or comp_note or "현행 기준서에서 이미 충족하고 있어 추가 개정이 불필요한 것으로 추정됩니다."
+            elif _MEMO_NOT_APPLICABLE_RE.search(ex_rsn) or ex_st in ("NOT_APPLICABLE", "OPTIONAL_SUPPLEMENT"):
                 rec_status = "NOT_APPLICABLE"
-                rec_reason = str(ex_t.get("reason") or comp_note or "현행 기준 충족 또는 해당 조항 없음")
+                rec_reason = ex_rsn or comp_note or "해당 문서 체계 내 직접 개정 대상 조항 없음 (개정 불필요 권장)"
+            elif ex_st == "ACTION_NEEDED":
+                rec_status = "DEFERRED_EFFECTIVE" if is_future_eff else "REVISION_NEEDED"
+                rec_reason = ex_rsn or comp_note or "사내 기준서 관련 조항 개정 검토 권장"
             else:
-                # 휴리스틱 + 본문 매칭 기반 추천
-                has_haccp_kw = any(k in blob_c for k in ("안전관리인증기준", "haccp", "중요관리점", "한계기준", "유가공", "우유", "두유", "발효유", "영양조제", "환자용", "소비기한", "자가품질"))
-                has_prp_kw = any(k in blob_c for k in ("선행요건", "영업자위생", "위생관리", "용수", "수질", "저수조", "회수", "알레르기", "알러겐", "이물", "검교정", "보관온도"))
-                has_fssc_kw = any(k in blob_c for k in ("fssc", "iso22000", "식품방어", "식품보안", "식품사기", "경영검토", "내부심사", "협력업체"))
+                has_haccp_kw = any(k in blob_c for k in ("안전관리인증기준", "haccp", "중요관리점", "한계기준", "살균", "멸균", "유가공", "원유", "집유", "우유", "두유", "원액두유", "발효유", "과채", "혼합음료", "유산균음료", "액상차", "커피", "영양조제", "환자용", "특수의료용도", "소비기한설정", "자가품질", "세균수", "대장균", "식중독균"))
+                has_prp_kw = any(k in blob_c for k in ("선행요건", "영업자위생", "위생관리", "개인위생", "용수", "먹는물", "수질", "지하수", "저수조", "노로바이러스", "회수", "추적성", "알레르기", "알러겐", "교차오염", "이물", "검교정", "보관온도", "냉장", "냉동", "방충", "방서", "세척", "소독"))
+                has_fssc_kw = any(k in blob_c for k in ("fssc", "iso22000", "식품방어", "식품보안", "식품사기", "취약성", "경영검토", "내부심사", "협력업체", "문서관리", "기록보존"))
                 tier_match_flag = (tk == "haccp" and has_haccp_kw) or (tk == "prp" and has_prp_kw) or (tk == "fssc" and has_fssc_kw)
-                if tier_match_flag and hit.get("file_id"):
+                if tier_match_flag and (hit.get("file_id") or pools_by_key[tk]):
                     rec_status = "DEFERRED_EFFECTIVE" if is_future_eff else "REVISION_NEEDED"
-                    rec_reason = comp_note or f"관련 본문 조항 검출 ({hit.get('file_name')} p.{hit.get('page')}) — 개정 반영 또는 시행일 확인 권장"
+                    loc_s = f" ({hit.get('file_name')} p.{hit.get('page')})" if hit.get("file_id") else ""
+                    rec_reason = comp_note or f"아산공장 {TIER_DISPLAY_NAMES.get(tk, tk)} 연관 조항 검출{loc_s} — 개정 여부 확정 필요"
                 else:
                     rec_status = "NOT_APPLICABLE"
-                    rec_reason = comp_note or (f"참고 연관문서: {hit.get('file_name')} (p.{hit.get('page')}) — 직접 개정 불필요 추정" if hit.get("file_id") else "해당 문서 체계 내 직접 상충·개정 대상 조항 미검출")
+                    rec_reason = f"{TIER_DISPLAY_NAMES.get(tk, tk)} 직접 상충 조항 미검출 (확인 후 개정 불필요 권장)"
 
-        if not rec_doc_ids and hit.get("file_id") and rec_status == "REVISION_NEEDED":
-            rec_doc_ids = [str(hit["file_id"])]
+        if not rec_doc_ids and rec_status in ("REVISION_NEEDED", "DEFERRED_EFFECTIVE"):
+            rec_doc_ids = _infer_smart_multi_target_doc_ids(tk, blob_c, hit, tier_catalog)
 
         recs[tk] = {
             "ai_rec_status": rec_status,
@@ -14001,7 +14346,7 @@ def _build_ai_tier_recommendations_for_law_item(
             "matched_page": int(hit.get("page") or 0) if hit.get("file_id") else 0,
             "matched_quote": str(hit.get("highlight_quote") or ""),
         }
-    return recs
+    return (precheck_kind, recs)
 
 
 def _make_default_tier_decision(rec_info: Dict[str, Any], eff_iso: str, doc_map_by_id: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
@@ -14019,7 +14364,7 @@ def _make_default_tier_decision(rec_info: Dict[str, Any], eff_iso: str, doc_map_
             })
     rem_iso = _calc_default_remind_date(eff_iso, 30) if eff_iso else ""
     return {
-        "status": "UNREVIEWED",  # 규칙 2: 초기 상태는 반드시 '미검토' 강제!
+        "status": "UNREVIEWED",
         "ai_rec_status": rec_info.get("ai_rec_status", "NOT_APPLICABLE"),
         "ai_rec_reason": rec_info.get("ai_rec_reason", ""),
         "ai_rec_doc_ids": rec_info.get("ai_rec_doc_ids") or [],
@@ -14039,10 +14384,137 @@ def _make_default_tier_decision(rec_info: Dict[str, Any], eff_iso: str, doc_map_
     }
 
 
+def _auto_mark_monthly_workflow_docs_on_apply(
+    applied_results: List[Dict[str, Any]],
+    linked_origin: Optional[Dict[str, Any]],
+    approver_nm: str,
+    approved_hm: str,
+) -> Dict[str, Any]:
+    """
+    [STEP 5 최종 반영 ➔ 월간 법규 점검표 자동 완료 브릿지]:
+    3-Pass 개정 워크스페이스(STEP 5)에서 기준서 개정이 최종 드라이브에 등록되면:
+    1) 연동된 월간 법규 항목(linked_origin: ym, item_id)의 해당 문서 체계 상태를 'REVISION_NEEDED'로 확정하고,
+       개정 반영된 문서들을 target_docs 에 자동 등록·매칭하여 `done=True` ('문서 본문 개정 및 개정이력 반영 완료')로 즉시 체크합니다!
+    2) 별도 단독 실행한 경우에도 열려 있는 월간 법규 항목 중 동일 원본 문서(orig_file_id)가 지정된 건을 찾아 자동으로 완료 체크합니다.
+    """
+    if not applied_results:
+        return {"checked_count": 0, "linked_ym": "", "monthly_workflow": None}
+
+    wf_saved = _get_sys_state_value(MONTHLY_WORKFLOW_STATE_KEY)
+    if not wf_saved:
+        try:
+            sync_and_load_monthly_reg_workflow(force_sheet_sync=False)
+            wf_saved = _get_sys_state_value(MONTHLY_WORKFLOW_STATE_KEY)
+        except Exception:
+            wf_saved = None
+    if not wf_saved or not isinstance(wf_saved.get("months"), dict):
+        return {"checked_count": 0, "linked_ym": "", "monthly_workflow": None}
+
+    def _tier_for_folder(fp_s: str, fallback_tk: str = "haccp") -> str:
+        if str(fp_s).startswith("선행요건"):
+            return "prp"
+        if str(fp_s).startswith("FSSC22000"):
+            return "fssc"
+        if str(fp_s).startswith("기준서"):
+            return "haccp"
+        return fallback_tk if fallback_tk in TIER_KEYS_ORDER else "haccp"
+
+    applied_by_orig: Dict[str, Dict[str, Any]] = {}
+    for ar in applied_results:
+        oid = str(ar.get("orig_file_id") or "").strip()
+        if oid:
+            applied_by_orig[oid] = ar
+
+    checked_cnt = 0
+    linked_ym = str((linked_origin or {}).get("ym") or "").strip()
+    linked_item_id = str((linked_origin or {}).get("item_id") or (linked_origin or {}).get("itemId") or "").strip()
+    linked_tk = str((linked_origin or {}).get("tier_key") or (linked_origin or {}).get("tierKey") or "haccp").strip()
+
+    months_map = wf_saved.get("months") or {}
+
+    # 1) 명시적으로 연결된 월간 법규 항목 우선 자동 반영 체크
+    if linked_ym and linked_item_id and linked_ym in months_map:
+        m_obj = months_map[linked_ym]
+        it = next((x for x in (m_obj.get("items") or []) if x.get("item_id") == linked_item_id), None)
+        if it and not it.get("excluded_by_user"):
+            for ar in applied_results:
+                tk_use = _tier_for_folder(str(ar.get("folder_path") or ""), linked_tk)
+                t_obj = it.setdefault("tiers", {}).setdefault(tk_use, {})
+                if str(t_obj.get("status") or "UNREVIEWED").upper() in ("UNREVIEWED", "REVISION_NEEDED"):
+                    t_obj["status"] = "REVISION_NEEDED"
+                tdocs: List[Dict[str, Any]] = t_obj.setdefault("target_docs", [])
+                oid = str(ar.get("orig_file_id") or "").strip()
+                nfid = str(ar.get("file_id") or "").strip()
+                nfname = str(ar.get("file_name") or "").strip()
+                hit_d = next((d for d in tdocs if d.get("doc_id") in (oid, nfid) and (oid or nfid)), None)
+                if hit_d is not None:
+                    hit_d["done"] = True
+                    hit_d["done_at"] = approved_hm
+                    hit_d["done_by"] = approver_nm
+                    if nfname:
+                        hit_d["doc_name"] = nfname
+                    checked_cnt += 1
+                else:
+                    tdocs.append({
+                        "doc_id": oid or nfid,
+                        "doc_name": nfname or str(ar.get("orig_file_name") or "개정기준서.pdf"),
+                        "folder_path": str(ar.get("folder_path") or ""),
+                        "done": True,
+                        "done_at": approved_hm,
+                        "done_by": approver_nm,
+                    })
+                    checked_cnt += 1
+                t_obj["updated_at"] = approved_hm
+                t_obj["updated_by"] = approver_nm
+
+    # 2) 다른 미마감 월간 항목 중 동일 orig_file_id 가 개정 대상으로 등록되어 있던 건도 자동 완료 동기화
+    if applied_by_orig:
+        for ym_k, m_obj in months_map.items():
+            if str(m_obj.get("status") or "").upper() == "CLOSED":
+                continue
+            for it in (m_obj.get("items") or []):
+                if it.get("excluded_by_user"):
+                    continue
+                for tk in TIER_KEYS_ORDER:
+                    t_obj = (it.get("tiers") or {}).get(tk) or {}
+                    if str(t_obj.get("status") or "").upper() != "REVISION_NEEDED":
+                        continue
+                    for d in (t_obj.get("target_docs") or []):
+                        did = str(d.get("doc_id") or "")
+                        if did in applied_by_orig and not d.get("done"):
+                            ar_hit = applied_by_orig[did]
+                            d["done"] = True
+                            d["done_at"] = approved_hm
+                            d["done_by"] = approver_nm
+                            if ar_hit.get("file_name"):
+                                d["doc_name"] = ar_hit["file_name"]
+                            t_obj["updated_at"] = approved_hm
+                            t_obj["updated_by"] = approver_nm
+                            checked_cnt += 1
+
+    if checked_cnt > 0:
+        wf_saved["updated_at"] = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            _upsert_sys_state_value(MONTHLY_WORKFLOW_STATE_KEY, wf_saved)
+        except Exception:
+            pass
+
+    try:
+        wf_fresh = sync_and_load_monthly_reg_workflow(force_sheet_sync=False)
+    except Exception:
+        wf_fresh = None
+
+    return {
+        "checked_count": checked_cnt,
+        "linked_ym": linked_ym,
+        "monthly_workflow": wf_fresh,
+    }
+
+
 def evaluate_single_tier_completion(tier_obj: Dict[str, Any]) -> Tuple[bool, str]:
     st = str((tier_obj or {}).get("status") or "UNREVIEWED").upper()
     if st == "UNREVIEWED":
-        return (False, "미검토")
+        return (False, "확인 대기")
     if st == "REVISION_NEEDED":
         tdocs = [d for d in (tier_obj.get("target_docs") or []) if isinstance(d, dict) and d.get("doc_id")]
         if not tdocs:
@@ -14058,23 +14530,29 @@ def evaluate_single_tier_completion(tier_obj: Dict[str, Any]) -> Tuple[bool, str
             return (False, "시행일·재알림 기준일 미입력")
         return (True, f"시행일 예약 ({eff_d} / 재알림 {rem_d})")
     if st == "NOT_APPLICABLE":
-        return (True, "해당 없음")
-    return (False, "미검토")
+        return (True, "개정 불필요")
+    return (False, "확인 대기")
 
 
 def evaluate_month_close_eligibility(month_data: Dict[str, Any]) -> Dict[str, Any]:
     items = month_data.get("items") or []
     is_closed = (str(month_data.get("status") or "OPEN").upper() == "CLOSED")
+    active_items = [it for it in items if not bool(it.get("excluded_by_user"))]
+    excluded_items = [it for it in items if bool(it.get("excluded_by_user"))]
+
     unreviewed_cnt = 0
     incomplete_rev_cnt = 0
     incomplete_def_cnt = 0
+    pending_item_cnt = 0
 
-    for it in items:
+    for it in active_items:
         tiers = it.get("tiers") or {}
+        this_item_pending = False
         for tk in TIER_KEYS_ORDER:
             t_obj = tiers.get(tk) or {"status": "UNREVIEWED"}
             ok_t, _ = evaluate_single_tier_completion(t_obj)
             if not ok_t:
+                this_item_pending = True
                 st_u = str(t_obj.get("status") or "UNREVIEWED").upper()
                 if st_u == "REVISION_NEEDED":
                     incomplete_rev_cnt += 1
@@ -14082,18 +14560,23 @@ def evaluate_month_close_eligibility(month_data: Dict[str, Any]) -> Dict[str, An
                     incomplete_def_cnt += 1
                 else:
                     unreviewed_cnt += 1
+        if this_item_pending:
+            pending_item_cnt += 1
 
     rem_total = unreviewed_cnt + incomplete_rev_cnt + incomplete_def_cnt
     zero_items = (len(items) == 0)
     return {
         "item_count": len(items),
+        "active_item_count": len(active_items),
+        "excluded_item_count": len(excluded_items),
+        "pending_item_count": pending_item_cnt,
         "zero_items": zero_items,
         "is_closed": is_closed,
         "unreviewed_tier_count": unreviewed_cnt,
         "incomplete_revision_tier_count": incomplete_rev_cnt,
         "incomplete_deferred_tier_count": incomplete_def_cnt,
         "remaining_action_count": rem_total,
-        "pending_banner_units": 0 if is_closed else (1 if zero_items else max(1, rem_total)),
+        "pending_banner_units": 0 if is_closed else (1 if zero_items else max(1, pending_item_cnt)),
         "can_close": (rem_total == 0),
     }
 
@@ -14108,17 +14591,22 @@ def _compute_banner_from_workflow_state(wf_state: Dict[str, Any]) -> Dict[str, A
     unclosed_months: List[Dict[str, Any]] = []
     prev_unclosed_units = 0
     curr_unclosed_units = 0
+    pending_items_total = 0
     due_reminders: List[Dict[str, Any]] = []
 
-    for ym in sorted(set(tracked_yms) | set(months_map.keys())):
+    for ym in tracked_yms:
         m_obj = months_map.get(ym) or {"ym": ym, "status": "OPEN", "items": []}
         elig = evaluate_month_close_eligibility(m_obj)
-        if ym >= start_ym and not elig["is_closed"]:
+        if not elig["is_closed"]:
+            pending_items_total += elig["pending_item_count"]
             u_info = {
                 "ym": ym,
                 "is_current_month": (ym == current_ym),
                 "status": m_obj.get("status", "OPEN"),
                 "item_count": elig["item_count"],
+                "active_item_count": elig["active_item_count"],
+                "excluded_item_count": elig["excluded_item_count"],
+                "pending_item_count": elig["pending_item_count"],
                 "zero_items": elig["zero_items"],
                 "remaining_action_count": elig["remaining_action_count"],
                 "pending_banner_units": elig["pending_banner_units"],
@@ -14131,8 +14619,9 @@ def _compute_banner_from_workflow_state(wf_state: Dict[str, Any]) -> Dict[str, A
             elif ym == current_ym:
                 curr_unclosed_units += elig["pending_banner_units"]
 
-        # 규칙 2: 시행일 대기(예약) 건 중 재알림 기준일(remind_date)이 도래한 미해소 건 추출
         for it in (m_obj.get("items") or []):
+            if bool(it.get("excluded_by_user")):
+                continue
             tiers = it.get("tiers") or {}
             for tk in TIER_KEYS_ORDER:
                 t_obj = tiers.get(tk) or {}
@@ -14153,7 +14642,8 @@ def _compute_banner_from_workflow_state(wf_state: Dict[str, Any]) -> Dict[str, A
 
     total_attention = prev_unclosed_units + curr_unclosed_units + len(due_reminders)
     return {
-        "show_banner": bool(len(unclosed_months) > 0 or len(due_reminders) > 0),
+        "show_banner": False,  # 최상단 전 탭 고정 배너 비활성화
+        "has_unclosed_or_reminders": bool(len(unclosed_months) > 0 or len(due_reminders) > 0),
         "today_iso": today_iso,
         "current_ym": current_ym,
         "tracking_start_ym": start_ym,
@@ -14163,6 +14653,7 @@ def _compute_banner_from_workflow_state(wf_state: Dict[str, Any]) -> Dict[str, A
         "prev_unclosed_units": prev_unclosed_units,
         "current_month_unclosed": any(x["is_current_month"] for x in unclosed_months),
         "current_unclosed_units": curr_unclosed_units,
+        "pending_item_total": pending_items_total,
         "due_reminders_count": len(due_reminders),
         "due_reminders": due_reminders,
         "total_attention_count": total_attention,
@@ -14189,14 +14680,6 @@ def sync_and_load_monthly_reg_workflow(
     idx_store: Optional[Dict[str, Any]] = None,
     reg_state_override: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """
-    [하이브리드 교차 병합 월간 워크플로우 동기화기]:
-    1) '법규정보' 구글 시트(2026 / 2026 예고 / 공문·지침 등) 법규 목록
-    2) 기존 시스템의 식약처 AI 고시 스캔(REGULATORY_MONITOR_STATE) 목록
-    3) 2026-08 식약처 고시 제2026-60호(HACCP 교육훈련 개정, 아직 미반영 시) 안전망 시드
-    세 경로를 합집합(Union)으로 병합하고 기존 사용자 판정·체크박스·마감 상태를 보존합니다.
-    이미 마감(CLOSED)한 달이라도 시트나 스캔에서 신규 법규 행이 새로 발견되면 자동으로 미마감(REOPENED_NEW_ITEM)으로 재오픈합니다!
-    """
     if all_files is None:
         all_files, _, _ = load_entire_drive_workspace(force=False)
     if idx_store is None:
@@ -14218,27 +14701,54 @@ def sync_and_load_monthly_reg_workflow(
         for d in (tier_catalog.get(tk) or [])
     }
 
-    saved_wf = _get_sys_state_value(MONTHLY_WORKFLOW_STATE_KEY) or {}
-    start_ym = str(saved_wf.get("tracking_start_ym") or MONTHLY_REG_START_YM_DEFAULT).strip()
-    if not re.match(r"^\d{4}-\d{2}$", start_ym):
-        start_ym = MONTHLY_REG_START_YM_DEFAULT
+    saved_wf = _get_sys_state_value(MONTHLY_WORKFLOW_STATE_KEY)
+    state_mutated = False
+    if not saved_wf:
+        saved_wf = {"tracking_start_ym": MONTHLY_REG_START_YM_DEFAULT, "months": {}}
+        today_ym_tmp = now_kst().strftime("%Y-%m")
+        for leg_key in LEGACY_WORKFLOW_KEYS:
+            legacy_obj = _get_sys_state_value(leg_key)
+            if legacy_obj and isinstance(legacy_obj.get("months"), dict):
+                for l_ym, l_mobj in (legacy_obj.get("months") or {}).items():
+                    if re.match(r"^\d{4}-\d{2}$", str(l_ym)) and MONTHLY_REG_START_YM_DEFAULT <= l_ym <= today_ym_tmp:
+                        kept_l_items = []
+                        for lit in (l_mobj.get("items") or []):
+                            ok_3s, _ = is_law_relevant_to_3_doc_systems(
+                                lit.get("law_name", ""),
+                                f"{lit.get('summary', '')} {lit.get('full_content', '')}",
+                                lit.get("company_note", ""),
+                            )
+                            if ok_3s:
+                                kept_l_items.append(lit)
+                        cp_m = dict(l_mobj)
+                        cp_m["items"] = kept_l_items
+                        saved_wf["months"][l_ym] = cp_m
+                break
+        state_mutated = True
+
+    start_ym = MONTHLY_REG_START_YM_DEFAULT
     today_iso = now_kst().strftime("%Y-%m-%d")
     current_ym = today_iso[:7]
+    valid_ym_set = set(_iter_ym_range(start_ym, current_ym))
 
-    months_state: Dict[str, Any] = json.loads(json.dumps(saved_wf.get("months") or {}))
+    raw_months_state: Dict[str, Any] = json.loads(json.dumps(saved_wf.get("months") or {}))
+    months_state: Dict[str, Any] = {}
+    for k_ym, v_mobj in raw_months_state.items():
+        if k_ym in valid_ym_set:
+            months_state[k_ym] = v_mobj
+        else:
+            state_mutated = True
 
-    # Source 1: '법규정보' 구글 시트 수집
-    ext_pack = fetch_external_law_info_items(force=force_sheet_sync)
+    ext_pack = fetch_external_law_info_items(force=force_sheet_sync, start_ym=start_ym)
     incoming_by_ym_sig: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
     for ext_it in (ext_pack.get("items") or []):
         ym = str(ext_it.get("ym") or "").strip()
-        if not re.match(r"^\d{4}-\d{2}$", ym) or ym < "2026-01":
+        if ym not in valid_ym_set:
             continue
         sig = str(ext_it.get("sig_key") or "").strip()
         incoming_by_ym_sig[(ym, sig)] = dict(ext_it)
 
-    # Source 2: 기존 REGULATORY_MONITOR_STATE (AI 식약처 스캔 / 직접 붙여넣기 대조 결과) 합집합 병합
     reg_st = reg_state_override if isinstance(reg_state_override, dict) else (_get_sys_state_value("REGULATORY_MONITOR_STATE") or {})
     for al in (reg_st.get("alerts") or []):
         if not isinstance(al, dict) or not str(al.get("law_name") or "").strip():
@@ -14246,28 +14756,38 @@ def sync_and_load_monthly_reg_workflow(
         law_nm = str(al.get("law_name") or "").strip()
         eff_raw = str(al.get("effective_date") or "").strip()
         eff_iso, eff_ym = _parse_flex_kor_date_and_ym(eff_raw, default_year=now_kst().year)
-        # 제2026-60호는 2026-08 고시·시행
+
         if "2026-60" in _norm_hyphens(law_nm):
             al_ym = "2026-08"
             eff_iso = eff_iso or "2026-08-11"
+        elif eff_ym:
+            if eff_ym < start_ym:
+                continue
+            al_ym = eff_ym if eff_ym <= current_ym else str(reg_st.get("last_checked_at") or today_iso)[:7]
         else:
-            al_ym = eff_ym or str(reg_st.get("last_checked_at") or today_iso)[:7]
-            if al_ym > current_ym:
-                al_ym = str(reg_st.get("last_checked_at") or today_iso)[:7]
-        if not re.match(r"^\d{4}-\d{2}$", al_ym):
-            al_ym = current_ym
+            al_ym = str(reg_st.get("last_checked_at") or today_iso)[:7]
 
-        sig = _extract_notice_canonical_sig(law_nm, str(al.get("summary") or ""), eff_iso or al_ym)
-        # 만약 다른 연월에 동일 sig가 이미 시트에서 들어왔다면 시트의 실제 고시월을 우선 존중하여 거기에 AI 분석을 결합!
+        if al_ym not in valid_ym_set:
+            continue
+
+        sum_s = str(al.get("summary") or "")
+        full_s = str(al.get("law_change_detail") or sum_s)
+        note_s = str(al.get("applicability_reason") or "")
+        ok_3sys, _ = is_law_relevant_to_3_doc_systems(law_nm, f"{sum_s} {full_s}", note_s)
+        if not ok_3sys:
+            continue
+
+        sig = _extract_notice_canonical_sig(law_nm, sum_s, eff_iso or al_ym)
         existing_key = next(((k_ym, k_sig) for (k_ym, k_sig) in incoming_by_ym_sig.keys() if k_sig == sig), None)
         target_key = existing_key or (al_ym, sig)
         if target_key in incoming_by_ym_sig:
             cur_m = incoming_by_ym_sig[target_key]
             cur_m["source_tag"] = f"{cur_m.get('source_tag', '법규정보 시트')} + AI 본문대조"
+            cur_m["applicability_code"] = str(al.get("applicability_code") or cur_m.get("applicability_code") or "")
             cur_m["tier_assessments"] = al.get("tier_assessments") or []
             cur_m["law_5_factors"] = al.get("law_5_factors") or {}
-            if al.get("law_change_detail") and not cur_m.get("law_change_detail"):
-                cur_m["law_change_detail"] = al["law_change_detail"]
+            if note_s and not cur_m.get("company_note"):
+                cur_m["company_note"] = note_s
         else:
             incoming_by_ym_sig[target_key] = {
                 "sig_key": sig,
@@ -14280,22 +14800,22 @@ def sync_and_load_monthly_reg_workflow(
                 "pub_date_iso": eff_iso,
                 "effective_date_raw": eff_raw,
                 "effective_date_iso": eff_iso,
-                "summary": str(al.get("summary") or ""),
-                "full_content": str(al.get("law_change_detail") or al.get("summary") or ""),
-                "company_note": str(al.get("applicability_reason") or ""),
+                "summary": sum_s,
+                "full_content": full_s,
+                "company_note": note_s,
+                "applicability_code": str(al.get("applicability_code") or ""),
                 "tier_assessments": al.get("tier_assessments") or [],
                 "law_5_factors": al.get("law_5_factors") or {},
             }
 
-    # Source 3: 2026-08 식약처 고시 제2026-60호(HACCP 교육훈련) 미반영 안전망 시드 보장
     has_2026_60_anywhere = any("2026_60" in k_sig or "2026-60" in _norm_hyphens(v.get("law_name", "")) for (_, k_sig), v in incoming_by_ym_sig.items())
-    if not has_2026_60_anywhere:
+    if not has_2026_60_anywhere and "2026-08" in valid_ym_set:
         sig_60 = _extract_notice_canonical_sig("식품 및 축산물 안전관리인증기준 일부개정고시 (식약처 고시 제2026-60호)", "", "2026-08-11")
         incoming_by_ym_sig[("2026-08", sig_60)] = {
             "sig_key": sig_60,
             "ym": "2026-08",
             "category": "개정고시",
-            "source_tag": "미반영 필수고시 안전망",
+            "source_tag": "식약처 필수고시 안전망",
             "ministry": "식약처",
             "law_name": "식품 및 축산물 안전관리인증기준 일부개정고시 (식약처 고시 제2026-60호)",
             "pub_date_raw": "2026-08-11",
@@ -14307,11 +14827,7 @@ def sync_and_load_monthly_reg_workflow(
             "company_note": "전 품목 HACCP 관리기준서(1. 팀의 구성 및 6. HACCP PLAN 교육훈련) 미반영 여부 필수 점검 대상",
         }
 
-    # 추적 범위(start_ym ~ current_ym) 모든 연월 슬롯 초기화 보장 (법규 0건인 달도 자동 마감 금지!)
-    all_relevant_yms = sorted(set(_iter_ym_range(start_ym, current_ym)) | {ym for (ym, _) in incoming_by_ym_sig.keys() if ym >= start_ym})
-    state_mutated = False
-
-    for ym in all_relevant_yms:
+    for ym in sorted(valid_ym_set):
         if ym not in months_state:
             months_state[ym] = {
                 "ym": ym,
@@ -14325,40 +14841,66 @@ def sync_and_load_monthly_reg_workflow(
                 "items": [],
             }
             state_mutated = True
+        else:
+            old_items = months_state[ym].get("items") or []
+            cleaned_existing = []
+            for oit in old_items:
+                if "담당자 직접등록" in str(oit.get("source_tag") or ""):
+                    cleaned_existing.append(oit)
+                    continue
+                ok_3s, _ = is_law_relevant_to_3_doc_systems(
+                    oit.get("law_name", ""),
+                    f"{oit.get('summary', '')} {oit.get('full_content', '')}",
+                    oit.get("company_note", ""),
+                )
+                if ok_3s:
+                    cleaned_existing.append(oit)
+                else:
+                    state_mutated = True
+            months_state[ym]["items"] = cleaned_existing
 
-    # 수집된 항목들을 월별 state 에 병합 (기존 사용자 판정 보존 + 마감된 달에 신규 법규 추가 시 자동 재오픈!)
     for (ym, sig), raw_it in sorted(incoming_by_ym_sig.items(), key=lambda x: (x[0][0], x[1].get("pub_date_iso") or "", x[0][1])):
-        if ym not in months_state:
-            months_state[ym] = {
-                "ym": ym,
-                "status": "OPEN",
-                "closed_at": "",
-                "closed_by": "",
-                "closed_emp_id": "",
-                "closed_zero_confirmed": False,
-                "closed_item_ids": [],
-                "reopen_reason": "",
-                "items": [],
-            }
-            state_mutated = True
-
         m_obj = months_state[ym]
         existing_items: List[Dict[str, Any]] = m_obj.setdefault("items", [])
         hit_existing = next((x for x in existing_items if x.get("item_id") == sig or x.get("sig_key") == sig), None)
 
         if hit_existing is not None:
-            # 메타데이터 보강 (사용자 tiers 판정은 절대 덮어쓰지 않음!)
             if raw_it.get("company_note") and not hit_existing.get("company_note"):
                 hit_existing["company_note"] = raw_it["company_note"]
                 state_mutated = True
-            if raw_it.get("full_content") and len(str(raw_it["full_content"])) > len(str(hit_existing.get("full_content") or "")):
-                hit_existing["full_content"] = raw_it["full_content"]
-                state_mutated = True
-            if "AI 본문대조" in str(raw_it.get("source_tag") or "") and "AI 본문대조" not in str(hit_existing.get("source_tag") or ""):
-                hit_existing["source_tag"] = raw_it["source_tag"]
-                state_mutated = True
+            if raw_it.get("applicability_code") and not hit_existing.get("applicability_code"):
+                hit_existing["applicability_code"] = raw_it["applicability_code"]
+
+            pre_k, fresh_recs = _build_ai_tier_recommendations_for_law_item(
+                {**hit_existing, **raw_it, "company_note": hit_existing.get("company_note") or raw_it.get("company_note", "")},
+                latest_stds, idx_store, scope_lexicon, tier_catalog,
+            )
+            hit_existing["plant_relevance_code"] = pre_k
+            for tk in TIER_KEYS_ORDER:
+                cur_t = hit_existing.setdefault("tiers", {}).setdefault(tk, {})
+                cur_t["ai_rec_status"] = fresh_recs[tk]["ai_rec_status"]
+                cur_t["ai_rec_reason"] = fresh_recs[tk]["ai_rec_reason"]
+                cur_t["ai_rec_doc_ids"] = fresh_recs[tk]["ai_rec_doc_ids"]
+                if not cur_t.get("target_docs") and fresh_recs[tk]["ai_rec_doc_ids"]:
+                    cur_t["target_docs"] = [
+                        {
+                            "doc_id": did,
+                            "doc_name": doc_map_by_id[did]["doc_name"],
+                            "folder_path": doc_map_by_id[did].get("folder_path", ""),
+                            "done": False,
+                            "done_at": "",
+                            "done_by": "",
+                        }
+                        for did in fresh_recs[tk]["ai_rec_doc_ids"]
+                        if did in doc_map_by_id
+                    ]
+                if cur_t.get("updated_by") == "자동사전대조":
+                    cur_t["status"] = "UNREVIEWED"
+                    cur_t["updated_by"] = ""
+                    cur_t["updated_at"] = ""
+                    state_mutated = True
         else:
-            recs = _build_ai_tier_recommendations_for_law_item(raw_it, latest_stds, idx_store, scope_lexicon, tier_catalog)
+            pre_k, recs = _build_ai_tier_recommendations_for_law_item(raw_it, latest_stds, idx_store, scope_lexicon, tier_catalog)
             eff_iso = str(raw_it.get("effective_date_iso") or "")
             new_entry = {
                 "item_id": sig,
@@ -14375,6 +14917,11 @@ def sync_and_load_monthly_reg_workflow(
                 "summary": raw_it.get("summary", ""),
                 "full_content": raw_it.get("full_content", ""),
                 "company_note": raw_it.get("company_note", ""),
+                "plant_relevance_code": pre_k,
+                "excluded_by_user": False,
+                "excluded_reason": "",
+                "excluded_at": "",
+                "excluded_by": "",
                 "law_5_factors": raw_it.get("law_5_factors") or {},
                 "tiers": {
                     tk: _make_default_tier_decision(recs[tk], eff_iso, doc_map_by_id)
@@ -14384,10 +14931,9 @@ def sync_and_load_monthly_reg_workflow(
             existing_items.append(new_entry)
             state_mutated = True
 
-            # 이미 마감된 월에 사후 신규 법규가 추가된 경우 누락 방지를 위해 자동 재오픈!
             if str(m_obj.get("status") or "").upper() == "CLOSED" and sig not in (m_obj.get("closed_item_ids") or []):
                 m_obj["status"] = "REOPENED_NEW_ITEM"
-                m_obj["reopen_reason"] = f"마감 이후 신규 법규('{new_entry['law_name'][:28]}')가 추가 수집되어 미검토 상태로 재오픈됨"
+                m_obj["reopen_reason"] = f"마감 이후 신규 법규('{new_entry['law_name'][:28]}')가 추가 수집되어 확인을 위해 재오픈됨"
 
     wf_out = {
         "tracking_start_ym": start_ym,
@@ -14400,13 +14946,21 @@ def sync_and_load_monthly_reg_workflow(
         except Exception:
             pass
 
-    # 프론트엔드 전달용 월별 요약 + 증적 대장 결합
     months_view: Dict[str, Any] = {}
-    for ym, m_obj in sorted(months_state.items()):
-        if ym < start_ym and not (m_obj.get("items") or []):
-            continue
-        elig = evaluate_month_close_eligibility(m_obj)
-        months_view[ym] = {**m_obj, "eligibility": elig}
+    rank_rel = {"NEEDS_REVIEW": 0, "ALREADY_APPLIED": 1, "NON_PRODUCED_SUBTYPE": 2}
+    for ym in sorted(valid_ym_set):
+        m_obj = months_state.get(ym) or {"ym": ym, "status": "OPEN", "items": []}
+        sorted_items = sorted(
+            m_obj.get("items") or [],
+            key=lambda it: (
+                1 if bool(it.get("excluded_by_user")) else 0,
+                rank_rel.get(str(it.get("plant_relevance_code") or "NEEDS_REVIEW"), 0),
+                str(it.get("pub_date_iso") or ""),
+            ),
+        )
+        m_copy = {**m_obj, "items": sorted_items}
+        elig = evaluate_month_close_eligibility(m_copy)
+        months_view[ym] = {**m_copy, "eligibility": elig}
 
     banner = _compute_banner_from_workflow_state(wf_out)
 
@@ -14427,6 +14981,10 @@ def sync_and_load_monthly_reg_workflow(
             "sheet_title": ext_pack.get("sheet_title", ""),
             "tab_names": ext_pack.get("tab_names", []),
             "fetched_count": len(ext_pack.get("items") or []),
+            "raw_total_count": int(ext_pack.get("raw_total_count") or 0),
+            "filtered_out_other_biz_count": int(ext_pack.get("filtered_out_other_biz_count") or 0),
+            "filtered_out_non_3sys_count": int(ext_pack.get("filtered_out_non_3sys_count") or 0),
+            "filtered_out_date_count": int(ext_pack.get("filtered_out_date_count") or 0),
             "fetched_at": ext_pack.get("fetched_at", ""),
             "error": ext_pack.get("error", ""),
         },
@@ -14437,7 +14995,14 @@ def sync_and_load_monthly_reg_workflow(
     }
 
 
-def _format_tier_audit_cells(tier_obj: Dict[str, Any]) -> Tuple[str, str, str]:
+def _format_tier_audit_cells(tier_obj: Dict[str, Any], item_obj: Optional[Dict[str, Any]] = None) -> Tuple[str, str, str]:
+    if item_obj and bool(item_obj.get("excluded_by_user")):
+        ex_rsn = str(item_obj.get("excluded_reason") or "당사 미생산 품목 담당자 확인 제외").strip()
+        ex_by = str(item_obj.get("excluded_by") or "").strip()
+        ex_at = str(item_obj.get("excluded_at") or "").strip()
+        stamp = f" (확인제외: {ex_by} {ex_at})".strip() if (ex_by or ex_at) else ""
+        return ("미생산 확인 제외", "-", f"{ex_rsn}{stamp}")
+
     st = str((tier_obj or {}).get("status") or "UNREVIEWED").upper()
     st_kr = TIER_STATUS_LABELS_KR.get(st, st)
     memo = str(tier_obj.get("memo") or "").strip()
@@ -14452,17 +15017,12 @@ def _format_tier_audit_cells(tier_obj: Dict[str, Any]) -> Tuple[str, str, str]:
         sched = f"시행일:{eff_d} / 재알림일:{rem_d}{res_tag}"
         return (st_kr, "-", f"{sched}" + (f" ({memo})" if memo else ""))
     if st == "NOT_APPLICABLE":
-        reason_s = memo or str(tier_obj.get("ai_rec_reason") or "변경 반영 불필요")
-        return (st_kr, "-", reason_s)
+        reason_s = memo or str(tier_obj.get("ai_rec_reason") or "개정 불필요")
+        return ("개정 불필요", "-", reason_s)
     return (st_kr, "-", memo or "-")
 
 
 def _persist_closed_month_to_audit_sheet(month_obj: Dict[str, Any], closer_label: str, closed_at: str) -> int:
-    """
-    규칙 3: 최종 마감 시 마스터 구글 시트 [월간법규점검증적] 탭에 연월, 법규별 3대 문서 체계 판정 결과,
-    개정 대상 문서명 및 반영 완료 일시, 시행일 예약 내역, 마감자를 영구 기록합니다.
-    (동일 대상연월 재마감 시 기존 해당 연월 행을 최신 마감본으로 깔끔하게 갱신)
-    """
     ym = str(month_obj.get("ym") or "").strip()
     items = month_obj.get("items") or []
     audit_batch_id = f"MLAW-{ym.replace('-', '')}-{now_kst().strftime('%H%M%S')}"
@@ -14471,23 +15031,24 @@ def _persist_closed_month_to_audit_sheet(month_obj: Dict[str, Any], closer_label
     if not items:
         new_rows.append([
             audit_batch_id, ym, "0건 확인 마감", "ZERO-LAW", "대상없음", "-", "-", "-",
-            f"{ym} 수집·개정 대상 법규 없음 (0건 명시적 확인 마감)",
-            "해당 월 개정·적용 대상 법규 없음 확인 완료",
-            "해당 없음", "-", "당월 개정 법규 0건 확인",
-            "해당 없음", "-", "당월 개정 법규 0건 확인",
-            "해당 없음", "-", "당월 개정 법규 0건 확인",
+            f"{ym} 우리 업종 3대 문서 체계(HACCP·선행요건·FSSC) 연관 개정 법규 없음 (0건 확인 마감)",
+            "해당 월 당사 업종 3대 체계 개정·적용 대상 법규 없음 확인 완료",
+            "개정 불필요", "-", "당월 해당 법규 0건 확인",
+            "개정 불필요", "-", "당월 해당 법규 0건 확인",
+            "개정 불필요", "-", "당월 해당 법규 0건 확인",
             closer_label, closed_at,
         ])
     else:
         for it in items:
             tiers = it.get("tiers") or {}
-            h_st, h_docs, h_note = _format_tier_audit_cells(tiers.get("haccp") or {})
-            p_st, p_docs, p_note = _format_tier_audit_cells(tiers.get("prp") or {})
-            f_st, f_docs, f_note = _format_tier_audit_cells(tiers.get("fssc") or {})
+            row_status_lbl = "미생산확인제외(마감)" if bool(it.get("excluded_by_user")) else "최종마감완료"
+            h_st, h_docs, h_note = _format_tier_audit_cells(tiers.get("haccp") or {}, it)
+            p_st, p_docs, p_note = _format_tier_audit_cells(tiers.get("prp") or {}, it)
+            f_st, f_docs, f_note = _format_tier_audit_cells(tiers.get("fssc") or {}, it)
             new_rows.append([
                 audit_batch_id,
                 ym,
-                "최종마감완료",
+                row_status_lbl,
                 str(it.get("item_id") or ""),
                 str(it.get("category") or ""),
                 str(it.get("ministry") or ""),
@@ -14526,8 +15087,8 @@ def _persist_closed_month_to_audit_sheet(month_obj: Dict[str, Any], closer_label
 class MonthlyTierUpdatePayload(BaseModel):
     ym: str
     item_id: str
-    tier_key: str  # 'haccp' | 'prp' | 'fssc' | 'ALL_NA'
-    status: str  # 'UNREVIEWED' | 'REVISION_NEEDED' | 'DEFERRED_EFFECTIVE' | 'NOT_APPLICABLE'
+    tier_key: str  # 'haccp' | 'prp' | 'fssc' | 'ALL_NA' | 'EXCLUDE_ITEM' | 'RESTORE_ITEM'
+    status: str = "NOT_APPLICABLE"
     target_docs: Optional[List[Dict[str, Any]]] = None
     effective_date: str = ""
     remind_date: str = ""
@@ -14572,8 +15133,9 @@ def api_get_monthly_reg_workflow(force_sync: bool = False, _user: Dict[str, Any]
 @app.post("/api/revision/monthly-add-item")
 def api_add_manual_monthly_law_item(body: MonthlyManualItemAddPayload, user: Dict[str, Any] = Depends(require_user)):
     ym = str(body.ym or "").strip()
-    if not re.match(r"^\d{4}-\d{2}$", ym):
-        raise HTTPException(status_code=400, detail="유효한 대상 연월(YYYY-MM)을 지정해 주세요.")
+    cur_ym_now = now_kst().strftime("%Y-%m")
+    if not re.match(r"^\d{4}-\d{2}$", ym) or ym < MONTHLY_REG_START_YM_DEFAULT or ym > cur_ym_now:
+        raise HTTPException(status_code=400, detail=f"대상 연월은 {MONTHLY_REG_START_YM_DEFAULT} ~ {cur_ym_now} 범위 내에서 지정해 주세요.")
     if not body.law_name.strip():
         raise HTTPException(status_code=400, detail="법령·고시·공문명을 입력해 주세요.")
 
@@ -14613,7 +15175,7 @@ def api_add_manual_monthly_law_item(body: MonthlyManualItemAddPayload, user: Dic
         "full_content": body.summary.strip(),
         "company_note": body.company_note.strip(),
     }
-    recs = _build_ai_tier_recommendations_for_law_item(raw_it, latest_stds, idx_store, scope_lexicon, tier_catalog)
+    pre_k, recs = _build_ai_tier_recommendations_for_law_item(raw_it, latest_stds, idx_store, scope_lexicon, tier_catalog)
 
     months_map = wf_saved.setdefault("months", {})
     m_obj = months_map.setdefault(ym, {
@@ -14626,6 +15188,11 @@ def api_add_manual_monthly_law_item(body: MonthlyManualItemAddPayload, user: Dic
     m_obj.setdefault("items", []).append({
         **raw_it,
         "item_id": sig,
+        "plant_relevance_code": pre_k,
+        "excluded_by_user": False,
+        "excluded_reason": "",
+        "excluded_at": "",
+        "excluded_by": "",
         "law_5_factors": {},
         "tiers": {tk: _make_default_tier_decision(recs[tk], eff_iso, doc_map_by_id) for tk in TIER_KEYS_ORDER},
     })
@@ -14654,71 +15221,102 @@ def api_update_monthly_tier_decision(body: MonthlyTierUpdatePayload, user: Dict[
     if not it:
         raise HTTPException(status_code=404, detail="대상 법규 항목을 찾을 수 없습니다.")
 
-    new_st = str(body.status or "UNREVIEWED").upper().strip()
-    if new_st not in ("UNREVIEWED", "REVISION_NEEDED", "DEFERRED_EFFECTIVE", "NOT_APPLICABLE"):
-        raise HTTPException(status_code=400, detail="유효하지 않은 판정 상태입니다.")
-
     now_str = now_kst().strftime("%Y-%m-%d %H:%M")
     uname = f"{user.get('name', '')} {user.get('title', '')}".strip() or "곽정혁"
 
-    target_tier_keys = list(TIER_KEYS_ORDER) if body.tier_key == "ALL_NA" else [body.tier_key]
-    for tk in target_tier_keys:
-        if tk not in TIER_KEYS_ORDER:
-            raise HTTPException(status_code=400, detail=f"유효하지 않은 문서 체계 키입니다: {tk}")
-        t_obj = it.setdefault("tiers", {}).setdefault(tk, {})
-        prev_docs_by_id = {d["doc_id"]: d for d in (t_obj.get("target_docs") or []) if isinstance(d, dict) and d.get("doc_id")}
-        t_obj["status"] = "NOT_APPLICABLE" if body.tier_key == "ALL_NA" else new_st
+    if body.tier_key == "EXCLUDE_ITEM":
+        default_ex_rsn = (
+            body.memo.strip()
+            or str(((it.get("tiers") or {}).get("haccp") or {}).get("ai_rec_reason") or "").strip()
+            or str(it.get("company_note") or "").strip()
+            or "당사(아산공장) 미생산 품목 확인 제외"
+        )
+        it["excluded_by_user"] = True
+        it["excluded_reason"] = default_ex_rsn[:260]
+        it["excluded_at"] = now_str
+        it["excluded_by"] = uname
+        for tk in TIER_KEYS_ORDER:
+            t_obj = it.setdefault("tiers", {}).setdefault(tk, {})
+            t_obj["status"] = "NOT_APPLICABLE"
+            t_obj["memo"] = f"[미생산 확인 제외] {default_ex_rsn}"[:260]
+            t_obj["updated_at"] = now_str
+            t_obj["updated_by"] = uname
 
-        if body.target_docs is not None and body.tier_key != "ALL_NA":
-            norm_docs = []
-            for rd in body.target_docs:
-                if not isinstance(rd, dict) or not str(rd.get("doc_id") or "").strip():
-                    continue
-                did = str(rd["doc_id"]).strip()
-                prev_d = prev_docs_by_id.get(did) or {}
-                is_done = bool(rd.get("done", prev_d.get("done", False)))
-                done_at = str(prev_d.get("done_at") or "")
-                done_by = str(prev_d.get("done_by") or "")
-                if is_done and not done_at:
-                    done_at = now_str
-                    done_by = uname
-                elif not is_done:
-                    done_at = ""
-                    done_by = ""
-                norm_docs.append({
-                    "doc_id": did,
-                    "doc_name": str(rd.get("doc_name") or prev_d.get("doc_name") or ""),
-                    "folder_path": str(rd.get("folder_path") or prev_d.get("folder_path") or ""),
-                    "done": is_done,
-                    "done_at": done_at,
-                    "done_by": done_by,
-                })
-            t_obj["target_docs"] = norm_docs
+    elif body.tier_key == "RESTORE_ITEM":
+        it["excluded_by_user"] = False
+        it["excluded_reason"] = ""
+        it["excluded_at"] = ""
+        it["excluded_by"] = ""
+        for tk in TIER_KEYS_ORDER:
+            t_obj = it.setdefault("tiers", {}).setdefault(tk, {})
+            t_obj["status"] = "UNREVIEWED"
+            if str(t_obj.get("memo") or "").startswith("[미생산 확인 제외]"):
+                t_obj["memo"] = ""
+            t_obj["updated_at"] = now_str
+            t_obj["updated_by"] = uname
 
-        if t_obj["status"] == "DEFERRED_EFFECTIVE":
-            eff_d = body.effective_date.strip() or str(t_obj.get("effective_date") or it.get("effective_date_iso") or "").strip()
-            rem_d = body.remind_date.strip() or str(t_obj.get("remind_date") or "").strip()
-            if eff_d and not rem_d:
-                rem_d = _calc_default_remind_date(eff_d, 30)
-            t_obj["effective_date"] = eff_d
-            t_obj["remind_date"] = rem_d
-            if body.deferred_resolved is not None:
+    else:
+        new_st = str(body.status or "UNREVIEWED").upper().strip()
+        if new_st not in ("UNREVIEWED", "REVISION_NEEDED", "DEFERRED_EFFECTIVE", "NOT_APPLICABLE"):
+            raise HTTPException(status_code=400, detail="유효하지 않은 판정 상태입니다.")
+
+        target_tier_keys = list(TIER_KEYS_ORDER) if body.tier_key == "ALL_NA" else [body.tier_key]
+        for tk in target_tier_keys:
+            if tk not in TIER_KEYS_ORDER:
+                raise HTTPException(status_code=400, detail=f"유효하지 않은 문서 체계 키입니다: {tk}")
+            t_obj = it.setdefault("tiers", {}).setdefault(tk, {})
+            prev_docs_by_id = {d["doc_id"]: d for d in (t_obj.get("target_docs") or []) if isinstance(d, dict) and d.get("doc_id")}
+            t_obj["status"] = "NOT_APPLICABLE" if body.tier_key == "ALL_NA" else new_st
+
+            if body.target_docs is not None and body.tier_key != "ALL_NA":
+                norm_docs = []
+                for rd in body.target_docs:
+                    if not isinstance(rd, dict) or not str(rd.get("doc_id") or "").strip():
+                        continue
+                    did = str(rd["doc_id"]).strip()
+                    prev_d = prev_docs_by_id.get(did) or {}
+                    is_done = bool(rd.get("done", prev_d.get("done", False)))
+                    done_at = str(prev_d.get("done_at") or "")
+                    done_by = str(prev_d.get("done_by") or "")
+                    if is_done and not done_at:
+                        done_at = now_str
+                        done_by = uname
+                    elif not is_done:
+                        done_at = ""
+                        done_by = ""
+                    norm_docs.append({
+                        "doc_id": did,
+                        "doc_name": str(rd.get("doc_name") or prev_d.get("doc_name") or ""),
+                        "folder_path": str(rd.get("folder_path") or prev_d.get("folder_path") or ""),
+                        "done": is_done,
+                        "done_at": done_at,
+                        "done_by": done_by,
+                    })
+                t_obj["target_docs"] = norm_docs
+
+            if t_obj["status"] == "DEFERRED_EFFECTIVE":
+                eff_d = body.effective_date.strip() or str(t_obj.get("effective_date") or it.get("effective_date_iso") or "").strip()
+                rem_d = body.remind_date.strip() or str(t_obj.get("remind_date") or "").strip()
+                if eff_d and not rem_d:
+                    rem_d = _calc_default_remind_date(eff_d, 30)
+                t_obj["effective_date"] = eff_d
+                t_obj["remind_date"] = rem_d
+                if body.deferred_resolved is not None:
+                    t_obj["deferred_resolved"] = bool(body.deferred_resolved)
+                    t_obj["deferred_resolved_at"] = now_str if body.deferred_resolved else ""
+            elif body.deferred_resolved is not None:
                 t_obj["deferred_resolved"] = bool(body.deferred_resolved)
                 t_obj["deferred_resolved_at"] = now_str if body.deferred_resolved else ""
-        elif body.deferred_resolved is not None:
-            t_obj["deferred_resolved"] = bool(body.deferred_resolved)
-            t_obj["deferred_resolved_at"] = now_str if body.deferred_resolved else ""
 
-        if body.memo is not None:
-            if body.tier_key == "ALL_NA" and not body.memo.strip():
-                t_obj["memo"] = str(t_obj.get("memo") or t_obj.get("ai_rec_reason") or "아산공장 해당 문서 체계 변경 반영 사항 없음")
-            else:
-                t_obj["memo"] = body.memo.strip()
+            if body.memo is not None:
+                if body.tier_key == "ALL_NA" and not body.memo.strip():
+                    t_obj["memo"] = str(t_obj.get("memo") or it.get("company_note") or t_obj.get("ai_rec_reason") or "담당자 확인 완료 — 개정 불필요")
+                else:
+                    t_obj["memo"] = body.memo.strip()
 
-        t_obj["updated_at"] = now_str
-        t_obj["updated_by"] = uname
+            t_obj["updated_at"] = now_str
+            t_obj["updated_by"] = uname
 
-    # 이미 마감된 월에서 판정을 미완료 상태로 되돌린 경우 마감 상태도 OPEN 으로 동기화
     elig_after = evaluate_month_close_eligibility(m_obj)
     if str(m_obj.get("status") or "").upper() == "CLOSED" and not elig_after["can_close"]:
         m_obj["status"] = "OPEN"
@@ -14792,8 +15390,8 @@ def api_close_monthly_reg_review(body: MonthlyClosePayload, user: Dict[str, Any]
         raise HTTPException(
             status_code=400,
             detail=(
-                f"[{body.ym}] 미처리 항목이 {elig['remaining_action_count']}건 남아 있어 마감할 수 없습니다 "
-                f"(미검토 {elig['unreviewed_tier_count']}건 / 개정반영 미완료 {elig['incomplete_revision_tier_count']}건 / 예약일 미입력 {elig['incomplete_deferred_tier_count']}건)."
+                f"[{body.ym}] 아직 담당자 확인·반영이 끝나지 않은 체계가 {elig['remaining_action_count']}건 남아 있어 마감할 수 없습니다 "
+                f"(확인대기 {elig['unreviewed_tier_count']}건 / 개정반영 미완료 {elig['incomplete_revision_tier_count']}건 / 예약일 미입력 {elig['incomplete_deferred_tier_count']}건)."
             ),
         )
 
@@ -14833,7 +15431,6 @@ def api_reopen_monthly_reg_review(body: MonthlyReopenPayload, user: Dict[str, An
     _upsert_sys_state_value(MONTHLY_WORKFLOW_STATE_KEY, wf_saved)
     wf_full = sync_and_load_monthly_reg_workflow(force_sheet_sync=False)
     return {"ok": True, "ym": body.ym, "monthly_workflow": wf_full}
-
 
 @app.get("/api/revision/export-ledger")
 def api_revision_export_ledger(auth_token: str = "", x_auth_token: Optional[str] = Header(default=None)):
