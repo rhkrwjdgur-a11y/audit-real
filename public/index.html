@@ -1,4 +1,4 @@
-<!-- Build: 2026-12-28 03:35 KST — '법규정보' 시트 교차병합 + 2026-08~ 월간 법규 3대 체계 개별판정 강제 · 미마감 상시배너(날짜고정 금지) · 시행30일전 재알림 · 마감잠금 및 심사증적 대장 -->
+<!-- Build: 2026-12-28 10:05 KST — 상단 고정배너 제거 + 2026-08~현재월 고정 + 타 업종 1단계 즉시제거 + 미생산 품목 담당자 확인제외 + 월간점검↔3-Pass(STEP 1~5) 양방향 자동체크 연동 -->
 <!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -1851,6 +1851,8 @@ let REVISION_STATE = {
   selectedMonthlyYm: '',
   monthlyDocPickerSearch: {},
   monthlySubTab: 'checklist', // 'checklist' | 'audit_ledger' | 'legacy_ai_scan'
+  linkedMonthlyOrigin: null, // { ym, item_id, tier_key, law_name }
+  pinnedFileIds: [],
   revisionHistory: [],
   form: {
     targetScope: '원액두유',
@@ -2229,7 +2231,6 @@ function renderMainShell() {
         <button class="btn btn-ghost-light" onclick="doLogout('로그아웃되었습니다.')">로그아웃</button>
       </div>
     </header>
-    ${renderGlobalMonthlyRegBannerHtml()}
 
     <div class="workspace" id="mainWorkspace">
       ${ACTIVE_TAB === 'audit' ? renderAuditSidebarHtml() : ''}
@@ -5743,6 +5744,8 @@ function resetCurrentAndSavedRevisionDraft() {
   REVISION_STATE.qaVerified = false;
   REVISION_STATE.staffConfirmed = false;
   REVISION_STATE.lastAppliedResult = null;
+  REVISION_STATE.linkedMonthlyOrigin = null;
+  REVISION_STATE.pinnedFileIds = [];
   REVISION_STATE.step = 1;
   if (VIEWER_STATE.open && VIEWER_STATE.revCompare && VIEWER_STATE.revCompare.active) {
     closeRightViewer();
@@ -6599,7 +6602,8 @@ async function runGenerateRevisionPlan() {
         reviewer: fm.reviewer || '김상원 / 오재필',
         approver: fm.approver || '생산본부장 이양규',
         reason_text: fm.reasonText,
-        defer_hydration: true
+        defer_hydration: true,
+        pinned_file_ids: Array.isArray(REVISION_STATE.pinnedFileIds) ? REVISION_STATE.pinnedFileIds : []
       })
     });
     const pl = res.plan || {};
@@ -6957,18 +6961,28 @@ async function executeFinalApplyRevision() {
         common_meta: REVISION_STATE.commonMeta,
         doc_plans: REVISION_STATE.docPlans,
         quality_summary: 'PASS',
-        staff_confirmed: true
+        staff_confirmed: true,
+        linked_monthly_origin: REVISION_STATE.linkedMonthlyOrigin || null
       })
     });
     REVISION_STATE.lastAppliedResult = res;
+    if (res.monthly_workflow) {
+      applyIncomingMonthlyWorkflowState(res.monthly_workflow);
+    }
     clearSavedRevisionDraft(true);
     BOOT_DATA = await apiCall('/api/bootstrap?refresh=true');
     const ov = await apiCall('/api/revision/overview?auto_scan_if_due=false');
     REVISION_STATE.revisionHistory = ov.revision_history || [];
+    if (ov.monthly_workflow) {
+      applyIncomingMonthlyWorkflowState(ov.monthly_workflow);
+    }
     REVISION_STATE.step = 5;
     closeProgress();
     renderMainShell();
-    showToast(`✓ 개정번호 [${res.rev_id}] 총 ${res.applied_count}건 기준서 등록 및 개정이력 기록이 완료되었습니다!`);
+    const autoChkCnt = Number(res.monthly_auto_checked_count || 0);
+    showToast(autoChkCnt > 0
+      ? `✓ 개정번호 [${res.rev_id}] ${res.applied_count}건 등록 및 월간 법규 점검표(${autoChkCnt}건) 자동 반영완료 체크되었습니다!`
+      : `✓ 개정번호 [${res.rev_id}] 총 ${res.applied_count}건 기준서 등록 및 개정이력 기록이 완료되었습니다!`);
   } catch (e) {
     closeProgress();
     alert('최종 시스템 반영 오류:\n' + e.message);
@@ -7688,7 +7702,7 @@ function toggleRevisionTierDocsInclude(tierRank, checkedVal) {
 
 
 // ==============================================================================
-// 9-B. 월간 정기 법규 점검 · 3대 문서 체계(HACCP / 선행요건 / FSSC 22000) 개별 판정 · 마감 잠금 · 심사 증적 UI
+// 9-B. 월간 정기 법규 점검 · 타 업종 즉시제거 · 미생산 품목 담당자 확인제외 · 3-Pass 개정 엔진 양방향 직결 UI (v3)
 // ==============================================================================
 function getEffectiveMonthlyBannerObj() {
   if (REVISION_STATE.monthlyWorkflow && REVISION_STATE.monthlyWorkflow.banner) {
@@ -7699,8 +7713,16 @@ function getEffectiveMonthlyBannerObj() {
 
 function getActiveMonthlyAttentionBadgeText() {
   const b = getEffectiveMonthlyBannerObj();
-  if (!b || !b.show_banner) return '(마감완료)';
-  return `(미마감 ${b.unclosed_month_count || 0}개월 · 미처리 ${b.total_attention_count || 0}건)`;
+  if (!b || !b.has_unclosed_or_reminders) return '(마감완료)';
+  const pendItems = Number(b.pending_item_total || 0);
+  const remCnt = Number(b.due_reminders_count || 0);
+  if (pendItems > 0) {
+    return `(미마감 ${b.unclosed_month_count || 0}개월 · 확인대기 ${pendItems}건)`;
+  }
+  if (remCnt > 0) {
+    return `(시행재알림 ${remCnt}건)`;
+  }
+  return `(마감확정 대기 ${b.unclosed_month_count || 0}개월)`;
 }
 
 function applyIncomingMonthlyWorkflowState(mw) {
@@ -7712,17 +7734,13 @@ function applyIncomingMonthlyWorkflowState(mw) {
   const monthsMap = mw.months || {};
   const ymKeys = Object.keys(monthsMap).sort();
   if (!REVISION_STATE.selectedMonthlyYm || !monthsMap[REVISION_STATE.selectedMonthlyYm]) {
-    // 미마감된 가장 이른 연월(예: 2026-08)을 우선 선택하여 과거 누락분부터 자연스럽게 처리하도록 유도
+    const firstPendingUnclosed = ymKeys.find(k => {
+      const el = monthsMap[k].eligibility || {};
+      return !el.is_closed && Number(el.remaining_action_count || 0) > 0;
+    });
     const firstUnclosed = ymKeys.find(k => !(monthsMap[k].eligibility && monthsMap[k].eligibility.is_closed));
-    REVISION_STATE.selectedMonthlyYm = firstUnclosed || mw.current_ym || ymKeys[ymKeys.length - 1] || '';
+    REVISION_STATE.selectedMonthlyYm = firstPendingUnclosed || firstUnclosed || mw.current_ym || ymKeys[ymKeys.length - 1] || '';
   }
-}
-
-function dismissGlobalMonthlyBannerTemporarily() {
-  // [규칙 1] 브라우저 스토리지 저장 금지 — 오직 현재 화면 런타임 메모리에서만 임시 접기
-  MONTHLY_BANNER_DISMISSED_IN_MEMORY = true;
-  renderMainShell();
-  showToast('현재 화면에서만 알림 배너를 임시로 접었습니다. 새로고침(F5) 또는 재접속 시 미마감 건이 남아 있으면 다시 표시됩니다.');
 }
 
 async function openMonthlyRegWorkflowView(targetYm = '') {
@@ -7748,75 +7766,8 @@ async function openMonthlyRegWorkflowView(targetYm = '') {
   renderMainShell();
 }
 
-function renderGlobalMonthlyRegBannerHtml() {
-  if (AUDIT_RESPONSE_MODE || MONTHLY_BANNER_DISMISSED_IN_MEMORY) return '';
-  const b = getEffectiveMonthlyBannerObj();
-  if (!b || !b.show_banner) return '';
-
-  const unclosedList = b.unclosed_months || [];
-  const prevList = unclosedList.filter(x => !x.is_current_month);
-  const currItem = unclosedList.find(x => x.is_current_month) || null;
-  const dueRems = b.due_reminders || [];
-
-  const summaryParts = [];
-  if (prevList.length > 0) {
-    summaryParts.push(`이전 달 미마감 ${prevList.length}개월(미처리 ${b.prev_unclosed_units}건)`);
-  }
-  if (currItem) {
-    summaryParts.push(`이번 달(${currItem.ym}) ${currItem.zero_items ? '0건 확인마감 대기' : `미처리 ${currItem.pending_banner_units}건`}`);
-  }
-  if (dueRems.length > 0) {
-    summaryParts.push(`시행일 도래 예약 재알림 ${dueRems.length}건`);
-  }
-
-  return `
-    <div class="global-monthly-reg-banner" id="globalMonthlyRegBanner">
-      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:1; min-width:260px;">
-        <span class="badge" style="background:#FEF08A; color:#7C2D12; font-weight:900; padding:3px 9px;">
-          🚨 월간 법규 점검 미마감 · 총 ${Number(b.total_attention_count || 0)}건
-        </span>
-        <span style="font-weight:800; color:#FFFBEB;">
-          ${esc(summaryParts.join('  +  '))}
-        </span>
-        <div style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap; margin-left:4px;">
-          ${prevList.map(m => `
-            <button type="button" class="gmr-month-chip" onclick="openMonthlyRegWorkflowView('${esc(m.ym)}')"
-              title="${esc(m.ym)} 미마감 항목 바로 열기">
-              📅 ${esc(m.ym)} (${m.zero_items ? '0건미마감' : `미처리 ${m.pending_banner_units}`})
-            </button>
-          `).join('')}
-          ${currItem ? `
-            <button type="button" class="gmr-month-chip curr" onclick="openMonthlyRegWorkflowView('${esc(currItem.ym)}')"
-              title="이번 달(${esc(currItem.ym)}) 신규 법규 점검 열기">
-              🆕 ${esc(currItem.ym)} 당월 (${currItem.zero_items ? '0건확인대기' : `미처리 ${currItem.pending_banner_units}`})
-            </button>
-          ` : ''}
-          ${dueRems.length > 0 ? `
-            <button type="button" class="gmr-month-chip remind" onclick="openMonthlyRegWorkflowView('${esc(dueRems[0].ym)}')"
-              title="시행일 재알림 기준일이 도래한 예약 법규 확인">
-              ⏰ 시행일 재알림 도래 (${dueRems.length}건)
-            </button>
-          ` : ''}
-        </div>
-      </div>
-
-      <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-        <button type="button" class="btn btn-sm" style="background:#FEF08A; color:#7C2D12; border-color:#FEF08A; font-weight:900;"
-          onclick="openMonthlyRegWorkflowView('${esc((unclosedList[0] && unclosedList[0].ym) || (dueRems[0] && dueRems[0].ym) || b.current_ym || '')}')">
-          🔔 월간 법규 점검 · 마감하러 가기 ➔
-        </button>
-        <button type="button" class="btn btn-sm btn-ghost-light"
-          onclick="dismissGlobalMonthlyBannerTemporarily()"
-          title="현재 화면에서만 접습니다 (새로고침·재접속 시 미마감 상태인 한 다시 표시됨)">
-          나중에 보기 (임시 접기)
-        </button>
-      </div>
-    </div>
-  `;
-}
-
 async function syncMonthlyWorkflowFromSheets(forceSync = true) {
-  openProgress('🔄 [법규정보] 구글 시트 및 사내 3대 기준서 본문 교차 동기화 중...', 48, '2026-08~현재 월별 고시·예고·공문 병합 중');
+  openProgress('🔄 [법규정보] 시트 동기화 — 타 업종 즉시 제외 및 당사 업종 3대 기준서 대조 중...', 48, '2026-08~현재 월별 대상 법규 정제 중');
   try {
     const res = await apiCall(`/api/revision/monthly-workflow?force_sync=${forceSync ? 'true' : 'false'}`);
     applyIncomingMonthlyWorkflowState(res.monthly_workflow);
@@ -7824,7 +7775,7 @@ async function syncMonthlyWorkflowFromSheets(forceSync = true) {
     renderMainShell();
     const ext = (res.monthly_workflow && res.monthly_workflow.external_sheet_info) || {};
     showToast(ext.connected
-      ? `✓ '${ext.sheet_title}' 시트(${ext.fetched_count}건) 및 AI 고시 모니터 합집합 동기화 완료!`
+      ? `✓ '${ext.sheet_title}' 연동 완료 — 당사 업종 3대체계 ${ext.fetched_count}건 로드 (타 업종 ${ext.filtered_out_other_biz_count || 0}건 · 비대상 ${ext.filtered_out_non_3sys_count || 0}건 · 과거월 ${ext.filtered_out_date_count || 0}건 자동 제거)`
       : '✓ 사내 고시 모니터 기준 월간 점검표 동기화 완료');
   } catch (e) {
     closeProgress();
@@ -7869,7 +7820,6 @@ async function selectMonthlyTierStatus(ym, itemId, tierKey, newStatus) {
   let memoTxt = curTier.memo || '';
 
   if (newStatus === 'REVISION_NEEDED') {
-    // 기존 선택 문서가 없을 때 AI 추천 문서가 있으면 기본 추천 체크로 채워줌 (단, 반영 완료 done 은 false 유지!)
     if ((!curTier.target_docs || curTier.target_docs.length === 0) && Array.isArray(curTier.ai_rec_doc_ids) && curTier.ai_rec_doc_ids.length > 0) {
       const catList = ((mw.tier_catalog || {})[tierKey]) || [];
       targetDocsPayload = curTier.ai_rec_doc_ids
@@ -7880,7 +7830,7 @@ async function selectMonthlyTierStatus(ym, itemId, tierKey, newStatus) {
   } else if (newStatus === 'DEFERRED_EFFECTIVE') {
     if (effDate && !remDate) remDate = calcRemindDateMinus30Client(effDate);
   } else if (newStatus === 'NOT_APPLICABLE' && !memoTxt) {
-    memoTxt = curTier.ai_rec_reason || it.company_note || '해당 문서 체계 변경 반영 불필요';
+    memoTxt = it.company_note || curTier.ai_rec_reason || '담당자 확인 완료 — 개정 불필요';
   }
 
   try {
@@ -7918,9 +7868,53 @@ async function markAll3TiersNotApplicable(ym, itemId) {
     });
     _patchLocalMonthlyItemAndBanner(ym, res.item, res.month_eligibility, res.banner);
     renderMainShell();
-    showToast('✓ 3대 문서 체계 모두 [해당 없음]으로 판정 반영되었습니다. 필요 시 사유 메모를 보완하세요.');
+    showToast('✓ 확인 완료 — 3대 문서 체계 모두 [개정 불필요]로 확정되었습니다.');
   } catch (e) {
     alert('일괄 판정 오류: ' + e.message);
+  }
+}
+
+async function confirmExcludeNonProducedLawItem(ym, itemId) {
+  const mw = REVISION_STATE.monthlyWorkflow;
+  const mObj = mw && mw.months && mw.months[ym];
+  const it = mObj && (mObj.items || []).find(x => x.item_id === itemId);
+  const defaultHint = (it && (((it.tiers || {}).haccp || {}).ai_rec_reason || it.company_note)) || '아산공장 미생산 품목 확인 제외';
+
+  try {
+    const res = await apiCall('/api/revision/monthly-tier-update', {
+      method: 'POST',
+      body: JSON.stringify({
+        ym,
+        item_id: itemId,
+        tier_key: 'EXCLUDE_ITEM',
+        status: 'NOT_APPLICABLE',
+        memo: defaultHint
+      })
+    });
+    _patchLocalMonthlyItemAndBanner(ym, res.item, res.month_eligibility, res.banner);
+    renderMainShell();
+    showToast('🚫 당사 미생산 품목 확인 제외 처리되었습니다 (하단 제외 내역에서 언제든 복원 가능).');
+  } catch (e) {
+    alert('미생산 제외 처리 오류: ' + e.message);
+  }
+}
+
+async function restoreExcludedMonthlyLawItem(ym, itemId) {
+  try {
+    const res = await apiCall('/api/revision/monthly-tier-update', {
+      method: 'POST',
+      body: JSON.stringify({
+        ym,
+        item_id: itemId,
+        tier_key: 'RESTORE_ITEM',
+        status: 'UNREVIEWED'
+      })
+    });
+    _patchLocalMonthlyItemAndBanner(ym, res.item, res.month_eligibility, res.banner);
+    renderMainShell();
+    showToast('↩ 해당 법규가 점검 목록(확인 대기 상태)으로 복원되었습니다.');
+  } catch (e) {
+    alert('복원 오류: ' + e.message);
   }
 }
 
@@ -8058,11 +8052,36 @@ async function saveMonthlyTierDeferredOrMemo(ym, itemId, tierKey, statusVal, res
   }
 }
 
-function sendMonthlyLawItemToRevisionWizard(ym, itemId, tierKey, specificDocObj = null) {
+async function sendMonthlyLawItemToRevisionWizard(ym, itemId, tierKey, specificDocObj = null, autoStart = true) {
   const mw = REVISION_STATE.monthlyWorkflow;
   const mObj = mw && mw.months && mw.months[ym];
   const it = mObj && (mObj.items || []).find(x => x.item_id === itemId);
   if (!it) return;
+
+  // 이전 임시 초안 간섭 완전 정리 후 월간 법규 연동 메타 세팅
+  REVISION_STATE.docPlans = [];
+  REVISION_STATE.commonMeta = null;
+  REVISION_STATE.qaReport = null;
+  REVISION_STATE.qaVerified = false;
+  REVISION_STATE.staffConfirmed = false;
+  REVISION_STATE.lastAppliedResult = null;
+  REVISION_STATE.linkedMonthlyOrigin = {
+    ym: ym,
+    item_id: itemId,
+    tier_key: tierKey,
+    law_name: it.law_name || ''
+  };
+
+  const tObj = ((it.tiers || {})[tierKey]) || {};
+  const undoneTargetDocs = (tObj.target_docs || []).filter(d => d && d.doc_id && !d.done);
+
+  if (specificDocObj && specificDocObj.doc_id) {
+    REVISION_STATE.pinnedFileIds = [specificDocObj.doc_id];
+  } else if (undoneTargetDocs.length > 0) {
+    REVISION_STATE.pinnedFileIds = undoneTargetDocs.map(d => d.doc_id);
+  } else {
+    REVISION_STATE.pinnedFileIds = [];
+  }
 
   REVISION_STATE.subView = 'wizard';
   REVISION_STATE.step = 1;
@@ -8073,6 +8092,8 @@ function sendMonthlyLawItemToRevisionWizard(ym, itemId, tierKey, specificDocObj 
     REVISION_STATE.form.targetScope = 'FSSC22000';
   } else if (specificDocObj && specificDocObj.folder_path && specificDocObj.folder_path.includes('>')) {
     REVISION_STATE.form.targetScope = normalizeClientScopeName(specificDocObj.folder_path.split('>')[1].trim());
+  } else if (undoneTargetDocs.length === 1 && undoneTargetDocs[0].folder_path && undoneTargetDocs[0].folder_path.includes('>')) {
+    REVISION_STATE.form.targetScope = normalizeClientScopeName(undoneTargetDocs[0].folder_path.split('>')[1].trim());
   } else {
     REVISION_STATE.form.targetScope = '전사_3대체계_통합';
   }
@@ -8082,18 +8103,26 @@ function sendMonthlyLawItemToRevisionWizard(ym, itemId, tierKey, specificDocObj 
     REVISION_STATE.form.effectiveDate = it.effective_date_iso;
   }
 
-  const targetHint = specificDocObj ? `\n• 우선 반영 대상 문서: ${specificDocObj.doc_name}` : '';
-  const notePart = it.company_note ? `\n• 당사 검토사항: ${it.company_note}` : '';
-  REVISION_STATE.form.reasonText = `[${it.law_name}] ${it.full_content || it.summary || ''}${notePart}${targetHint}`.trim();
+  // 부정문/자동제외 메모('[사내 보유 스코프 자동 대조 — 해당 없음]' 등)가 개정 라우터를 가로막지 않도록 정제
+  const rawNote = String(it.company_note || '').trim();
+  const isNegativeAutoNote = /해당\s*없음|개정\s*불필요|적용\s*대상[이은]?\s*아님|개정\s*대상[이은]?\s*아님/.test(rawNote);
+  const cleanNotePart = (rawNote && !isNegativeAutoNote) ? `\n• 당사 검토사항: ${rawNote}` : '';
+  const targetHint = specificDocObj ? `\n• 지정 반영 문서: ${specificDocObj.doc_name}` : '';
+  REVISION_STATE.form.reasonText = `[${it.law_name}] ${it.full_content || it.summary || ''}${cleanNotePart}${targetHint}`.trim();
+
   renderMainShell();
-  showToast('✓ STEP 1 기준서 개정 워크스페이스에 해당 법규 내용이 자동 입력되었습니다. 개정 완료 후 월간 점검표에서 [반영 완료]에 체크해 주세요.');
+  if (autoStart) {
+    await runGenerateRevisionPlan();
+  } else {
+    showToast('✓ STEP 1에 법규 내용이 입력되었습니다. 내용을 확인한 뒤 하단 [핀포인트 분석 시작]을 눌러주세요.');
+  }
 }
 
 async function submitFinalMonthlyClose(ym, isZeroItems = false) {
   const [yr, mo] = String(ym || '').split('-');
   const confirmMsg = isZeroItems
-    ? `[${yr}년 ${mo}월] 수집된 개정/적용 대상 법규가 0건임을 최종 확인하고 마스터 시트 [월간법규점검증적]에 마감 기록하시겠습니까?`
-    : `[${yr}년 ${mo}월] 모든 법규의 3대 문서 체계(HACCP 기준서 · 선행요건 · FSSC 22000) 판정 및 세부 문서 개정 반영 완료를 확정하고 최종 마감하시겠습니까?\n(마스터 구글 시트 [월간법규점검증적] 탭에 심사 증적으로 영구 기록됩니다.)`;
+    ? `[${yr}년 ${mo}월] 당사 업종 3대 문서 체계(HACCP · 선행요건 · FSSC 22000) 개정/적용 대상 법규가 0건임을 최종 확인하고 마스터 시트 [월간법규점검증적]에 마감 기록하시겠습니까?`
+    : `[${yr}년 ${mo}월] 3대 문서 체계(HACCP 기준서 · 선행요건 · FSSC 22000) 확인·제외 및 판정 결과를 확정하고 최종 마감하시겠습니까?\n(마스터 구글 시트 [월간법규점검증적] 탭에 심사 증적으로 영구 기록됩니다.)`;
   if (!confirm(confirmMsg)) return;
 
   openProgress(`🔒 [${yr}년 ${mo}월] 월간 법규 최종 마감 및 구글 시트 심사 증적 기록 중...`, 60);
@@ -8113,7 +8142,7 @@ async function submitFinalMonthlyClose(ym, isZeroItems = false) {
 }
 
 async function reopenClosedMonthlyReview(ym) {
-  if (!confirm(`[${ym}] 마감 상태를 해제하고 판정 내용을 수정하시겠습니까?`)) return;
+  if (!confirm(`[${ym}] 마감 상태를 해제하고 판정 또는 제외 내역을 수정하시겠습니까?`)) return;
   try {
     const res = await apiCall('/api/revision/monthly-reopen', {
       method: 'POST',
@@ -8159,7 +8188,7 @@ async function submitManualMonthlyLawAdd(ym) {
 
 function evaluateClientTierState(tObj) {
   const st = String((tObj && tObj.status) || 'UNREVIEWED').toUpperCase();
-  if (st === 'UNREVIEWED') return { done: false, badgeCls: 'b-err', badgeTxt: '🔴 미검토 (선택 필수)' };
+  if (st === 'UNREVIEWED') return { done: false, badgeCls: 'b-gray', badgeTxt: '⚪ 담당자 확인 대기' };
   if (st === 'REVISION_NEEDED') {
     const docs = Array.isArray(tObj.target_docs) ? tObj.target_docs : [];
     if (!docs.length) return { done: false, badgeCls: 'b-err', badgeTxt: '🟠 개정 필요 (대상 문서 미지정)' };
@@ -8174,8 +8203,10 @@ function evaluateClientTierState(tObj) {
     if (!okDates) return { done: false, badgeCls: 'b-err', badgeTxt: '🟣 시행일·재알림일 입력 필요' };
     return { done: true, badgeCls: 'b-info', badgeTxt: `🟣 시행일 예약 (${tObj.effective_date})` };
   }
-  if (st === 'NOT_APPLICABLE') return { done: true, badgeCls: 'b-gray', badgeTxt: '⚪ 해당 없음 (검토완료)' };
-  return { done: false, badgeCls: 'b-err', badgeTxt: '🔴 미검토' };
+  if (st === 'NOT_APPLICABLE') {
+    return { done: true, badgeCls: 'b-ok', badgeTxt: '✓ 개정 불필요 확정' };
+  }
+  return { done: false, badgeCls: 'b-gray', badgeTxt: '⚪ 담당자 확인 대기' };
 }
 
 function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, isMonthClosed, todayIso) {
@@ -8185,9 +8216,15 @@ function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, 
   const recMapKr = {
     REVISION_NEEDED: '개정 필요 권장',
     DEFERRED_EFFECTIVE: '시행일 대기(예약) 권장',
-    NOT_APPLICABLE: '해당 없음 추정'
+    ALREADY_APPLIED: '사내 기반영 완료 (개정 불필요 권장)',
+    NON_PRODUCED_SUBTYPE: '당사 미생산 품목 추정 (확인 후 제외 권장)',
+    NOT_APPLICABLE: '직접 개정 조항 없음 (개정 불필요 권장)'
   };
-  const recBadgeCls = tObj.ai_rec_status === 'REVISION_NEEDED' ? 'b-warn' : (tObj.ai_rec_status === 'DEFERRED_EFFECTIVE' ? 'b-info' : 'b-gray');
+  const recBadgeCls = tObj.ai_rec_status === 'REVISION_NEEDED'
+    ? 'b-warn'
+    : (tObj.ai_rec_status === 'DEFERRED_EFFECTIVE'
+        ? 'b-info'
+        : (tObj.ai_rec_status === 'ALREADY_APPLIED' ? 'b-ok' : 'b-gray'));
   const selectedDocs = Array.isArray(tObj.target_docs) ? tObj.target_docs : [];
   const selectedIdSet = new Set(selectedDocs.map(d => d.doc_id));
   const pickerKey = `${item.item_id}_${tierKey}`;
@@ -8208,26 +8245,32 @@ function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, 
       </td>
 
       <td>
-        <!-- AI / 법규정보 시트 사전 대조 추천 브리핑 -->
         <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; margin-bottom:7px; font-size:11.5px; background:#F8FAFC; padding:5px 8px; border-radius:6px; border:1px dashed #CBD5E1;">
           <div>
-            <span class="badge ${recBadgeCls}" style="font-size:10.4px; margin-right:4px;">💡 AI 사전대조: ${esc(recMapKr[tObj.ai_rec_status] || '검토')}</span>
-            <span style="color:#334155; font-weight:700;">${esc(tObj.ai_rec_reason || '담당자 판정 선택 필요')}</span>
+            <span class="badge ${recBadgeCls}" style="font-size:10.4px; margin-right:4px;">💡 사전대조: ${esc(recMapKr[tObj.ai_rec_status] || '검토')}</span>
+            <span style="color:#334155; font-weight:700;">${esc(tObj.ai_rec_reason || '담당자 확인 후 선택')}</span>
           </div>
-          ${(tObj.matched_file_id && tObj.matched_page > 0) ? `
-            <button type="button" class="btn btn-sm" style="padding:1px 7px; font-size:10.8px;"
-              onclick="openRegDoc('${esc(regDoc({id: tObj.matched_file_id, name: tObj.matched_file, webViewLink: tObj.matched_view_url, mimeType: 'application/pdf'}, {page: tObj.matched_page || 1, highlightKw: tObj.matched_quote || '', reason: tierLabel + ' 연관 조항 (p.' + (tObj.matched_page || 1) + ')'}))}')">
-              📄 연관본문 (p.${tObj.matched_page})
-            </button>
-          ` : ''}
+          <div style="display:inline-flex; gap:5px; align-items:center;">
+            ${(tObj.matched_file_id && tObj.matched_page > 0) ? `
+              <button type="button" class="btn btn-sm" style="padding:1px 7px; font-size:10.8px;"
+                onclick="openRegDoc('${esc(regDoc({id: tObj.matched_file_id, name: tObj.matched_file, webViewLink: tObj.matched_view_url, mimeType: 'application/pdf'}, {page: tObj.matched_page || 1, highlightKw: tObj.matched_quote || '', reason: tierLabel + ' 연관 조항 (p.' + (tObj.matched_page || 1) + ')'}))}')">
+                📄 연관본문 (p.${tObj.matched_page})
+              </button>
+            ` : ''}
+            ${(!isMonthClosed && tObj.ai_rec_status === 'REVISION_NEEDED' && st === 'UNREVIEWED') ? `
+              <button type="button" class="btn btn-sm btn-primary" style="padding:1px 8px; font-size:10.8px;"
+                onclick="selectMonthlyTierStatus('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', 'REVISION_NEEDED').then(() => sendMonthlyLawItemToRevisionWizard('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', null, true))">
+                ⚡ 3-Pass 자동개정 바로실행 ➔
+              </button>
+            ` : ''}
+          </div>
         </div>
 
-        <!-- 규칙 2: 3가지 필수 선택 상태 버튼 -->
         <div class="mlaw-choice-bar">
           <button type="button" class="mlaw-choice-btn ${st === 'REVISION_NEEDED' ? 'sel-rev' : ''}"
             ${isMonthClosed ? 'disabled' : ''}
             onclick="selectMonthlyTierStatus('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', 'REVISION_NEEDED')">
-            🔴 개정 필요
+            🟠 개정 필요
           </button>
           <button type="button" class="mlaw-choice-btn ${st === 'DEFERRED_EFFECTIVE' ? 'sel-def' : ''}"
             ${isMonthClosed ? 'disabled' : ''}
@@ -8237,21 +8280,30 @@ function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, 
           <button type="button" class="mlaw-choice-btn ${st === 'NOT_APPLICABLE' ? 'sel-na' : ''}"
             ${isMonthClosed ? 'disabled' : ''}
             onclick="selectMonthlyTierStatus('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', 'NOT_APPLICABLE')">
-            ⚪ 해당 없음
+            ⚪ 개정 불필요
           </button>
         </div>
 
-        <!-- 상태 1: [개정 필요] 하위 세부 문서 지정 및 '문서 본문 개정 및 개정이력 반영 완료' 체크 강제 패널 -->
+        <!-- 상태 1: [개정 필요] 하위 세부 문서 지정 및 3-Pass 자동개정 직결 패널 -->
         ${st === 'REVISION_NEEDED' ? `
           <div class="mlaw-subpanel" style="border-color:#FCA5A5; background:#FFF5F5;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
               <strong style="color:#991B1B; font-size:11.9px;">
-                📋 적용 대상 세부 문서 지정 및 반영 완료 체크 (${selectedDocs.filter(d => d.done).length} / ${selectedDocs.length}건 완료 — 모두 체크해야 마감 잠금 해제)
+                📋 적용 대상 세부 문서 및 반영 완료 체크 (${selectedDocs.filter(d => d.done).length} / ${selectedDocs.length}건 완료 — STEP 5 최종 반영 시 자동 체크됨)
               </strong>
-              <button type="button" class="btn btn-sm btn-primary" style="padding:2px 8px; font-size:11px;"
-                onclick="sendMonthlyLawItemToRevisionWizard('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', null)">
-                🛠️ AI 기준서 개정 워크스페이스(STEP 1)로 보내기 ➔
-              </button>
+              ${!isMonthClosed ? `
+                <div style="display:flex; gap:5px; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-primary" style="padding:3px 9px; font-size:11.2px;"
+                    onclick="sendMonthlyLawItemToRevisionWizard('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', null, true)"
+                    title="선택된 문서(미선택 시 AI가 해당 체계에서 자동 추림)를 대상으로 곧바로 3-Pass 핀포인트 개정안을 생성하고 STEP 2·3 편집 화면을 엽니다">
+                    🛠️ AI 핀포인트 3-Pass 자동 개정 실행 ➔
+                  </button>
+                  <button type="button" class="btn btn-sm" style="padding:3px 8px; font-size:11px;"
+                    onclick="sendMonthlyLawItemToRevisionWizard('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', null, false)">
+                    STEP 1 사유 편집 후 실행
+                  </button>
+                </div>
+              ` : ''}
             </div>
 
             ${(!isMonthClosed && tierKey === 'haccp') ? `
@@ -8266,7 +8318,7 @@ function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, 
             ${!isMonthClosed ? `
               <details style="background:#FFFFFF; border:1px solid #FECACA; border-radius:6px; padding:6px 9px; margin-bottom:6px;" ${selectedDocs.length === 0 ? 'open' : ''}>
                 <summary style="cursor:pointer; font-weight:800; font-size:11.5px; color:#1E3A8A;">
-                  ➕ [${esc(tierLabel)}] 적용 대상 세부 문서 선택 / 추가하기 (보유 ${tierCatalogList.length}종 중 ${selectedDocs.length}종 선택됨)
+                  ➕ [${esc(tierLabel)}] 적용 대상 세부 문서 수동 변경 / 추가하기 (보유 ${tierCatalogList.length}종 중 ${selectedDocs.length}종 선택됨)
                 </summary>
                 <div style="margin-top:6px;">
                   <input type="text" class="form-input" style="padding:4px 8px; font-size:11.5px; margin-bottom:5px;"
@@ -8287,7 +8339,7 @@ function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, 
             ` : ''}
 
             ${selectedDocs.length === 0
-              ? `<div style="padding:8px; text-align:center; color:#B91C1C; font-weight:800; font-size:11.6px;">⚠️ 위 목록에서 개정할 세부 대상 문서를 1개 이상 선택해 주세요.</div>`
+              ? `<div style="padding:8px; text-align:center; color:#991B1B; font-weight:800; font-size:11.5px;">💡 우측 상단 <b>[🛠️ AI 핀포인트 3-Pass 자동 개정 실행 ➔]</b>을 누르면 AI가 실제 수정할 기준서를 자동으로 추려내고 STEP 5 완료 시 이곳에 자동 등록·체크합니다 (또는 위 목록에서 직접 체크 가능).</div>`
               : selectedDocs.map((sd, sdIdx) => `
                   <div class="mlaw-doc-check-row ${sd.done ? 'done' : ''}">
                     <div style="display:flex; align-items:center; gap:7px; flex:1; min-width:200px;">
@@ -8304,8 +8356,8 @@ function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, 
                       <button type="button" class="btn btn-sm" style="padding:2px 7px; font-size:10.8px;"
                         onclick="openRegDoc('${esc(regDoc({id: sd.doc_id, name: sd.doc_name, folder_path: sd.folder_path, mimeType: 'application/pdf'}, {page: 1}))}')">원문</button>
                       ${!isMonthClosed ? `
-                        <button type="button" class="btn btn-sm" style="padding:2px 7px; font-size:10.8px; color:#1D4ED8;"
-                          onclick="sendMonthlyLawItemToRevisionWizard('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', {doc_id:'${esc(sd.doc_id)}', doc_name:'${esc(sd.doc_name)}', folder_path:'${esc(sd.folder_path || '')}'})">개정열기</button>
+                        <button type="button" class="btn btn-sm btn-primary" style="padding:2px 8px; font-size:10.8px;"
+                          onclick="sendMonthlyLawItemToRevisionWizard('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', {doc_id:'${esc(sd.doc_id)}', doc_name:'${esc(sd.doc_name)}', folder_path:'${esc(sd.folder_path || '')}'}, true)">3-Pass 개정실행</button>
                       ` : ''}
                     </div>
                   </div>
@@ -8313,7 +8365,7 @@ function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, 
           </div>
         ` : ''}
 
-        <!-- 상태 2: [시행일 대기(예약)] 시행일 및 재알림 기준일(기본 30일 전) 설정 패널 -->
+        <!-- 상태 2: [시행일 대기(예약)] -->
         ${st === 'DEFERRED_EFFECTIVE' ? `
           <div class="mlaw-subpanel" style="border-color:#D8B4FE; background:#FAF5FF;">
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap:7px; align-items:end;">
@@ -8333,7 +8385,7 @@ function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, 
               <div>
                 <label style="font-size:11px; font-weight:800; color:#6B21A8;">예약 메모 (선택)</label>
                 <input type="text" id="mlaw_memo_${esc(item.item_id)}_${esc(tierKey)}" class="form-input" style="padding:4px 7px; font-size:11.8px;"
-                  placeholder="예: 시행 30일 전 표시기준 일괄 반영"
+                  placeholder="예: 시행 30일 전 일괄 반영"
                   value="${esc(tObj.memo || '')}" ${isMonthClosed ? 'disabled' : ''} />
               </div>
               <div style="display:flex; gap:5px;">
@@ -8351,23 +8403,20 @@ function renderSingleTierRowHtml(ym, item, tierKey, tierLabel, tierCatalogList, 
                 ` : ''}
               </div>
             </div>
-            <div style="font-size:11px; color:#6B21A8; margin-top:5px; font-weight:700;">
-              ※ 당월 마감은 허용되며, 재알림 기준일이 도래하면 최상단 미처리 배너에 자동으로 재노출됩니다.
-            </div>
           </div>
         ` : ''}
 
-        <!-- 상태 3: [해당 없음] 판정 사유 메모 패널 -->
+        <!-- 상태 3: [개정 불필요] 사유 메모 -->
         ${st === 'NOT_APPLICABLE' ? `
-          <div class="mlaw-subpanel" style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-            <span style="font-size:11.3px; font-weight:800; color:var(--sub); white-space:nowrap;">📝 해당 없음 사유(심사 증적 메모):</span>
-            <input type="text" id="mlaw_memo_${esc(item.item_id)}_${esc(tierKey)}" class="form-input" style="flex:1; min-width:200px; padding:4px 8px; font-size:11.8px;"
-              placeholder="예: 당사 미생산 품목(식육·수산) 관련 고시로 해당 없음"
+          <div class="mlaw-subpanel" style="display:flex; align-items:center; gap:7px; flex-wrap:wrap; padding:6px 9px;">
+            <span style="font-size:11.2px; font-weight:800; color:var(--sub); white-space:nowrap;">📝 개정 불필요 사유(증적):</span>
+            <input type="text" id="mlaw_memo_${esc(item.item_id)}_${esc(tierKey)}" class="form-input" style="flex:1; min-width:200px; padding:3px 8px; font-size:11.6px;"
+              placeholder="예: 사내 기준서 기반영 완료로 추가 개정 불필요"
               value="${esc(tObj.memo || '')}" ${isMonthClosed ? 'disabled' : ''}
               onchange="saveMonthlyTierDeferredOrMemo('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', 'NOT_APPLICABLE', null)" />
             ${!isMonthClosed ? `
-              <button type="button" class="btn btn-sm" style="padding:3px 8px; font-size:11px;"
-                onclick="saveMonthlyTierDeferredOrMemo('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', 'NOT_APPLICABLE', null)">메모 저장</button>
+              <button type="button" class="btn btn-sm" style="padding:2px 8px; font-size:10.9px;"
+                onclick="saveMonthlyTierDeferredOrMemo('${esc(ym)}', '${esc(item.item_id)}', '${esc(tierKey)}', 'NOT_APPLICABLE', null)">저장</button>
             ` : ''}
           </div>
         ` : ''}
@@ -8393,7 +8442,7 @@ function renderMonthlyAuditLedgerPanelHtml(mw) {
         </div>
       </div>
       ${rows.length === 0
-        ? `<div style="padding:28px; text-align:center; color:var(--muted); font-weight:700;">아직 최종 마감 기록된 월간 법규 증적이 없습니다. 월별 점검표에서 3대 문서 체계 판정을 완료하고 [최종 마감]을 누르면 이곳에 자동 기록됩니다.</div>`
+        ? `<div style="padding:28px; text-align:center; color:var(--muted); font-weight:700;">아직 최종 마감 기록된 월간 법규 증적이 없습니다.</div>`
         : `
           <div class="tbl-wrap">
             <table class="std-tbl" style="font-size:11.9px;">
@@ -8457,7 +8506,7 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
   const mw = REVISION_STATE.monthlyWorkflow;
   if (!mw) {
     setTimeout(() => { syncMonthlyWorkflowFromSheets(false); }, 40);
-    return `<div class="card" style="padding:32px; text-align:center; font-weight:800; color:var(--muted);">🔄 월간 법규정보 시트 및 3대 문서 체계 점검 데이터를 불러오고 있습니다...</div>`;
+    return `<div class="card" style="padding:32px; text-align:center; font-weight:800; color:var(--muted);">🔄 월간 법규정보 시트(당사 업종 3대 문서 체계 연관 법규) 데이터를 불러오고 있습니다...</div>`;
   }
 
   const ext = mw.external_sheet_info || {};
@@ -8468,9 +8517,12 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
     : (ymList[0] || mw.current_ym);
   REVISION_STATE.selectedMonthlyYm = curYm;
 
-  const mObj = monthsMap[curYm] || { ym: curYm, status: 'OPEN', items: [], eligibility: { item_count: 0, zero_items: true, is_closed: false, remaining_action_count: 0, can_close: true } };
-  const elig = mObj.eligibility || { item_count: 0, zero_items: true, is_closed: false, remaining_action_count: 0, unreviewed_tier_count: 0, incomplete_revision_tier_count: 0, incomplete_deferred_tier_count: 0, can_close: true };
-  const items = mObj.items || [];
+  const mObj = monthsMap[curYm] || { ym: curYm, status: 'OPEN', items: [], eligibility: { item_count: 0, active_item_count: 0, excluded_item_count: 0, zero_items: true, is_closed: false, remaining_action_count: 0, can_close: true } };
+  const elig = mObj.eligibility || { item_count: 0, active_item_count: 0, excluded_item_count: 0, zero_items: true, is_closed: false, remaining_action_count: 0, unreviewed_tier_count: 0, incomplete_revision_tier_count: 0, incomplete_deferred_tier_count: 0, can_close: true };
+  const allItems = mObj.items || [];
+  const activeItems = allItems.filter(it => !it.excluded_by_user);
+  const excludedItems = allItems.filter(it => Boolean(it.excluded_by_user));
+
   const isClosed = Boolean(elig.is_closed);
   const [yrStr, moStr] = String(curYm || '2026-08').split('-');
   const dueReminders = (mw.banner && mw.banner.due_reminders) || [];
@@ -8478,7 +8530,7 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
   const subTab = REVISION_STATE.monthlySubTab || 'checklist';
 
   return `
-    <!-- 상단 서브 뷰 전환 & '법규정보' 구글 시트 연동 상태 바 -->
+    <!-- 상단 서브 뷰 전환 & '법규정보' 구글 시트 선별 연동 상태 바 -->
     <div class="card" style="padding:12px 15px;">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
         <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -8498,8 +8550,8 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
 
         <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
           ${ext.connected
-            ? `<span class="badge b-ok" title="별도 운영 법규정보 시트(${esc(ext.tab_names.join(', '))})와 식약처 AI 모니터가 합집합으로 교차 병합됩니다">🟢 '${esc(ext.sheet_title)}' 시트 교차연동 (${ext.fetched_count}건)</span>`
-            : `<span class="badge b-warn" title="드라이브 '법규정보' 시트 미연결 시 사내 AI 모니터 및 수동 등록 모드로 동작합니다">🟠 AI 고시모니터 단독모드</span>`}
+            ? `<span class="badge b-ok" title="시트 전체 ${ext.raw_total_count || 0}건 중 타 업종 ${ext.filtered_out_other_biz_count || 0}건 · 비3대체계 ${ext.filtered_out_non_3sys_count || 0}건 · 2026-08 이전/범위외 ${ext.filtered_out_date_count || 0}건 자동 제거">🟢 '${esc(ext.sheet_title)}' 당사업종 3대체계 (${ext.fetched_count}건)</span>`
+            : `<span class="badge b-warn" title="드라이브 '법규정보' 시트 미연결 시 사내 AI 모니터 모드로 동작합니다">🟠 AI 고시모니터 단독모드</span>`}
           <button type="button" class="btn btn-sm btn-primary" onclick="syncMonthlyWorkflowFromSheets(true)">
             🔄 '법규정보' 시트 최신 동기화
           </button>
@@ -8534,10 +8586,9 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
       ` : ''}
 
       <div class="card">
-        <!-- 2026-08 ~ 당월 연월 선택 탭 바 (이전 미마감 월 & 당월 동시 표시) -->
         <div style="margin-bottom:12px;">
           <div style="font-size:11.8px; font-weight:800; color:var(--muted); margin-bottom:6px;">
-            📅 월별 점검 현황 (추적 시작: <b>${esc(mw.tracking_start_ym)}</b> ~ 현재 <b>${esc(mw.current_ym)}</b> · 미마감 연월이 있으면 매월 며칠에 접속하든 상단에 고정 노출됩니다)
+            📅 월별 점검 현황 (오픈 범위: <b>${esc(mw.tracking_start_ym)} ~ ${esc(mw.current_ym)}</b> · 타 업종은 자동 제거되며, 당사 미생산 품목은 확인 후 <b>[🚫 미생산 확인 제외]</b>로 제외하세요)
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             ${ymList.map(ymKey => {
@@ -8545,13 +8596,18 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
               const el = (moItem && moItem.eligibility) || {};
               const closedFlag = Boolean(el.is_closed);
               const isAct = (ymKey === curYm);
+              const pendItCnt = Number(el.pending_item_count || 0);
+              const actItCnt = Number(el.active_item_count || 0);
+              const exItCnt = Number(el.excluded_item_count || 0);
+              const cntTxt = exItCnt > 0 ? `${actItCnt}건·제외${exItCnt}` : `${actItCnt}건`;
               const badgeInside = closedFlag
-                ? `✓ 마감완료`
-                : (el.zero_items ? `0건 확인대기` : `미처리 ${el.remaining_action_count}건`);
+                ? '✓ 마감완료'
+                : (el.zero_items ? '0건 확인대기' : (pendItCnt > 0 ? `확인대기 ${pendItCnt}건` : '마감 가능'));
+              const iconInside = closedFlag ? '🟢' : (pendItCnt > 0 ? '🟠' : '🔵');
               return `
-                <button type="button" class="mlaw-month-pill ${closedFlag ? 'closed' : 'unclosed'} ${isAct ? 'active' : ''}"
+                <button type="button" class="mlaw-month-pill ${closedFlag ? 'closed' : (pendItCnt > 0 ? 'unclosed' : '')} ${isAct ? 'active' : ''}"
                   onclick="REVISION_STATE.selectedMonthlyYm='${esc(ymKey)}'; renderMainShell();">
-                  <span>${closedFlag ? '🟢' : '🚨'} ${esc(ymKey)} (${Number(el.item_count || 0)}건)</span>
+                  <span>${iconInside} ${esc(ymKey)} (${esc(cntTxt)})</span>
                   <span style="font-size:10.8px; opacity:0.92;">· ${esc(badgeInside)}</span>
                 </button>
               `;
@@ -8565,30 +8621,32 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
           </div>
         ` : ''}
 
-        <!-- 규칙 3: 월간 최종 마감 잠금(Lock) 상태 바 -->
+        <!-- 월간 최종 마감 잠금(Lock) 상태 바 -->
         <div class="mlaw-close-lock-bar" style="border-color:${isClosed ? '#10B981' : (elig.can_close ? '#2563EB' : '#D97706')}; background:${isClosed ? '#ECFDF5' : '#F8FAFC'};">
           <div>
             <div style="font-weight:900; font-size:14.2px; color:${isClosed ? '#065F46' : 'var(--navy)'};">
               ${isClosed
                 ? `🟢 [${esc(yrStr)}년 ${esc(moStr)}월] 법규 모니터링 최종 마감 완료`
                 : (elig.zero_items
-                    ? `📋 [${esc(yrStr)}년 ${esc(moStr)}월] 수집된 법규가 0건입니다 — 자동 마감되지 않으므로 우측 확인 버튼을 눌러 마감해 주십시오.`
+                    ? `📋 [${esc(yrStr)}년 ${esc(moStr)}월] 당사 업종 3대 체계 연관 개정 법규가 0건입니다 — 우측 확인 버튼으로 마감해 주십시오.`
                     : (elig.can_close
-                        ? `✅ [${esc(yrStr)}년 ${esc(moStr)}월] 전체 법규(${items.length}건) 3대 문서 체계 검토·반영이 모두 완료되었습니다! 우측 버튼으로 최종 마감해 주십시오.`
-                        : `🔒 [${esc(yrStr)}년 ${esc(moStr)}월] 최종 마감 잠금 중 — 3대 문서 체계 중 미검토 또는 문서 반영 미완료 항목이 남아 있습니다.`))}
+                        ? `✅ [${esc(yrStr)}년 ${esc(moStr)}월] 모든 법규 확인 완료 (점검 확정 ${activeItems.length}건 / 미생산 확인 제외 ${excludedItems.length}건) — 우측 버튼으로 마감해 주십시오.`
+                        : `🔒 [${esc(yrStr)}년 ${esc(moStr)}월] 최종 마감 잠금 중 — 담당자 확인 대기(미생산 제외 포함) 또는 기준서 반영 미완료 항목이 남아 있습니다.`))}
             </div>
             <div style="font-size:11.9px; color:var(--sub); margin-top:3px;">
               ${isClosed
                 ? `마감자: <b>${esc(mObj.closed_by || '-')}</b> &nbsp;|&nbsp; 최종 마감일시: <b>${esc(mObj.closed_at || '-')}</b> &nbsp;|&nbsp; 마스터 시트 <code>[월간법규점검증적]</code> 영구 기록됨`
                 : (elig.zero_items
-                    ? `혹시 '법규정보' 시트에 입력 전이라면 먼저 상단 [🔄 '법규정보' 시트 최신 동기화] 또는 하단 [➕ 수동 법규 추가]를 이용해 주세요.`
-                    : `남은 미처리 내역: <b>총 ${elig.remaining_action_count}건</b> (미검토 <b>${elig.unreviewed_tier_count}</b>건 · 개정 대상문서 반영 미완료 <b>${elig.incomplete_revision_tier_count}</b>건 · 시행예약일 미입력 <b>${elig.incomplete_deferred_tier_count}</b>건)`)}
+                    ? `타 업종·비대상 법규는 1단계에서 자동 제거되었습니다. 우측 확인 버튼을 누르면 '0건 확인 마감'으로 심사 증적이 기록됩니다.`
+                    : (elig.can_close
+                        ? `모든 항목의 3대 체계 판정 또는 미생산 제외 확인이 끝났습니다. 최종 마감 버튼을 누르면 심사 증적이 영구 기록됩니다.`
+                        : `남은 확인·반영 내역: <b>법규 ${elig.pending_item_count}건</b> (체계별 확인대기 <b>${elig.unreviewed_tier_count}</b>칸 · 개정문서 반영 미완료 <b>${elig.incomplete_revision_tier_count}</b>칸 · 시행예약일 미입력 <b>${elig.incomplete_deferred_tier_count}</b>칸)`))}
             </div>
           </div>
 
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             ${isClosed ? `
-              <button type="button" class="btn btn-sm" onclick="reopenClosedMonthlyReview('${esc(curYm)}')">🔓 판정 수정 (마감 해제)</button>
+              <button type="button" class="btn btn-sm" onclick="reopenClosedMonthlyReview('${esc(curYm)}')">🔓 판정·제외 수정 (마감 해제)</button>
             ` : (elig.zero_items ? `
               <button type="button" class="btn btn-ok" style="padding:9px 16px; font-size:13.2px;"
                 onclick="submitFinalMonthlyClose('${esc(curYm)}', true)">
@@ -8596,8 +8654,8 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
               </button>
             ` : `
               ${!elig.can_close ? `
-                <span class="badge b-err" style="padding:6px 10px; font-size:12px;">
-                  ⛔ 미처리 ${elig.remaining_action_count}건 남음
+                <span class="badge b-warn" style="padding:6px 10px; font-size:12px;">
+                  ⏳ 확인 대기 법규 ${elig.pending_item_count}건
                 </span>
               ` : ''}
               <button type="button" class="btn ${elig.can_close ? 'btn-ok' : ''}" style="padding:9px 16px; font-size:13.2px;"
@@ -8609,24 +8667,37 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
           </div>
         </div>
 
-        <!-- 해당 월 법규 항목별 3대 문서 체계(HACCP / 선행요건 / FSSC 22000) 판정 카드 리스트 -->
-        ${items.length === 0 ? `
+        <!-- 해당 월 활성 법규 항목별 3대 문서 체계 판정 카드 리스트 -->
+        ${allItems.length === 0 ? `
           <div style="padding:26px; text-align:center; background:#F8FAFC; border:1px dashed var(--border); border-radius:10px; color:var(--sub); font-weight:700;">
-            현재 <b>${esc(yrStr)}년 ${esc(moStr)}월</b>에 수집된 개정 법령·고시·공문이 0건입니다.<br/>
-            해당 월 개정 법규가 없음을 확인하셨다면 위 <b>[이번 달 개정/적용 대상 법규 없음 확인 및 마감]</b> 버튼을 클릭해 심사 증적을 남겨주세요.
+            현재 <b>${esc(yrStr)}년 ${esc(moStr)}월</b>에 수집된 당사 업종(유가공업·식품제조가공업·집유업) 3대 기준서 연관 법규가 0건입니다.<br/>
+            위 <b>[이번 달 개정/적용 대상 법규 없음 확인 및 마감]</b> 버튼을 클릭해 심사 증적을 남겨주세요.
           </div>
-        ` : items.map((it, idx) => {
+        ` : (activeItems.length === 0 ? `
+          <div style="padding:20px; text-align:center; background:#ECFDF5; border:1px solid #6EE7B7; border-radius:10px; color:#065F46; font-weight:800;">
+            ✅ 이 달의 법규 ${excludedItems.length}건을 모두 <b>[미생산 확인 제외]</b> 처리하셨습니다. 상단 <b>[법규 검토 최종 마감]</b> 버튼으로 마감하실 수 있습니다.
+          </div>
+        ` : activeItems.map((it, idx) => {
           const hEv = evaluateClientTierState((it.tiers || {}).haccp);
           const pEv = evaluateClientTierState((it.tiers || {}).prp);
           const fEv = evaluateClientTierState((it.tiers || {}).fssc);
           const itemAllDone = (hEv.done && pEv.done && fEv.done);
+          const relCode = String(it.plant_relevance_code || 'NEEDS_REVIEW');
+
+          const topCardBadge = itemAllDone
+            ? `<span class="badge b-ok">✓ 3대 체계 확인 완료</span>`
+            : (relCode === 'NON_PRODUCED_SUBTYPE'
+                ? `<span class="badge b-gray">⚪ 사전대조: 당사 미생산 품목 추정 (확인 후 제외 권장)</span>`
+                : (relCode === 'ALREADY_APPLIED'
+                    ? `<span class="badge b-ok">🟢 사전대조: 사내 기반영 완료 (확인 후 개정불필요 권장)</span>`
+                    : `<span class="badge b-warn">🟠 검토·반영 확인 필요</span>`));
 
           return `
-            <div class="mlaw-item-card ${itemAllDone ? 'all-done' : 'has-pending'}">
+            <div class="mlaw-item-card ${itemAllDone ? 'all-done' : 'has-pending'}" style="${(!itemAllDone && relCode !== 'NEEDS_REVIEW') ? 'border-left-color:#64748B; border-color:#CBD5E1;' : ''}">
               <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; flex-wrap:wrap;">
                 <div style="flex:1; min-width:260px;">
                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                    <span class="badge ${itemAllDone ? 'b-ok' : 'b-err'}">${itemAllDone ? '✓ 3대 체계 검토완료' : '⏳ 검토·반영 필요'}</span>
+                    ${topCardBadge}
                     <span class="badge b-info">${esc(it.category || '고시')}</span>
                     <span class="badge b-gray">${esc(it.ministry || '식약처')}</span>
                     <span style="font-size:11px; color:var(--muted); font-weight:700;">[${esc(it.source_tag || '')}]</span>
@@ -8649,29 +8720,34 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
                   ` : ''}
                   ${it.company_note ? `
                     <div style="margin-top:5px; font-size:12px; color:#065F46; background:#ECFDF5; padding:5px 9px; border-radius:6px; font-weight:700;">
-                      🏭 법규정보 당사 검토 메모: ${esc(it.company_note)}
+                      🏭 당사 검토 메모: ${esc(it.company_note)}
                     </div>
                   ` : ''}
                   ${renderLaw5FactorsCardHtml(it.law_5_factors)}
                 </div>
 
                 ${!isClosed ? `
-                  <div style="display:flex; flex-direction:column; gap:5px; align-items:flex-end; flex-shrink:0;">
-                    <button type="button" class="btn btn-sm" style="font-size:11.2px;"
+                  <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end; flex-shrink:0;">
+                    <button type="button" class="btn btn-sm ${relCode === 'NON_PRODUCED_SUBTYPE' ? 'btn-primary' : ''}" style="font-size:11.3px;"
+                      onclick="confirmExcludeNonProducedLawItem('${esc(curYm)}', '${esc(it.item_id)}')"
+                      title="당사 미생산 품목임을 확인하고 이번 달 점검 카드 목록에서 제외합니다 (심사 증적에는 '미생산 확인 제외'로 안전하게 기록됩니다)">
+                      🚫 미생산 확인 제외
+                    </button>
+                    <button type="button" class="btn btn-sm ${relCode === 'ALREADY_APPLIED' ? 'btn-ok' : ''}" style="font-size:11.2px;"
                       onclick="markAll3TiersNotApplicable('${esc(curYm)}', '${esc(it.item_id)}')"
-                      title="당사 무관 법규일 경우 3대 문서 체계를 한 번에 [해당 없음]으로 설정합니다">
-                      ⚡ 3대 체계 일괄 [해당 없음]
+                      title="사내 기준서에 이미 반영되어 있거나 개정할 조항이 없음을 확인하고 3대 체계를 일괄 [개정 불필요]로 확정합니다">
+                      ⚡ 3대 체계 일괄 [개정 불필요]
                     </button>
                   </div>
                 ` : ''}
               </div>
 
-              <!-- 규칙 2: 3대 문서 체계 독립 행 매핑 테이블 -->
+              <!-- 3대 문서 체계 독립 행 매핑 테이블 -->
               <table class="mlaw-tier-table">
                 <thead>
                   <tr>
-                    <th style="width:185px;">문서 체계 (개별 판정 필수)</th>
-                    <th>판정 상태 선택 · 적용 대상 세부 문서 반영 체크 · 시행일 예약 / 사유 메모</th>
+                    <th style="width:185px;">문서 체계 (개별 확인 필수)</th>
+                    <th>판정 상태 (개정 필요 / 시행일 대기 / 개정 불필요) · 적용 문서 반영 체크 · 증적 메모</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -8682,7 +8758,37 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
               </table>
             </div>
           `;
-        }).join('')}
+        }).join(''))}
+
+        <!-- 담당자가 직접 확인 후 제외한 미생산 품목 접힘 보관함 (복원 가능) -->
+        ${excludedItems.length > 0 ? `
+          <details style="margin-top:12px; background:#F8FAFC; border:1px solid #CBD5E1; border-radius:9px; padding:10px 13px;">
+            <summary style="cursor:pointer; font-weight:800; font-size:12.4px; color:#475569;">
+              🚫 담당자 확인 제외된 미생산 품목 (${excludedItems.length}건) — 클릭하여 내역 확인 또는 점검 목록 복원
+            </summary>
+            <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
+              ${excludedItems.map(exit => `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:7px; padding:7px 11px; font-size:12px;">
+                  <div style="flex:1; min-width:220px;">
+                    <span class="badge b-gray">미생산 확인 제외</span>
+                    <strong style="color:var(--navy); margin-left:6px;">${esc(exit.law_name)}</strong>
+                    <span style="font-size:11.2px; color:var(--muted); margin-left:6px;">(고시: ${esc(exit.pub_date_iso || exit.pub_date_raw || '-')})</span>
+                    <div style="font-size:11.3px; color:#475569; margin-top:2px;">
+                      사유: ${esc(exit.excluded_reason || '당사 미생산 품목 확인 제외')}
+                      ${exit.excluded_by ? ` · <b>${esc(exit.excluded_by)} (${esc(exit.excluded_at || '')})</b>` : ''}
+                    </div>
+                  </div>
+                  ${!isClosed ? `
+                    <button type="button" class="btn btn-sm" style="font-size:11.2px;"
+                      onclick="restoreExcludedMonthlyLawItem('${esc(curYm)}', '${esc(exit.item_id)}')">
+                      ↩ 점검 목록으로 복원
+                    </button>
+                  ` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </details>
+        ` : ''}
 
         <!-- 수동 법규·고시·협회공문 직접 등록 아코디언 -->
         <details style="margin-top:14px; background:#F8FAFC; padding:11px 13px; border-radius:9px; border:1px solid var(--border-soft);">
@@ -8692,7 +8798,7 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
           <div style="margin-top:9px; display:grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap:8px;">
             <div>
               <label style="font-size:11px; font-weight:800;">대상 연월</label>
-              <input type="month" id="inpMlawAddYm" class="form-input" value="${esc(curYm)}" />
+              <input type="month" id="inpMlawAddYm" class="form-input" min="2026-08" max="${esc(mw.current_ym)}" value="${esc(curYm)}" />
             </div>
             <div>
               <label style="font-size:11px; font-weight:800;">구분</label>
@@ -8716,7 +8822,7 @@ function renderRegulatoryMonitorSubViewHtml(reg, regAlerts) {
             </div>
           </div>
           <div style="margin-top:7px;">
-            <input type="text" id="inpMlawAddName" class="form-input" style="margin-bottom:6px;" placeholder="법령·고시·공문 제목 (예: 식품등의 표시기준 일부개정고시 제2026-XX호)" />
+            <input type="text" id="inpMlawAddName" class="form-input" style="margin-bottom:6px;" placeholder="법령·고시·공문 제목" />
             <textarea id="inpMlawAddSum" class="form-textarea" rows="2" style="margin-bottom:6px;" placeholder="주요 개정 내용 요약"></textarea>
             <div style="display:flex; gap:8px; align-items:center;">
               <input type="text" id="inpMlawAddNote" class="form-input" placeholder="당사 관련 검토 메모 (선택)" />
@@ -8973,6 +9079,19 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
         </div>
       ` : ''}
 
+      ${st.linkedMonthlyOrigin ? `
+        <div style="margin-bottom:11px; padding:10px 14px; background:#ECFDF5; border:1.5px solid #10B981; border-radius:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div style="font-size:12.5px; color:#065F46; font-weight:800;">
+            🔗 월간 법규 점검 연동 중: <b>[${esc(st.linkedMonthlyOrigin.ym)}] ${esc(st.linkedMonthlyOrigin.law_name || '')}</b>
+            ${(st.pinnedFileIds && st.pinnedFileIds.length) ? `<span class="badge b-ok" style="margin-left:6px;">대상 문서 ${st.pinnedFileIds.length}종 지정됨</span>` : '<span class="badge b-info" style="margin-left:6px;">AI 자동 대상문서 추림 모드</span>'}
+            — STEP 5 최종 반영 완료 시 월간 점검표 체크박스가 자동으로 완료 처리됩니다.
+          </div>
+          <div style="display:flex; gap:5px;">
+            ${(st.pinnedFileIds && st.pinnedFileIds.length) ? `<button type="button" class="btn btn-sm" onclick="REVISION_STATE.pinnedFileIds=[]; renderMainShell();">전체 문서 범위로 넓히기</button>` : ''}
+            <button type="button" class="btn btn-sm" onclick="openMonthlyRegWorkflowView('${esc(st.linkedMonthlyOrigin.ym)}')">◀ 월간 점검표로 돌아가기</button>
+          </div>
+        </div>
+      ` : ''}
       <div class="card">
         <div class="card-hdr">
           <div class="card-title">STEP 1. 신규·변경 인증서 업로드, AI 핀포인트 분석 또는 직접 수동 개정</div>
@@ -9731,8 +9850,17 @@ function renderRevisionWizardSubViewHtml(st, regAlerts, isAdmin) {
             </div>
             <div style="font-size:12.5px; color:#047857; margin-bottom:8px;">
               구글 드라이브 원본 업로드, 마스터 시트 [DB], [텍스트인덱스] 및 [개정이력대장] 기록이 모두 완료되었습니다.
+              ${Number(st.lastAppliedResult.monthly_auto_checked_count || 0) > 0
+                ? `<br/><b>🔗 월간 법규 점검표 연동:</b> 해당 법규의 세부 대상 문서 <b>${st.lastAppliedResult.monthly_auto_checked_count}건</b>이 자동으로 <b>[☑ 문서 본문 개정 및 개정이력 반영 완료]</b> 체크되었습니다!`
+                : ''}
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${(st.lastAppliedResult.monthly_linked_ym || (st.linkedMonthlyOrigin && st.linkedMonthlyOrigin.ym)) ? `
+                <button type="button" class="btn btn-sm btn-ok"
+                  onclick="openMonthlyRegWorkflowView('${esc(st.lastAppliedResult.monthly_linked_ym || (st.linkedMonthlyOrigin && st.linkedMonthlyOrigin.ym) || '')}')">
+                  🔔 월간 법규 점검표(${esc(st.lastAppliedResult.monthly_linked_ym || (st.linkedMonthlyOrigin && st.linkedMonthlyOrigin.ym))})로 돌아가 최종 마감하기 ➔
+                </button>
+              ` : ''}
               ${(st.lastAppliedResult.applied_files || []).map(af => `
                 <button type="button" class="btn btn-sm btn-primary"
                   onclick="openRegDoc('${esc(regDoc({id: af.file_id, name: af.file_name, folder_path: af.folder_path, webViewLink: af.view_url, mimeType: String(af.file_name || '').toLowerCase().endsWith('.xlsx') ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf'}, {page: 1}))}')">
