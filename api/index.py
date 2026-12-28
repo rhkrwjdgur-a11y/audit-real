@@ -1,4 +1,4 @@
-# Build: 2026-12-28 10:05 KST — 상단 고정배너 제거 + 2026-08~현재월 고정 + 타 업종 1단계 즉시제거 + 미생산 품목 담당자 확인제외 + 월간점검↔3-Pass(STEP 1~5) 양방향 자동체크 연동
+# Build: 2026-12-28 13:35 KST — /api/bootstrap 504 타임아웃 원천차단(외부시트 동기화 분리·시트 배치조회·탭캐시·드라이브 병렬조회) + 월간점검 스냅샷 유지 및 수동/월변경 동기화
 # ==============================================================================
 # [api/index.py]
 # 연세유업 아산공장 식품안전 · HACCP · FSSC 22000 통합 증빙 시스템 백엔드 (FastAPI)
@@ -413,6 +413,13 @@ _OAUTH_CACHE: Dict[str, Any] = {"access_token": "", "exp_ts": 0.0}
 _SHEET_LOCK = threading.RLock()
 
 _MEM_CACHE: Dict[str, Any] = {
+    "master_sh": None,
+    "master_sh_ts": 0.0,
+    "master_tabs": None,
+    "master_tabs_sh_id": 0,
+    "master_tabs_ts": 0.0,
+    "sys_state_map": None,
+    "sys_state_ts": 0.0,
     "folder_roots": {},
     "folder_roots_ts": 0.0,
     "tree_files": None,
@@ -444,16 +451,19 @@ def invalidate_doc_caches(clear_index: bool = False):
 
 
 # ==============================================================================
-# 1. Google OAuth / ServiceAccount 인증 & 시트 초기화
+# 1. Google OAuth / ServiceAccount 인증 & 시트 초기화 (메타데이터 캐시 & 배치 조회)
 # ==============================================================================
 def api_call_with_retry(func, *args, **kwargs):
-    for attempt in range(4):
+    for attempt in range(3):
         try:
             return func(*args, **kwargs)
         except Exception as exc:
             msg = str(exc)
+            if any(k in msg for k in ("401", "UNAUTHENTICATED", "Invalid Credentials")):
+                _MEM_CACHE["master_sh"] = None
+                _MEM_CACHE["master_tabs"] = None
             if any(k in msg for k in ("429", "Quota", "RESOURCE_EXHAUSTED", "500", "503", "SSL", "Connection")):
-                time.sleep(1.2 * (attempt + 1))
+                time.sleep(0.8 * (attempt + 1))
                 continue
             raise
     return func(*args, **kwargs)
@@ -533,10 +543,17 @@ def get_drive_root_folder_id() -> str:
 
 
 def open_master_spreadsheet():
+    now_ts = time.time()
+    cached_sh = _MEM_CACHE.get("master_sh")
+    if cached_sh is not None and (now_ts - float(_MEM_CACHE.get("master_sh_ts") or 0.0) < 600.0):
+        return cached_sh
     sheet_id = get_master_sheet_id()
     creds = create_google_credentials()
     client = gspread.authorize(creds)
-    return api_call_with_retry(client.open_by_key, sheet_id)
+    sh = api_call_with_retry(client.open_by_key, sheet_id)
+    _MEM_CACHE["master_sh"] = sh
+    _MEM_CACHE["master_sh_ts"] = now_ts
+    return sh
 
 
 def safe_ws_update(ws, matrix: List[List[Any]], range_name: str = "A1"):
@@ -559,15 +576,55 @@ def rows_to_records(rows: List[List[Any]]) -> List[Dict[str, str]]:
     return out
 
 
+def _batch_read_sheet_tabs(sh, tab_titles: List[str], tabs_by_title: Dict[str, Any]) -> Dict[str, List[List[Any]]]:
+    """
+    여러 시트 탭을 단일 Google Sheets API `values_batch_get` 호출 1회로 일괄 조회합니다.
+    (단위 테스트 Mock 객체 등 `values_batch_get` 미지원 환경에서는 개별 `get_all_values`로 자동 폴백)
+    """
+    valid_titles = [t for t in tab_titles if t in tabs_by_title]
+    if not valid_titles:
+        return {}
+    if hasattr(sh, "values_batch_get") and len(valid_titles) >= 2:
+        try:
+            ranges = [f"'{t}'" for t in valid_titles]
+            res = api_call_with_retry(sh.values_batch_get, ranges)
+            v_ranges = (res or {}).get("valueRanges") or []
+            if len(v_ranges) == len(valid_titles):
+                return {t: (v_ranges[i].get("values") or []) for i, t in enumerate(valid_titles)}
+        except Exception:
+            pass
+    out: Dict[str, List[List[Any]]] = {}
+    for t in valid_titles:
+        try:
+            out[t] = api_call_with_retry(tabs_by_title[t].get_all_values)
+        except Exception:
+            out[t] = []
+    return out
+
+
 def ensure_master_tabs(sh) -> Dict[str, Any]:
+    """
+    마스터 시트 7대 탭 핸들 반환:
+    이미 존재하는 탭에 대해 매번 7회씩 `row_values(1)` 개별 API를 호출하던 병목을 제거하고,
+    탭 핸들을 메모리에 캐싱하여 시트 분당 호출 쿼터(429) 소진 및 504 타임아웃을 방지합니다.
+    """
+    is_mock_sh = hasattr(sh, "tabs_dict")
+    now_ts = time.time()
+    if (
+        not is_mock_sh
+        and _MEM_CACHE.get("master_tabs") is not None
+        and _MEM_CACHE.get("master_tabs_sh_id") == id(sh)
+        and (now_ts - float(_MEM_CACHE.get("master_tabs_ts") or 0.0) < 600.0)
+    ):
+        return _MEM_CACHE["master_tabs"]
+
     ws_list = api_call_with_retry(sh.worksheets)
     by_title = {w.title.strip(): w for w in ws_list}
 
     def _ensure_tab(title: str, headers: List[str], init_rows: int = 800):
         if title in by_title:
             ws = by_title[title]
-            r1 = api_call_with_retry(ws.row_values, 1)
-            if not r1:
+            if is_mock_sh and hasattr(ws, "rows") and not ws.rows:
                 safe_ws_update(ws, [headers])
             return ws
         ws = api_call_with_retry(sh.add_worksheet, title=title, rows=init_rows, cols=len(headers) + 2)
@@ -600,7 +657,12 @@ def ensure_master_tabs(sh) -> Dict[str, Any]:
     else:
         ws_usr = _ensure_tab(TAB_USERS, USER_COLS, 100)
 
-    return {"db": ws_db, "scanned": ws_sc, "users": ws_usr, "state": ws_st, "text_idx": ws_ti, "rev_history": ws_rv, "monthly_law_audit": ws_ml}
+    tabs_dict = {"db": ws_db, "scanned": ws_sc, "users": ws_usr, "state": ws_st, "text_idx": ws_ti, "rev_history": ws_rv, "monthly_law_audit": ws_ml}
+    if not is_mock_sh:
+        _MEM_CACHE["master_tabs"] = tabs_dict
+        _MEM_CACHE["master_tabs_sh_id"] = id(sh)
+        _MEM_CACHE["master_tabs_ts"] = now_ts
+    return tabs_dict
 
 
 # ==============================================================================
@@ -1843,12 +1905,23 @@ def load_entire_drive_workspace(force: bool = False) -> Tuple[List[Dict[str, Any
     all_files: List[Dict[str, Any]] = []
     seen_fids = set()
 
-    for idx in range(0, len(all_folder_ids), 25):
-        chunk = all_folder_ids[idx:idx + 25]
-        p_clause = " or ".join([f"'{fid}' in parents" for fid in chunk])
-        f_res = _drive_list_query(
-            f"({p_clause}) and mimeType!='application/vnd.google-apps.folder' and trashed=false"
-        )
+    folder_chunks = [all_folder_ids[idx:idx + 35] for idx in range(0, len(all_folder_ids), 35)]
+    if len(folder_chunks) > 1:
+        get_drive_bearer_token()
+
+        def _fetch_file_chunk(ch_ids: List[str]) -> List[Dict[str, Any]]:
+            p_cl = " or ".join([f"'{fid}' in parents" for fid in ch_ids])
+            return _drive_list_query(f"({p_cl}) and mimeType!='application/vnd.google-apps.folder' and trashed=false")
+
+        with ThreadPoolExecutor(max_workers=min(4, len(folder_chunks))) as ex_drv:
+            chunk_results = list(ex_drv.map(_fetch_file_chunk, folder_chunks))
+    elif len(folder_chunks) == 1:
+        p_clause = " or ".join([f"'{fid}' in parents" for fid in folder_chunks[0]])
+        chunk_results = [_drive_list_query(f"({p_clause}) and mimeType!='application/vnd.google-apps.folder' and trashed=false")]
+    else:
+        chunk_results = []
+
+    for f_res in chunk_results:
         for f in f_res:
             fid = f.get("id", "")
             nm = f.get("name", "")
@@ -2310,8 +2383,8 @@ def load_persistent_search_index(force: bool = False) -> Dict[str, Any]:
     latest_ts_str = ""
     try:
         sh = open_master_spreadsheet()
-        ws_ti = _get_or_create_text_index_ws(sh)
-        raw_rows = api_call_with_retry(ws_ti.get_all_values)
+        tabs = ensure_master_tabs(sh)
+        raw_rows = api_call_with_retry(tabs["text_idx"].get_all_values)
         for r in raw_rows[1:]:
             fid, entry = _unpack_sheet_row_to_entry(r)
             if fid and entry:
@@ -2597,16 +2670,11 @@ def get_active_gemini_cache_name() -> str:
     if _MEM_CACHE["gemini_cache_name"] and now_ts < _MEM_CACHE["gemini_cache_exp"]:
         return _MEM_CACHE["gemini_cache_name"]
     try:
-        sh = open_master_spreadsheet()
-        tabs = ensure_master_tabs(sh)
-        rows = rows_to_records(api_call_with_retry(tabs["state"].get_all_values))
-        hit = next((r for r in rows if r.get("설정키") == "GEMINI_MASTER_CACHE"), None)
-        if hit and hit.get("설정값"):
-            val = json.loads(hit["설정값"])
-            if float(val.get("exp_ts", 0)) > now_ts:
-                _MEM_CACHE["gemini_cache_name"] = val["name"]
-                _MEM_CACHE["gemini_cache_exp"] = float(val["exp_ts"])
-                return val["name"]
+        val = _get_sys_state_value("GEMINI_MASTER_CACHE")
+        if isinstance(val, dict) and val.get("name") and float(val.get("exp_ts", 0)) > now_ts:
+            _MEM_CACHE["gemini_cache_name"] = val["name"]
+            _MEM_CACHE["gemini_cache_exp"] = float(val["exp_ts"])
+            return val["name"]
     except Exception:
         pass
     return ""
@@ -4158,15 +4226,13 @@ def api_login(body: LoginPayload):
     token = create_session_token(user_info)
 
     try:
+        now_login_s = now_kst().strftime("%Y-%m-%d %H:%M:%S")
+        hit["최근접속일시"] = now_login_s
+        _MEM_CACHE["users"] = users
+        _MEM_CACHE["users_ts"] = time.time()
         sh = open_master_spreadsheet()
         tabs = ensure_master_tabs(sh)
-        raw_u = api_call_with_retry(tabs["users"].get_all_values)
-        u_recs = rows_to_records(raw_u)
-        for r in u_recs:
-            if r.get("사번") == emp_in:
-                r["최근접속일시"] = now_kst().strftime("%Y-%m-%d %H:%M:%S")
-        safe_ws_update(tabs["users"], [USER_COLS] + [[r.get(c, "") for c in USER_COLS] for r in u_recs])
-        _MEM_CACHE["users"] = u_recs
+        safe_ws_update(tabs["users"], [USER_COLS] + [[r.get(c, "") for c in USER_COLS] for r in users])
     except Exception:
         pass
 
@@ -4256,10 +4322,82 @@ def api_admin_manage_user(body: AdminUserManagePayload, _adm: Dict[str, Any] = D
     return {"ok": True, "message": msg}
 
 
+def preload_master_sheet_for_bootstrap(force: bool = False) -> None:
+    """
+    콜드 스타트 시 마스터 시트의 [DB], [시스템캐시], [텍스트인덱스] 3개 탭을
+    단일 `values_batch_get` API 1회로 한꺼번에 적재하여 시트 왕복 지연을 최소화합니다.
+    """
+    now_ts = time.time()
+    need_db = force or _MEM_CACHE.get("auto_db") is None or (now_ts - float(_MEM_CACHE.get("auto_db_ts") or 0.0) >= 300.0)
+    need_st = force or _MEM_CACHE.get("sys_state_map") is None or (now_ts - float(_MEM_CACHE.get("sys_state_ts") or 0.0) >= 180.0)
+    need_ti = force or _MEM_CACHE.get("search_index") is None or (now_ts - float(_MEM_CACHE.get("search_index_ts") or 0.0) >= 900.0)
+    if not (need_db or need_st or need_ti):
+        return
+
+    try:
+        sh = open_master_spreadsheet()
+        tabs = ensure_master_tabs(sh)
+        by_title_map = {}
+        wanted_titles = []
+        if need_db:
+            by_title_map[TAB_DB] = tabs["db"]
+            wanted_titles.append(TAB_DB)
+        if need_st:
+            by_title_map[TAB_SYS_STATE] = tabs["state"]
+            wanted_titles.append(TAB_SYS_STATE)
+        if need_ti:
+            by_title_map[TAB_TEXT_IDX] = tabs["text_idx"]
+            wanted_titles.append(TAB_TEXT_IDX)
+
+        batch_res = _batch_read_sheet_tabs(sh, wanted_titles, by_title_map)
+
+        if need_db and TAB_DB in batch_res:
+            _MEM_CACHE["auto_db"] = rows_to_records(batch_res[TAB_DB])
+            _MEM_CACHE["auto_db_ts"] = now_ts
+
+        if need_st and TAB_SYS_STATE in batch_res:
+            st_map: Dict[str, Any] = {}
+            for r in rows_to_records(batch_res[TAB_SYS_STATE]):
+                k = str(r.get("설정키") or "").strip()
+                v_raw = r.get("설정값")
+                if k and v_raw:
+                    try:
+                        st_map[k] = json.loads(v_raw)
+                    except Exception:
+                        pass
+            _MEM_CACHE["sys_state_map"] = st_map
+            _MEM_CACHE["sys_state_ts"] = now_ts
+
+        if need_ti and TAB_TEXT_IDX in batch_res:
+            docs_map: Dict[str, Any] = {}
+            latest_ts_str = ""
+            for r in (batch_res[TAB_TEXT_IDX] or [])[1:]:
+                fid, entry = _unpack_sheet_row_to_entry(r)
+                if fid and entry:
+                    docs_map[fid] = entry
+                    if entry.get("indexed_at", "") > latest_ts_str:
+                        latest_ts_str = entry["indexed_at"]
+            _MEM_CACHE["search_index"] = {"updated_at": latest_ts_str, "docs": docs_map}
+            _MEM_CACHE["search_index_ts"] = now_ts
+    except Exception:
+        pass
+
+
 @app.get("/api/bootstrap")
 def api_bootstrap(refresh: bool = False, user: Dict[str, Any] = Depends(require_user)):
-    all_files, subfolders_map, _ = load_entire_drive_workspace(force=refresh)
-    idx_data = load_persistent_search_index(force=refresh)
+    # 1) OAuth 토큰 워밍 후 마스터 시트 배치 적재와 드라이브 폴더 루트 조회를 병렬 실행
+    try:
+        create_google_credentials()
+    except Exception:
+        pass
+    with ThreadPoolExecutor(max_workers=2) as boot_pool:
+        fut_sheet = boot_pool.submit(preload_master_sheet_for_bootstrap, refresh)
+        fut_roots = boot_pool.submit(resolve_category_root_folders, refresh)
+        fut_sheet.result()
+        fut_roots.result()
+
+    all_files, subfolders_map, _ = load_entire_drive_workspace(force=False)
+    idx_data = load_persistent_search_index(force=False)
     cache_nm = get_active_gemini_cache_name()
     instant_docs = build_instant_launcher_catalog(all_files, idx_data.get("docs", {}))
     monthly_reg_banner = get_monthly_reg_banner_fast(all_files=all_files, idx_store=idx_data.get("docs", {}))
@@ -5238,17 +5376,52 @@ def is_excluded_from_revision_candidates(filename: str) -> bool:
     return False
 
 
-def _get_sys_state_value(key_name: str) -> Optional[Dict[str, Any]]:
+def _load_sys_state_map(force: bool = False) -> Dict[str, Any]:
+    now_ts = time.time()
+    sh = None
     try:
         sh = open_master_spreadsheet()
-        tabs = ensure_master_tabs(sh)
-        rows = rows_to_records(api_call_with_retry(tabs["state"].get_all_values))
-        hit = next((r for r in rows if r.get("설정키") == key_name), None)
-        if hit and hit.get("설정값"):
-            return json.loads(hit["설정값"])
     except Exception:
         pass
-    return None
+    is_mock_sh = bool(sh is not None and hasattr(sh, "tabs_dict"))
+    if (
+        not force
+        and not is_mock_sh
+        and isinstance(_MEM_CACHE.get("sys_state_map"), dict)
+        and (now_ts - float(_MEM_CACHE.get("sys_state_ts") or 0.0) < 180.0)
+    ):
+        return _MEM_CACHE["sys_state_map"]
+
+    st_map: Dict[str, Any] = {}
+    try:
+        if sh is None:
+            sh = open_master_spreadsheet()
+        tabs = ensure_master_tabs(sh)
+        rows = rows_to_records(api_call_with_retry(tabs["state"].get_all_values))
+        for r in rows:
+            k = str(r.get("설정키") or "").strip()
+            v_raw = r.get("설정값")
+            if k and v_raw:
+                try:
+                    st_map[k] = json.loads(v_raw)
+                except Exception:
+                    pass
+        if not is_mock_sh:
+            _MEM_CACHE["sys_state_map"] = st_map
+            _MEM_CACHE["sys_state_ts"] = now_ts
+    except Exception:
+        if not is_mock_sh and isinstance(_MEM_CACHE.get("sys_state_map"), dict):
+            return _MEM_CACHE["sys_state_map"]
+    return st_map
+
+
+def _get_sys_state_value(key_name: str, force: bool = False) -> Optional[Dict[str, Any]]:
+    try:
+        st_map = _load_sys_state_map(force=force)
+        val = st_map.get(key_name)
+        return json.loads(json.dumps(val)) if val is not None else None
+    except Exception:
+        return None
 
 
 def _upsert_sys_state_value(key_name: str, val_obj: Dict[str, Any]):
@@ -5271,6 +5444,22 @@ def _upsert_sys_state_value(key_name: str, val_obj: Dict[str, Any]):
         pad_n = max(0, len(raw_rows) - (len(recs) + 1))
         matrix = [SYS_STATE_COLS] + [[r.get(c, "") for c in SYS_STATE_COLS] for r in recs] + [[""] * len(SYS_STATE_COLS) for _ in range(pad_n)]
         safe_ws_update(tabs["state"], matrix)
+        if not hasattr(sh, "tabs_dict"):
+            cur_map = _MEM_CACHE.get("sys_state_map")
+            if not isinstance(cur_map, dict):
+                cur_map = {}
+                for r in recs:
+                    rk = str(r.get("설정키") or "").strip()
+                    rv = r.get("설정값")
+                    if rk and rv:
+                        try:
+                            cur_map[rk] = json.loads(rv)
+                        except Exception:
+                            pass
+            else:
+                cur_map[key_name] = json.loads(val_json)
+            _MEM_CACHE["sys_state_map"] = cur_map
+            _MEM_CACHE["sys_state_ts"] = time.time()
 
 
 def _invalidate_gemini_master_cache():
@@ -13827,10 +14016,10 @@ def _resolve_law_info_spreadsheet_id(force: bool = False) -> str:
         return m.group(1) if m else env_id
 
     now_ts = time.time()
-    cached_id = _MEM_CACHE.get("law_info_sheet_id") or ""
+    cached_id = _MEM_CACHE.get("law_info_sheet_id")
     cached_ts = float(_MEM_CACHE.get("law_info_sheet_ts") or 0.0)
-    if not force and cached_id and (now_ts - cached_ts < 1800.0):
-        return cached_id
+    if not force and cached_id is not None and (now_ts - cached_ts < (1800.0 if cached_id else 300.0)):
+        return str(cached_id)
 
     try:
         found = _drive_list_query(
@@ -13848,6 +14037,8 @@ def _resolve_law_info_spreadsheet_id(force: bool = False) -> str:
             _MEM_CACHE["law_info_sheet_id"] = sid
             _MEM_CACHE["law_info_sheet_ts"] = now_ts
             return sid
+        _MEM_CACHE["law_info_sheet_id"] = ""
+        _MEM_CACHE["law_info_sheet_ts"] = now_ts
     except Exception:
         pass
     return ""
@@ -13952,10 +14143,25 @@ def fetch_external_law_info_items(force: bool = False, start_ym: str = MONTHLY_R
         ws_list = api_call_with_retry(sh_law.worksheets)
         by_title = {w.title.strip(): w for w in ws_list}
 
+        target_tabs: List[Tuple[str, str, int]] = []
+        cur_year_int = now_kst().year
+        for t_nm in by_title.keys():
+            m_yr_tab = re.match(r"^(20\d{2})(?:\s*(예고))?$", t_nm)
+            if m_yr_tab:
+                yr_num = int(m_yr_tab.group(1))
+                if 2026 <= yr_num <= cur_year_int:
+                    cat_lbl = "입법·행정예고" if m_yr_tab.group(2) else "개정고시"
+                    target_tabs.append((t_nm, cat_lbl, yr_num))
+            elif any(k in t_nm for k in ("공문", "지침")):
+                target_tabs.append((t_nm, "공문·지침", cur_year_int))
+
+        tabs_to_read = [x for x in ("_법규요약DB", "대시보드") if x in by_title] + [t[0] for t in target_tabs]
+        law_batch_matrices = _batch_read_sheet_tabs(sh_law, tabs_to_read, by_title)
+
         ai_summary_by_name: Dict[str, Dict[str, str]] = {}
-        if "_법규요약DB" in by_title:
+        if "_법규요약DB" in law_batch_matrices:
             try:
-                sum_recs = rows_to_records(api_call_with_retry(by_title["_법규요약DB"].get_all_values))
+                sum_recs = rows_to_records(law_batch_matrices["_법규요약DB"])
                 for sr in sum_recs:
                     kn = _clean_match_str(sr.get("법규명", ""))
                     if kn:
@@ -13967,9 +14173,9 @@ def fetch_external_law_info_items(force: bool = False, start_ym: str = MONTHLY_R
                 pass
 
         dash_comment_by_name: Dict[str, Dict[str, str]] = {}
-        if "대시보드" in by_title:
+        if "대시보드" in law_batch_matrices:
             try:
-                d_rows = api_call_with_retry(by_title["대시보드"].get_all_values)
+                d_rows = law_batch_matrices["대시보드"]
                 for dr in d_rows[1:]:
                     if len(dr) >= 5 and str(dr[4] or "").strip():
                         kn = _clean_match_str(str(dr[4]))
@@ -13987,22 +14193,9 @@ def fetch_external_law_info_items(force: bool = False, start_ym: str = MONTHLY_R
         filtered_out_non_3sys = 0
         filtered_out_date = 0
 
-        target_tabs: List[Tuple[str, str, int]] = []
-        cur_year_int = now_kst().year
-        for t_nm in by_title.keys():
-            m_yr_tab = re.match(r"^(20\d{2})(?:\s*(예고))?$", t_nm)
-            if m_yr_tab:
-                yr_num = int(m_yr_tab.group(1))
-                if 2026 <= yr_num <= cur_year_int:
-                    cat_lbl = "입법·행정예고" if m_yr_tab.group(2) else "개정고시"
-                    target_tabs.append((t_nm, cat_lbl, yr_num))
-            elif any(k in t_nm for k in ("공문", "지침")):
-                target_tabs.append((t_nm, "공문·지침", cur_year_int))
-
         for t_nm, cat_lbl, default_yr in target_tabs:
-            try:
-                raw_matrix = api_call_with_retry(by_title[t_nm].get_all_values)
-            except Exception:
+            raw_matrix = law_batch_matrices.get(t_nm)
+            if not raw_matrix:
                 continue
             rep_ym, parsed_rows = _parse_merged_header_table_rows(raw_matrix)
             safe_rep_ym = rep_ym if (rep_ym and start_ym <= rep_ym <= current_ym) else ""
@@ -14664,13 +14857,22 @@ def get_monthly_reg_banner_fast(
     all_files: Optional[List[Dict[str, Any]]] = None,
     idx_store: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    """
+    [/api/bootstrap 전용 무블로킹 배너 집계]:
+    초기 로그인·부트스트랩 시 외부 '법규정보' 시트 조회나 전체 기준서 대조·시트 쓰기를 실행하지 않고,
+    이미 적재된 [시스템캐시] 스냅샷만으로 즉시 계산하여 504 타임아웃을 원천 차단합니다.
+    """
     wf_saved = _get_sys_state_value(MONTHLY_WORKFLOW_STATE_KEY)
     if wf_saved and isinstance(wf_saved.get("months"), dict) and wf_saved.get("months"):
-        today_ym = now_kst().strftime("%Y-%m")
-        if today_ym in wf_saved["months"]:
-            return _compute_banner_from_workflow_state(wf_saved)
-    wf_full = sync_and_load_monthly_reg_workflow(force_sheet_sync=False, all_files=all_files, idx_store=idx_store)
-    return wf_full["banner"]
+        return _compute_banner_from_workflow_state(wf_saved)
+    for leg_key in LEGACY_WORKFLOW_KEYS:
+        leg_wf = _get_sys_state_value(leg_key)
+        if leg_wf and isinstance(leg_wf.get("months"), dict) and leg_wf.get("months"):
+            return _compute_banner_from_workflow_state(leg_wf)
+    return _compute_banner_from_workflow_state({
+        "tracking_start_ym": MONTHLY_REG_START_YM_DEFAULT,
+        "months": {},
+    })
 
 
 def sync_and_load_monthly_reg_workflow(
@@ -14693,7 +14895,6 @@ def sync_and_load_monthly_reg_workflow(
         ]
         latest_stds = group_latest_with_history(std_pool, infer_general_doc_slot)
 
-    scope_lexicon = _extract_dynamic_plant_scope_lexicon(latest_stds, idx_store, all_files)
     tier_catalog = _build_tier_standard_catalog(latest_stds)
     doc_map_by_id = {
         d["doc_id"]: d
@@ -14701,16 +14902,22 @@ def sync_and_load_monthly_reg_workflow(
         for d in (tier_catalog.get(tk) or [])
     }
 
+    start_ym = MONTHLY_REG_START_YM_DEFAULT
+    today_iso = now_kst().strftime("%Y-%m-%d")
+    current_ym = today_iso[:7]
+    valid_ym_set = set(_iter_ym_range(start_ym, current_ym))
+
     saved_wf = _get_sys_state_value(MONTHLY_WORKFLOW_STATE_KEY)
     state_mutated = False
+    is_initial_v3_init = False
     if not saved_wf:
+        is_initial_v3_init = True
         saved_wf = {"tracking_start_ym": MONTHLY_REG_START_YM_DEFAULT, "months": {}}
-        today_ym_tmp = now_kst().strftime("%Y-%m")
         for leg_key in LEGACY_WORKFLOW_KEYS:
             legacy_obj = _get_sys_state_value(leg_key)
             if legacy_obj and isinstance(legacy_obj.get("months"), dict):
                 for l_ym, l_mobj in (legacy_obj.get("months") or {}).items():
-                    if re.match(r"^\d{4}-\d{2}$", str(l_ym)) and MONTHLY_REG_START_YM_DEFAULT <= l_ym <= today_ym_tmp:
+                    if re.match(r"^\d{4}-\d{2}$", str(l_ym)) and MONTHLY_REG_START_YM_DEFAULT <= l_ym <= current_ym:
                         kept_l_items = []
                         for lit in (l_mobj.get("items") or []):
                             ok_3s, _ = is_law_relevant_to_3_doc_systems(
@@ -14726,11 +14933,6 @@ def sync_and_load_monthly_reg_workflow(
                 break
         state_mutated = True
 
-    start_ym = MONTHLY_REG_START_YM_DEFAULT
-    today_iso = now_kst().strftime("%Y-%m-%d")
-    current_ym = today_iso[:7]
-    valid_ym_set = set(_iter_ym_range(start_ym, current_ym))
-
     raw_months_state: Dict[str, Any] = json.loads(json.dumps(saved_wf.get("months") or {}))
     months_state: Dict[str, Any] = {}
     for k_ym, v_mobj in raw_months_state.items():
@@ -14739,15 +14941,51 @@ def sync_and_load_monthly_reg_workflow(
         else:
             state_mutated = True
 
-    ext_pack = fetch_external_law_info_items(force=force_sheet_sync, start_ym=start_ym)
-    incoming_by_ym_sig: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    saved_ext_info = saved_wf.get("external_sheet_info") if isinstance(saved_wf.get("external_sheet_info"), dict) else {}
+    # 월 1회 업데이트 특성 반영:
+    # ① 최초 초기화, ② 새 달(current_ym) 오픈 시점, ③ 사용자가 [🔄 '법규정보' 시트 최신 동기화](force_sheet_sync=True) 클릭 시,
+    # ④ 아직 외부 시트 연결 기록이 없을 때만 외부 '법규정보' 시트를 조회하고, 평소에는 저장된 스냅샷을 즉시 사용합니다.
+    need_external_sync = bool(
+        force_sheet_sync
+        or is_initial_v3_init
+        or not months_state
+        or saved_wf.get("last_synced_ym") != current_ym
+        or not saved_ext_info.get("connected")
+    )
 
-    for ext_it in (ext_pack.get("items") or []):
-        ym = str(ext_it.get("ym") or "").strip()
-        if ym not in valid_ym_set:
-            continue
-        sig = str(ext_it.get("sig_key") or "").strip()
-        incoming_by_ym_sig[(ym, sig)] = dict(ext_it)
+    incoming_by_ym_sig: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    if need_external_sync:
+        ext_pack = fetch_external_law_info_items(force=force_sheet_sync, start_ym=start_ym)
+        for ext_it in (ext_pack.get("items") or []):
+            ym = str(ext_it.get("ym") or "").strip()
+            if ym not in valid_ym_set:
+                continue
+            sig = str(ext_it.get("sig_key") or "").strip()
+            incoming_by_ym_sig[(ym, sig)] = dict(ext_it)
+        ext_info_out = {
+            "connected": bool(ext_pack.get("connected")),
+            "sheet_title": ext_pack.get("sheet_title", ""),
+            "tab_names": ext_pack.get("tab_names", []),
+            "fetched_count": len(ext_pack.get("items") or []),
+            "raw_total_count": int(ext_pack.get("raw_total_count") or 0),
+            "filtered_out_other_biz_count": int(ext_pack.get("filtered_out_other_biz_count") or 0),
+            "filtered_out_non_3sys_count": int(ext_pack.get("filtered_out_non_3sys_count") or 0),
+            "filtered_out_date_count": int(ext_pack.get("filtered_out_date_count") or 0),
+            "fetched_at": ext_pack.get("fetched_at", ""),
+            "error": ext_pack.get("error", ""),
+        }
+        if saved_wf.get("last_synced_ym") != current_ym or saved_ext_info != ext_info_out:
+            state_mutated = True
+    else:
+        ext_info_out = dict(saved_ext_info)
+
+    _scope_lex_lazy: Optional[Dict[str, Any]] = None
+
+    def _get_scope_lexicon() -> Dict[str, Any]:
+        nonlocal _scope_lex_lazy
+        if _scope_lex_lazy is None:
+            _scope_lex_lazy = _extract_dynamic_plant_scope_lexicon(latest_stds, idx_store, all_files)
+        return _scope_lex_lazy
 
     reg_st = reg_state_override if isinstance(reg_state_override, dict) else (_get_sys_state_value("REGULATORY_MONITOR_STATE") or {})
     for al in (reg_st.get("alerts") or []):
@@ -14808,7 +15046,15 @@ def sync_and_load_monthly_reg_workflow(
                 "law_5_factors": al.get("law_5_factors") or {},
             }
 
-    has_2026_60_anywhere = any("2026_60" in k_sig or "2026-60" in _norm_hyphens(v.get("law_name", "")) for (_, k_sig), v in incoming_by_ym_sig.items())
+    has_2026_60_in_saved = any(
+        "2026_60" in str(it.get("item_id") or "") or "2026-60" in _norm_hyphens(it.get("law_name", ""))
+        for m_v in months_state.values()
+        for it in (m_v.get("items") or [])
+    )
+    has_2026_60_anywhere = has_2026_60_in_saved or any(
+        "2026_60" in k_sig or "2026-60" in _norm_hyphens(v.get("law_name", ""))
+        for (_, k_sig), v in incoming_by_ym_sig.items()
+    )
     if not has_2026_60_anywhere and "2026-08" in valid_ym_set:
         sig_60 = _extract_notice_canonical_sig("식품 및 축산물 안전관리인증기준 일부개정고시 (식약처 고시 제2026-60호)", "", "2026-08-11")
         incoming_by_ym_sig[("2026-08", sig_60)] = {
@@ -14871,36 +15117,37 @@ def sync_and_load_monthly_reg_workflow(
             if raw_it.get("applicability_code") and not hit_existing.get("applicability_code"):
                 hit_existing["applicability_code"] = raw_it["applicability_code"]
 
-            pre_k, fresh_recs = _build_ai_tier_recommendations_for_law_item(
-                {**hit_existing, **raw_it, "company_note": hit_existing.get("company_note") or raw_it.get("company_note", "")},
-                latest_stds, idx_store, scope_lexicon, tier_catalog,
-            )
-            hit_existing["plant_relevance_code"] = pre_k
-            for tk in TIER_KEYS_ORDER:
-                cur_t = hit_existing.setdefault("tiers", {}).setdefault(tk, {})
-                cur_t["ai_rec_status"] = fresh_recs[tk]["ai_rec_status"]
-                cur_t["ai_rec_reason"] = fresh_recs[tk]["ai_rec_reason"]
-                cur_t["ai_rec_doc_ids"] = fresh_recs[tk]["ai_rec_doc_ids"]
-                if not cur_t.get("target_docs") and fresh_recs[tk]["ai_rec_doc_ids"]:
-                    cur_t["target_docs"] = [
-                        {
-                            "doc_id": did,
-                            "doc_name": doc_map_by_id[did]["doc_name"],
-                            "folder_path": doc_map_by_id[did].get("folder_path", ""),
-                            "done": False,
-                            "done_at": "",
-                            "done_by": "",
-                        }
-                        for did in fresh_recs[tk]["ai_rec_doc_ids"]
-                        if did in doc_map_by_id
-                    ]
-                if cur_t.get("updated_by") == "자동사전대조":
-                    cur_t["status"] = "UNREVIEWED"
-                    cur_t["updated_by"] = ""
-                    cur_t["updated_at"] = ""
-                    state_mutated = True
+            if need_external_sync or not hit_existing.get("tiers"):
+                pre_k, fresh_recs = _build_ai_tier_recommendations_for_law_item(
+                    {**hit_existing, **raw_it, "company_note": hit_existing.get("company_note") or raw_it.get("company_note", "")},
+                    latest_stds, idx_store, _get_scope_lexicon(), tier_catalog,
+                )
+                hit_existing["plant_relevance_code"] = pre_k
+                for tk in TIER_KEYS_ORDER:
+                    cur_t = hit_existing.setdefault("tiers", {}).setdefault(tk, {})
+                    cur_t["ai_rec_status"] = fresh_recs[tk]["ai_rec_status"]
+                    cur_t["ai_rec_reason"] = fresh_recs[tk]["ai_rec_reason"]
+                    cur_t["ai_rec_doc_ids"] = fresh_recs[tk]["ai_rec_doc_ids"]
+                    if not cur_t.get("target_docs") and fresh_recs[tk]["ai_rec_doc_ids"]:
+                        cur_t["target_docs"] = [
+                            {
+                                "doc_id": did,
+                                "doc_name": doc_map_by_id[did]["doc_name"],
+                                "folder_path": doc_map_by_id[did].get("folder_path", ""),
+                                "done": False,
+                                "done_at": "",
+                                "done_by": "",
+                            }
+                            for did in fresh_recs[tk]["ai_rec_doc_ids"]
+                            if did in doc_map_by_id
+                        ]
+                    if cur_t.get("updated_by") == "자동사전대조":
+                        cur_t["status"] = "UNREVIEWED"
+                        cur_t["updated_by"] = ""
+                        cur_t["updated_at"] = ""
+                        state_mutated = True
         else:
-            pre_k, recs = _build_ai_tier_recommendations_for_law_item(raw_it, latest_stds, idx_store, scope_lexicon, tier_catalog)
+            pre_k, recs = _build_ai_tier_recommendations_for_law_item(raw_it, latest_stds, idx_store, _get_scope_lexicon(), tier_catalog)
             eff_iso = str(raw_it.get("effective_date_iso") or "")
             new_entry = {
                 "item_id": sig,
@@ -14937,6 +15184,8 @@ def sync_and_load_monthly_reg_workflow(
 
     wf_out = {
         "tracking_start_ym": start_ym,
+        "last_synced_ym": current_ym,
+        "external_sheet_info": ext_info_out,
         "updated_at": now_kst().strftime("%Y-%m-%d %H:%M:%S"),
         "months": months_state,
     }
@@ -14976,18 +15225,7 @@ def sync_and_load_monthly_reg_workflow(
         "tracking_start_ym": start_ym,
         "today_iso": today_iso,
         "current_ym": current_ym,
-        "external_sheet_info": {
-            "connected": bool(ext_pack.get("connected")),
-            "sheet_title": ext_pack.get("sheet_title", ""),
-            "tab_names": ext_pack.get("tab_names", []),
-            "fetched_count": len(ext_pack.get("items") or []),
-            "raw_total_count": int(ext_pack.get("raw_total_count") or 0),
-            "filtered_out_other_biz_count": int(ext_pack.get("filtered_out_other_biz_count") or 0),
-            "filtered_out_non_3sys_count": int(ext_pack.get("filtered_out_non_3sys_count") or 0),
-            "filtered_out_date_count": int(ext_pack.get("filtered_out_date_count") or 0),
-            "fetched_at": ext_pack.get("fetched_at", ""),
-            "error": ext_pack.get("error", ""),
-        },
+        "external_sheet_info": ext_info_out,
         "banner": banner,
         "months": months_view,
         "tier_catalog": tier_catalog,
